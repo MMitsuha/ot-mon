@@ -129,6 +129,16 @@ impl DialStatus {
     pub fn is_connected(&self) -> bool {
         self.status == "connected"
     }
+
+    /// 线路身份标识。部分固件 (xymm) 不返回 `tag`,此时回退到 `lineid`,
+    /// 避免多条线路在断线计数里都用空 tag 撞同一个 key。
+    pub fn line_key(&self) -> String {
+        if self.tag.is_empty() {
+            format!("line{}", self.lineid)
+        } else {
+            self.tag.clone()
+        }
+    }
 }
 
 // ---- Srun API ----
