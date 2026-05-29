@@ -83,8 +83,10 @@ async fn main() -> anyhow::Result<()> {
         cancel.clone(),
     ));
 
-    // Task 3: Telegram bot
-    let bot_handle = tokio::spawn(telegram::run_telegram_bot(
+    // Task 3: Telegram bot (后台运行, 不影响其余功能)
+    // 连不上 Telegram 时它只会在后台持续重连, 因此特意不纳入下面的"致命退出"
+    // select —— 监控轮询、每日调度与 Mongo 数据采集 (web 展示的数据源) 照常运行。
+    let _bot_handle = tokio::spawn(telegram::run_telegram_bot(
         config.clone(),
         device_client.clone(),
         srun.clone(),
@@ -93,7 +95,7 @@ async fn main() -> anyhow::Result<()> {
         cancel.clone(),
     ));
 
-    // 等待 Ctrl+C 或任一任务退出
+    // 等待 Ctrl+C 或核心任务 (轮询/调度) 异常退出
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("收到 Ctrl+C，正在关闭...");
@@ -103,9 +105,6 @@ async fn main() -> anyhow::Result<()> {
         }
         r = scheduler_handle => {
             tracing::error!("调度器任务异常退出: {r:?}");
-        }
-        r = bot_handle => {
-            tracing::error!("Telegram bot 异常退出: {r:?}");
         }
     }
 

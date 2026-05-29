@@ -10,6 +10,7 @@ use crate::notify::events::NotifyMessage;
 use commands::Command;
 use state::BotState;
 use std::sync::Arc;
+use std::time::Duration;
 use teloxide::prelude::*;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -34,24 +35,47 @@ pub async fn run_telegram_bot(
         mongo,
     });
 
-    // 通知发送任务
+    // 通知发送任务: 单次发送失败只记日志、不退出 (见 sender::run),
+    // 因此 Telegram 不可达时它会持续重试后续通知。
     let notify_handle = tokio::spawn(sender::run(bot.clone(), chat_id, notify_rx, cancel.clone()));
 
-    // 命令处理
-    let handler = Update::filter_message()
-        .filter_command::<Command>()
-        .endpoint(commands::dispatch);
+    // 命令处理: 用重试循环兜底。teloxide 内部对轮询网络错误会自行重试,
+    // 万一 dispatch() 整体退出 (连接彻底中断、token 暂时无效等), 这里等待退避后
+    // 重建 dispatcher 继续在后台尝试重连, 永不放弃, 直到收到取消信号。
+    // 这样"连不上 Telegram"绝不会让本任务返回, 也就不会拖垮整个守护进程。
+    const RECONNECT_DELAY: Duration = Duration::from_secs(30);
+    while !cancel.is_cancelled() {
+        let handler = Update::filter_message()
+            .filter_command::<Command>()
+            .endpoint(commands::dispatch);
 
-    let mut dispatcher = Dispatcher::builder(bot, handler)
-        .dependencies(dptree::deps![state])
-        .default_handler(|_| async {})
-        .build();
+        let mut dispatcher = Dispatcher::builder(bot.clone(), handler)
+            .dependencies(dptree::deps![state.clone()])
+            .default_handler(|_| async {})
+            .build();
 
-    tokio::select! {
-        _ = cancel.cancelled() => {
-            dispatcher.shutdown_token().shutdown().expect("关闭 dispatcher").await;
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                // dispatcher 可能正在运行, 也可能刚好已退出; 后者 shutdown() 返回 Err,
+                // 此时直接结束即可, 不必 panic。
+                if let Ok(fut) = dispatcher.shutdown_token().shutdown() {
+                    fut.await;
+                }
+                break;
+            }
+            _ = dispatcher.dispatch() => {
+                tracing::warn!(
+                    retry_in_secs = RECONNECT_DELAY.as_secs(),
+                    "Telegram dispatcher 退出, 将在后台重试重连"
+                );
+            }
         }
-        _ = dispatcher.dispatch() => {}
+
+        // 退避等待, 可被取消信号立即打断
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep(RECONNECT_DELAY) => {}
+        }
     }
 
     notify_handle.abort();
