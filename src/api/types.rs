@@ -24,6 +24,13 @@ pub struct PppoeStatusResponse {
     pub connectedline: i32,
     #[serde(default)]
     pub errmsg: String,
+    /// 设备错误信封字段。鉴权失败等情况下该接口返回
+    /// `{"code":10016,"message":"登录过期，请重新登录"}`,正常状态响应不含 code/message。
+    /// code 为 `Some(非0)` 表示这是错误响应而非真实状态,不能当成"空的成功响应"入库。
+    #[serde(default)]
+    pub code: Option<i32>,
+    #[serde(default)]
+    pub message: String,
     #[serde(default)]
     pub ipv6: String,
     #[serde(default)]
