@@ -204,16 +204,15 @@ pub async fn relogin_all(
 
     let failed_logins = total - new_macs.len();
 
-    // 构建全新配置: 全部条目使用精简格式 (与 text.json "上传全新配置" 一致)
-    let nic = status
+    // 构建全新配置: 全部条目使用精简格式 (与 text.json "上传全新配置" 一致)。
+    // 每条线路沿用各自原配置的 nic 名 (多 nic 机器的线路分布在不同网卡上),
+    // 而非统一套用第一条线路的 nic。new_macs 可能少于 total (部分登录失败),
+    // zip 只生成与成功登录数量相同的条目, 与改前行为一致。
+    let entries: Vec<NetworkLineEntry> = status
         .multidial
-        .first()
-        .map(|d| d.nic.as_str())
-        .unwrap_or("eth1");
-
-    let entries: Vec<NetworkLineEntry> = new_macs
         .iter()
-        .map(|mac| NetworkLineMinimal::new(nic, mac).into())
+        .zip(new_macs.iter())
+        .map(|(d, mac)| NetworkLineMinimal::new(&d.nic, mac).into())
         .collect();
 
     // 加密并上传
