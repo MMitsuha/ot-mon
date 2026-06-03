@@ -15,8 +15,8 @@ pub enum Command {
     Status,
     #[command(description = "手动重拨指定设备断线, 用法: /relogin <设备名>")]
     Relogin(String),
-    #[command(description = "手动触发全量重拨")]
-    ReloginAll,
+    #[command(description = "手动触发全量重拨, 用法: /reloginall [设备名](省略=全部设备)")]
+    ReloginAll(String),
 }
 
 pub async fn dispatch(
@@ -33,7 +33,7 @@ pub async fn dispatch(
         }
         Command::Status => handle_status(&bot, chat, &state).await,
         Command::Relogin(name) => handle_relogin(&bot, chat, &state, &name).await,
-        Command::ReloginAll => handle_relogin_all(&bot, chat, &state).await,
+        Command::ReloginAll(name) => handle_relogin_all(&bot, chat, &state, &name).await,
     }
     Ok(())
 }
@@ -114,7 +114,49 @@ async fn handle_relogin(bot: &Bot, chat: ChatId, state: &BotState, device_name: 
         .await;
 }
 
-async fn handle_relogin_all(bot: &Bot, chat: ChatId, state: &BotState) {
+async fn handle_relogin_all(bot: &Bot, chat: ChatId, state: &BotState, device_name: &str) {
+    let device_name = device_name.trim();
+
+    // 指定了设备名: 只对该设备做全量重拨
+    if !device_name.is_empty() {
+        let device = state
+            .config
+            .devices
+            .iter()
+            .find(|d| d.name == device_name && !d.dry);
+        let Some(device) = device else {
+            let names: Vec<_> = state
+                .config
+                .devices
+                .iter()
+                .filter(|d| !d.dry)
+                .map(|d| d.name.as_str())
+                .collect();
+            let _ = bot
+                .send_message(
+                    chat,
+                    format!("未找到设备 \"{device_name}\"，可用: {}", names.join(", ")),
+                )
+                .await;
+            return;
+        };
+
+        let _ = bot
+            .send_message(chat, format!("🔄 开始全量重拨 {}...", device.name))
+            .await;
+
+        let summary =
+            relogin::relogin_all(device, &state.device_client, &state.srun, &state.mongo).await;
+
+        let text = messages::format_relogin_summary(&summary);
+        let _ = bot
+            .send_message(chat, text)
+            .parse_mode(ParseMode::Html)
+            .await;
+        return;
+    }
+
+    // 未指定设备名: 对所有非 dry 设备做全量重拨
     let _ = bot.send_message(chat, "🔄 开始全量重拨...").await;
 
     let mut summaries = Vec::new();
