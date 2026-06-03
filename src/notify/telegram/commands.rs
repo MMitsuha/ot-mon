@@ -120,9 +120,7 @@ async fn handle_relogin(bot: &Bot, chat: ChatId, state: &BotState, device_name: 
     }
 
     // 未指定设备名: 扫描所有非 dry 设备并重拨断线
-    let _ = bot
-        .send_message(chat, "🔄 开始扫描所有设备的断线...")
-        .await;
+    let _ = bot.send_message(chat, "🔄 开始扫描所有设备的断线...").await;
 
     let mut summaries = Vec::new();
     for device in &state.config.devices {
