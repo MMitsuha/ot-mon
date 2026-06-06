@@ -88,7 +88,7 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
             .multidial
             .iter()
             .map(|d| DialStatusDoc {
-                tag: d.tag.clone(),
+                tag: d.line_key(),
                 status: d.status.clone(),
                 username: d.username.clone(),
                 ipaddr: d.ipaddr.clone(),
@@ -108,7 +108,7 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
     }
 
     for d in &status.multidial {
-        let key = (device.ip.clone(), d.tag.clone());
+        let key = (device.ip.clone(), d.line_key());
         if !d.is_connected() && !d.macaddr.is_empty() {
             *state.counters.entry(key).or_insert(0) += 1;
         } else {
@@ -120,7 +120,7 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
         .multidial
         .iter()
         .filter(|d| {
-            let key = (device.ip.clone(), d.tag.clone());
+            let key = (device.ip.clone(), d.line_key());
             state.counters.get(&key).copied().unwrap_or(0) >= deps.threshold
         })
         .count();
@@ -138,11 +138,15 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
             .iter()
             .filter(|d| !d.is_connected() && !d.macaddr.is_empty())
             .map(|d| {
-                let key = (device.ip.clone(), d.tag.clone());
+                let key = (device.ip.clone(), d.line_key());
                 let cnt = state.counters.get(&key).copied().unwrap_or(0);
                 format!(
                     "  {} ({}) [{}]: {} (连续断线 {}次)",
-                    d.tag, d.macaddr, d.ipaddr, d.status, cnt
+                    d.line_key(),
+                    d.macaddr,
+                    d.ipaddr,
+                    d.status,
+                    cnt
                 )
             })
             .collect::<Vec<_>>()

@@ -22,10 +22,19 @@ impl DeviceClient {
 
     /// 获取设备 PPPoE 拨号状态
     pub async fn get_pppoe_status(&self, device_ip: &str) -> Result<PppoeStatusResponse> {
+        // 部分固件 (xymm) 的该接口需要 site_cookie 鉴权,否则只返回错误信封
+        // `{"code":10016,"message":"登录过期，请重新登录"}`; 其它固件 (xykj) 无需鉴权。
+        // 这里尽力附带 cookie, 取不到时也照常发裸请求 —— 由下面的错误信封检查兜底,
+        // 避免把鉴权失败静默当成"0 线路 / 0 速度"入库。
         let url = format!("http://{}:8080/v1.0/devices/multpppoe/status", device_ip);
-        let resp = self
-            .client
-            .get(&url)
+        let mut req = self.client.get(&url);
+        match self.site_cookie(device_ip).await {
+            Ok(cookie) => req = req.header("Cookie", format!("site_cookie={}", cookie)),
+            Err(e) => {
+                tracing::warn!(device_ip, error = %e, "获取 site_cookie 失败, 改用无鉴权请求")
+            }
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| OtMonError::DeviceApi {
@@ -38,6 +47,18 @@ impl DeviceClient {
                 device_ip: device_ip.to_string(),
                 source: e,
             })?;
+
+        // 错误信封缺少所有正常字段, 会被 #[serde(default)] 解析成 totalline=0 /
+        // multidial=[] 的"空成功响应"; 必须显式拦截, 让调用方走"设备不可达"告警。
+        if let Some(code) = resp.code
+            && code != 0
+        {
+            return Err(OtMonError::Config(format!(
+                "设备 {} multpppoe/status 返回错误: code={}, msg={}",
+                device_ip, code, resp.message
+            )));
+        }
+
         Ok(resp)
     }
 
@@ -62,9 +83,8 @@ impl DeviceClient {
         Ok(resp)
     }
 
-    /// 获取设备硬件状态 (需要 site_cookie JWT)
-    pub async fn get_hardware_status(&self, device_ip: &str) -> Result<HardwareStatusResponse> {
-        // 1. 获取 SN
+    /// 获取设备 site_cookie JWT: 通过 login_info 取 SN, 再生成 HS256 JWT。
+    async fn site_cookie(&self, device_ip: &str) -> Result<String> {
         let login_info = self.get_login_info(device_ip).await?;
         let sn = login_info.result.map(|r| r.sn).unwrap_or_default();
         if sn.is_empty() {
@@ -73,11 +93,12 @@ impl DeviceClient {
                 device_ip
             )));
         }
+        generate_site_cookie(&sn)
+    }
 
-        // 2. 生成 JWT cookie
-        let cookie = generate_site_cookie(&sn)?;
-
-        // 3. 请求硬件状态
+    /// 获取设备硬件状态 (需要 site_cookie JWT)
+    pub async fn get_hardware_status(&self, device_ip: &str) -> Result<HardwareStatusResponse> {
+        let cookie = self.site_cookie(device_ip).await?;
         let url = format!("http://{}:8080/v1.0/devices/status", device_ip);
         let resp = self
             .client

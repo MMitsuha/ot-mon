@@ -24,6 +24,13 @@ pub struct PppoeStatusResponse {
     pub connectedline: i32,
     #[serde(default)]
     pub errmsg: String,
+    /// 设备错误信封字段。鉴权失败等情况下该接口返回
+    /// `{"code":10016,"message":"登录过期，请重新登录"}`,正常状态响应不含 code/message。
+    /// code 为 `Some(非0)` 表示这是错误响应而非真实状态,不能当成"空的成功响应"入库。
+    #[serde(default)]
+    pub code: Option<i32>,
+    #[serde(default)]
+    pub message: String,
     #[serde(default)]
     pub ipv6: String,
     #[serde(default)]
@@ -121,6 +128,16 @@ pub struct DialStatus {
 impl DialStatus {
     pub fn is_connected(&self) -> bool {
         self.status == "connected"
+    }
+
+    /// 线路身份标识。部分固件 (xymm) 不返回 `tag`,此时回退到 `lineid`,
+    /// 避免多条线路在断线计数里都用空 tag 撞同一个 key。
+    pub fn line_key(&self) -> String {
+        if self.tag.is_empty() {
+            format!("line{}", self.lineid)
+        } else {
+            self.tag.clone()
+        }
     }
 }
 

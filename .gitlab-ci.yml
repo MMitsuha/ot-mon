@@ -125,11 +125,14 @@ docker-web:
 deploy:
   stage: deploy
   needs: [ "docker-daemon", "docker-web" ]
+  # 镜像构建成功后自动部署 (push 到默认分支或打 tag 时)。
+  # 之后想手动重新部署: 在该 job 上点 "Retry" 重跑本次提交,
+  # 或 CI/CD -> Pipelines -> "Run pipeline" 重新构建并部署。
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: manual
+      when: on_success
     - if: $CI_COMMIT_TAG
-      when: manual
+      when: on_success
   environment:
     name: production
   script:
