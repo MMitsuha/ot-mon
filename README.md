@@ -1,102 +1,121 @@
 # ot-mon
 
-PPPoE 多拨监控守护进程。自动检测设备断线、通过 [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial) 重新拨号，并通过 Telegram 发送通知。附带 Web 仪表盘可视化速度及硬件状态。
+PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态，在断线达到阈值后调用 [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial) 重新拨号，把状态和事件写入 MongoDB，并通过 Telegram 推送通知。仓库还包含一个 Bun + Next.js Web 仪表盘，用于查看速度、硬件、磁盘和设备管理页面。
 
 ## 功能
 
-- **状态轮询** — 定时轮询设备 PPPoE 多拨状态及硬件状态（CPU/内存/磁盘），检测断线自动重拨
-- **断线阈值** — 连续检测到断线超过配置阈值后才触发重拨，防止网络波动误操作
-- **每日定时全量重拨** — 在指定时间替换所有线路 MAC 地址
-- **Telegram Bot** — 断线/重拨通知推送，支持 `/status`、`/relogin`、`/reloginall` 命令
-- **MongoDB 持久化** — 记录状态历史、硬件状态和重拨事件（30 天 TTL 自动清理）
-- **Dry 模式** — 可按设备配置为仅监控，不执行重拨操作
-- **Web 仪表盘** — 实时可视化：
-  - 上传/下载速度折线图（含平均值参考线、数据缺失区域标记）
-  - CPU 使用率折线图
-  - 内存实际用量折线图
-  - 磁盘使用率折线图
-  - 性能参数统计卡片（当前值 + 平均值）
-  - 多设备切换、时间范围选择、图表全屏、60 秒自动刷新
+- **状态轮询**：定时轮询设备 PPPoE 多拨状态，以及 CPU、内存、磁盘、IO 等硬件状态。
+- **断线阈值**：同一线路连续断线达到 `monitor.disconnect_threshold` 后才触发重拨，减少网络抖动误操作。
+- **自动重拨**：断线重拨只替换离线线路 MAC；每日定时重拨可按配置全量替换非 dry 设备的线路 MAC。
+- **设备不可达告警**：设备从可达到不可达时只通知一次，恢复后发送恢复通知和断连时长。
+- **Telegram Bot**：发送断线、重拨、每日任务和恢复通知，支持 `/status`、`/relogin`、`/reloginall`。
+- **MongoDB 持久化**：写入 `pppoe_status`、`hardware_status`、`relogin_events`；状态集合有 30 天 TTL 索引。
+- **Dry 模式**：可按设备配置为仅监控，不执行实际重拨。
+- **Web 仪表盘**：查看下载/上传速度、昨日流量估算、在线线路数、CPU、内存、磁盘容量和磁盘 IO；支持设备切换、时间范围、图表全屏和 60 秒自动刷新。
+- **设备管理反代**：Web 端 `/manage/:deviceIp` 会为已记录设备生成 `site_cookie` 并反代到设备 `:8080` 管理页面。
 
 ## 依赖
 
-- [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial) — MAC 登录/登出服务
-- MongoDB — 状态与事件存储
-- Telegram Bot Token — 通知推送
+- Rust toolchain：支持 edition 2024；CI 使用 nightly 或 Rust 1.89 镜像。
+- Bun：用于 `web/` 仪表盘开发和构建。
+- MongoDB 5.0+：daemon 写入状态，Web 使用聚合查询读取图表数据；推荐 MongoDB 7。
+- [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial)：随机 MAC 登录/登出服务。
+- Telegram Bot Token 和 Chat ID：用于通知和命令。
+- 目标设备 HTTP API：PPPoE 状态、硬件状态和加密配置上传。
 
 ## 快速开始
 
-### 从源码构建
+### 守护进程
+
+复制配置模板并编辑真实地址和密钥：
 
 ```bash
-# 守护进程（需要 Rust 1.85+ 或 nightly）
-cargo build --release
-
-# Web 仪表盘（需要 Bun）
-cd web && bun install && bun run build
+cp config.example.toml config.toml
+cargo run -- config.toml
 ```
 
-### Docker
+常用开发命令：
+
+```bash
+cargo check --all-targets
+cargo test --all-targets
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+```
+
+### Web 仪表盘
+
+```bash
+cd web
+cp .env.local.example .env.local
+bun install --frozen-lockfile
+bun run dev
+```
+
+默认访问地址是 `http://localhost:3000`。Web 需要能访问同一个 MongoDB；使用设备管理反代时，Web 服务还需要能直接访问设备 `http://<device-ip>:8080`。
+
+常用检查命令：
+
+```bash
+cd web
+bun run lint
+bunx tsc --noEmit
+bun run build
+```
+
+## Docker
+
+### 单独运行
 
 ```bash
 # 守护进程
 docker pull ghcr.io/mmitsuha/ot-mon:latest
-docker run -v /path/to/config.toml:/etc/ot-mon/config.toml ghcr.io/mmitsuha/ot-mon:latest
+docker run --rm \
+  -v /path/to/config.toml:/etc/ot-mon/config.toml:ro \
+  ghcr.io/mmitsuha/ot-mon:latest
 
 # Web 仪表盘
 docker pull ghcr.io/mmitsuha/ot-mon-web:latest
-docker run -p 3000:3000 -e MONGODB_URI=mongodb://mongo:27017 ghcr.io/mmitsuha/ot-mon-web:latest
+docker run --rm -p 3000:3000 \
+  -e MONGODB_URI=mongodb://your-mongo-host:27017 \
+  -e MONGODB_DATABASE=ot_mon \
+  ghcr.io/mmitsuha/ot-mon-web:latest
 ```
 
-### Docker Compose
+### 使用仓库 Compose 文件
 
-```yaml
-services:
-  ot-mon:
-    image: ghcr.io/mmitsuha/ot-mon:latest
-    restart: unless-stopped
-    volumes:
-      - ./config.toml:/etc/ot-mon/config.toml:ro
-    depends_on:
-      - mongo
+仓库内 `docker-compose.yml` 面向外部 MongoDB 和 CI/CD 部署场景，不会自动启动 MongoDB。先准备 `.env`：
 
-  web:
-    image: ghcr.io/mmitsuha/ot-mon-web:latest
-    restart: unless-stopped
-    ports:
-      - "3000:3000"
-    environment:
-      - MONGODB_URI=mongodb://mongo:27017
-      - MONGODB_DATABASE=ot_mon
-    depends_on:
-      - mongo
-
-  mongo:
-    image: mongo:7
-    restart: unless-stopped
-    volumes:
-      - mongo-data:/data/db
-
-volumes:
-  mongo-data:
+```env
+MONGODB_URI=mongodb://your-mongo-host:27017
+MONGODB_DATABASE=ot_mon
+WEB_PORT=3000
+IMAGE_TAG=latest
 ```
 
-## 配置
+然后启动：
 
-### 守护进程
+```bash
+docker compose up -d --build
+```
 
-复制 `config.example.toml` 为 `config.toml` 并修改：
+Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 `MONGODB_URI` 暴露给 Web 容器。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
+
+## 守护进程配置
+
+`config.example.toml` 包含完整模板：
 
 ```toml
 [monitor]
-poll_interval_secs = 60         # 轮询间隔（秒）
-daily_relogin_time = "04:00"    # 每日重拨时间 (HH:MM)，省略该项可禁用每日重拨调度器
+poll_interval_secs = 60
+daily_relogin_time = "04:00"    # 省略该项可禁用每日重拨调度器
 log_level = "info"
-disconnect_threshold = 3        # 连续检测到断线多少次后才触发重拨（防止网络波动）
+disconnect_threshold = 3
 
 [srun]
-url = "http://192.168.1.100:3000"   # srun-auto-dial 地址
-parent_interface = "eth0"            # PPPoE 父接口名
+url = "http://192.168.1.100:3000"
+parent_interface = "eth0"
 
 [mongodb]
 uri = "mongodb://localhost:27017"
@@ -109,38 +128,41 @@ chat_id = "YOUR_CHAT_ID"
 [[devices]]
 name = "设备1"
 ip = "192.168.1.101"
-dry = true                      # 仅监控，不执行重拨
+dry = true
 
 [[devices]]
 name = "设备2"
 ip = "192.168.1.102"
+userinfo_path = "/etc/srun/userinfo-dxdb.json"
 ```
 
-省略 `monitor.daily_relogin_time` 即可禁用每日重拨调度器。
+关键字段：
 
-运行时可指定配置文件路径：
+| 字段 | 默认值 | 说明 |
+|------|--------|------|
+| `monitor.poll_interval_secs` | `60` | 轮询间隔，单位秒 |
+| `monitor.daily_relogin_time` | 未启用 | 每日全量重拨时间，格式 `HH:MM` |
+| `monitor.log_level` | `info` | `tracing` 日志级别，也可用 `RUST_LOG` 覆盖 |
+| `monitor.disconnect_threshold` | `1` | 同一线路连续断线多少次后触发重拨 |
+| `srun.url` | 必填 | srun-auto-dial HTTP 服务地址 |
+| `srun.parent_interface` | 必填 | srun-auto-dial 使用的父接口 |
+| `mongodb.uri` | `mongodb://localhost:27017` | MongoDB 连接字符串 |
+| `mongodb.database` | `ot_mon` | 数据库名 |
+| `devices[].dry` | `false` | `true` 时只监控，不执行重拨 |
+| `devices[].userinfo_path` | 未设置 | 传给 srun-auto-dial `/api/login/random` 的凭据 JSON 路径 |
 
-```bash
-ot-mon /path/to/config.toml    # 默认读取当前目录下的 config.toml
-```
+`devices[].userinfo_path` 用于区分不同线路的拨号凭据，例如电信和联通各自一份。不要把不同线路的凭据文件混用；省略时由 srun-auto-dial 使用自身默认配置。
 
-### Web 仪表盘
+## Web 配置
 
-通过环境变量配置（参考 `web/.env.local.example`）：
+Web 只通过环境变量配置：
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `MONGODB_URI` | `mongodb://localhost:27017` | MongoDB 连接字符串 |
 | `MONGODB_DATABASE` | `ot_mon` | 数据库名 |
 
-本地开发：
-
-```bash
-cd web
-cp .env.local.example .env.local  # 编辑 MongoDB 连接信息
-bun install
-bun run dev                       # http://localhost:3000
-```
+示例文件在 `web/.env.local.example`。本地开发时复制为 `web/.env.local`。
 
 ## Telegram 命令
 
@@ -149,7 +171,34 @@ bun run dev                       # http://localhost:3000
 | `/help` | 显示帮助信息 |
 | `/status` | 查看所有设备当前 PPPoE 状态 |
 | `/relogin <设备名>` | 手动重拨指定设备的断线线路 |
-| `/reloginall` | 手动触发所有设备全量重拨 |
+| `/reloginall` | 手动触发所有非 dry 设备全量重拨 |
+
+## 数据集合
+
+| 集合 | 写入方 | 用途 |
+|------|--------|------|
+| `pppoe_status` | daemon poller | PPPoE 线路状态、速度、在线线路数；Web 速度图和设备列表读取该集合 |
+| `hardware_status` | daemon poller | CPU、内存、磁盘、IO；Web 硬件和磁盘图读取该集合 |
+| `relogin_events` | relogin workflow | 自动、每日和手动重拨事件 |
+
+`pppoe_status` 和 `hardware_status` 当前创建 30 天 TTL 索引。修改保留策略或 schema 时，请同步更新代码、配置说明和部署说明。
+
+## CI/CD
+
+GitHub Actions 执行 Rust check/lint/format、daemon Docker 构建、Web lint/typecheck/build、Web Docker 构建。GitLab CI 还包含基于项目 registry 的 daemon/web 镜像发布和手动生产部署流程。
+
+GitLab 部署需要配置以下 CI/CD 变量：
+
+| 变量 | 类型 | 说明 |
+|------|------|------|
+| `OT_MON_CONFIG_FILE` | File | 生产 daemon `config.toml` |
+| `MONGODB_URI` | Variable | Web 容器使用的 MongoDB URI |
+| `MONGODB_DATABASE` | Variable | MongoDB 数据库名，默认 `ot_mon` |
+| `WEB_PORT` | Variable | Web 宿主机端口，默认 `3000` |
+
+## 安全注意事项
+
+不要提交真实 `config.toml`、`.env`、`.env.local`、Telegram token、MongoDB URI、设备清单、PPPoE 凭据、`userinfo_path` 指向的文件、私钥或设备固件相关密钥。配置字段变化时，同步更新 `config.example.toml`、`web/.env.local.example` 和本 README。
 
 ## License
 

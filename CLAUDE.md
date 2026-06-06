@@ -6,96 +6,132 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 # Daemon (Rust)
-cargo build              # debug build
-cargo build --release    # release build
-cargo run                # run with default config.toml
-cargo run -- path/to/config.toml  # run with custom config path
-cargo check              # type-check without building
-cargo clippy             # lint
-cargo fmt                # format
+cargo check --all-targets
+cargo test --all-targets
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+cargo run -- config.toml
+cargo run -- path/to/config.toml
 
 # Web dashboard (Bun + Next.js)
-cd web && bun install    # install dependencies
-bun run dev              # dev server at http://localhost:3000
-bun run build            # production build
-bun run lint             # ESLint
-bunx tsc --noEmit        # type check
+cd web && bun install --frozen-lockfile
+bun run dev              # http://localhost:3000
+bun run lint
+bunx tsc --noEmit
+bun run build
+
+# Containers
+docker build -t ot-mon .
+docker build -t ot-mon-web ./web
+docker compose up -d --build
 ```
 
-No tests exist yet. The project requires a running MongoDB instance and network access to device APIs and srun-auto-dial to function.
+The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram credentials. The web dashboard needs MongoDB read access and, for `/manage/:deviceIp`, network access to each device on port `8080`.
 
 ## Architecture
 
-ot-mon is a PPPoE multi-dial monitoring daemon. It watches network devices for disconnected lines, automatically re-dials them via srun-auto-dial, and sends notifications via Telegram. Three concurrent tokio tasks run in `main.rs`:
+ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. The daemon watches network devices for disconnected lines, automatically re-dials them through srun-auto-dial, persists time-series status to MongoDB, and sends notifications through Telegram.
 
-1. **Poller** (`monitor/poller.rs`) — polls each device's PPPoE status and hardware status (CPU/memory/disk) at a configurable interval, saves to MongoDB, tracks consecutive disconnects per line, and triggers `relogin_disconnected` only when the `disconnect_threshold` is reached.
-2. **Daily Scheduler** (`monitor/scheduler.rs`) — uses `tokio-cron-scheduler` to run `relogin_all` (full MAC replacement) at a configured time (e.g., 04:00). Skips devices with `dry = true`.
-3. **Telegram Bot** (`notify/telegram.rs`) — receives `NotifyMessage` events via an `mpsc` channel and forwards formatted HTML messages to a Telegram chat. Handles `/status`, `/relogin <device>`, `/reloginall` commands.
+Three concurrent Tokio tasks run in `src/main.rs`:
 
-### Relogin Flow (`monitor/relogin.rs`)
+1. **Poller** (`src/monitor/poller.rs`) polls each device's PPPoE and hardware status, writes `pppoe_status` and `hardware_status`, tracks consecutive disconnects per `(device_ip, line_tag)`, emits edge-triggered device unreachable/recovered notifications, and calls `relogin_disconnected` once the configured threshold is reached.
+2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_all` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` are skipped.
+3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events from an `mpsc` channel, sends formatted HTML messages, and handles `/status`, `/relogin <device>`, and `/reloginall`.
 
-Two modes: `relogin_disconnected` (replace only offline MACs) and `relogin_all` (replace every line). Both follow the same pattern:
-- Call `SrunClient::login_random_until_success` to get new MAC addresses via srun-auto-dial
-- Build `NetworkLineConfig` array (either patching disconnected lines or creating fresh DHCP entries)
-- Encrypt with `crypto::encrypt_request` and upload to the device via `DeviceClient::set_network_config`
-- Log `ReloginEventDoc` to MongoDB
+### Relogin Flow (`src/monitor/relogin.rs`)
 
-### Crypto (`crypto.rs`)
+There are two modes:
 
-Implements the device API's encryption protocol:
-- AES-256-CBC with CryptoJS-compatible OpenSSL format (`Salted__` + salt + ciphertext, key derived via `EVP_BytesToKey` with MD5)
-- RSA-OAEP (SHA-1) to encrypt the random AES passphrase
-- MD5 signature over sorted parameters with a static signing key
-- Hardcoded RSA public key and signing key are specific to the target device firmware
+- `relogin_disconnected`: replace only offline lines with non-empty MAC addresses. Replaced lines are uploaded as minimal entries; online or unreplaced lines are uploaded as full entries to preserve existing config.
+- `relogin_all`: replace every line on the target device. All new entries use the minimal upload format.
 
-### Device Authentication (`api/device.rs`)
+Both modes call `SrunClient::login_random_until_success`, forwarding `devices[].userinfo_path` to srun-auto-dial when configured. They then encrypt the network-line payload with `crypto::encrypt_request`, upload it through `DeviceClient::set_network_config`, and write `ReloginEventDoc` records to MongoDB.
 
-Hardware status endpoint requires JWT authentication:
-- Fetch device SN via `/v1.0/login_info`
-- Generate `site_cookie` JWT (HS256) with `esn = MD5(SN)[:8]`
-- Pass as Cookie header to `/v1.0/devices/status`
+### Crypto (`src/crypto.rs`)
+
+Implements the target device API's encryption protocol:
+
+- AES-256-CBC with CryptoJS-compatible OpenSSL format (`Salted__` + salt + ciphertext), deriving the key with `EVP_BytesToKey` and MD5.
+- RSA-OAEP with SHA-1 to encrypt the random AES passphrase.
+- MD5 signature over sorted parameters with a static signing key.
+- Hardcoded RSA public key and signing key are specific to the target device firmware.
+
+### Device Authentication
+
+Rust hardware status authentication lives in `src/api/device.rs`. The web device-management proxy uses `web/src/lib/device-auth.ts`. Both fetch `/v1.0/login_info`, derive `esn = MD5(SN)[:8]`, generate an HS256 `site_cookie`, and use it against `/v1.0/devices/status` or proxied device routes.
 
 ### Key Data Flow
 
-```
-DeviceClient (HTTP :8080) ←→ devices (PPPoE status / hardware status / config upload)
-SrunClient   (HTTP)       ←→ srun-auto-dial (MAC login/logout)
-MongoStore                ←→ MongoDB (pppoe_status + hardware_status + relogin_events, 30-day TTL)
-NotifyMessage mpsc channel → Telegram bot → user
-Web dashboard (Next.js)   ←→ MongoDB (read-only, speed + hardware charts)
+```text
+DeviceClient (HTTP :8080) <-> devices (PPPoE status / hardware status / config upload)
+SrunClient   (HTTP)       <-> srun-auto-dial (random MAC login/logout)
+MongoStore                <-> MongoDB (pppoe_status + hardware_status + relogin_events)
+NotifyMessage channel      -> Telegram sender and command handlers
+Next.js dashboard          -> MongoDB read APIs + /manage/:deviceIp device reverse proxy
 ```
 
 ### Module Layout
 
-- `api/` — HTTP clients: `DeviceClient` (device status/config/hardware), `SrunClient` (srun login/logout), `types.rs` (all request/response structs including hardware types)
-- `config.rs` — TOML config deserialization with defaults (`disconnect_threshold`, `dry` mode)
-- `crypto.rs` — AES/RSA encryption for device config upload
-- `db/` — MongoDB storage: `models.rs` (document schemas: `PppoeStatusDoc`, `HardwareStatusDoc`, `ReloginEventDoc`), `mongo.rs` (connection/queries/indexes)
-- `monitor/` — core logic: `poller.rs` (with disconnect counter tracking), `scheduler.rs`, `relogin.rs`
-- `notify/` — `telegram.rs` (bot + notification dispatch), `messages.rs` (HTML message formatting)
-- `error.rs` — `OtMonError` enum with `thiserror`, project-wide `Result` alias
+- `src/api/` - HTTP clients: `DeviceClient`, `SrunClient`, and request/response structs in `types.rs`.
+- `src/config.rs` - TOML config deserialization and defaults for monitor, MongoDB, dry mode, and per-device `userinfo_path`.
+- `src/crypto.rs` - AES/RSA encryption and request signing for device config upload.
+- `src/db/` - MongoDB storage, document schemas, indexes, and inserts.
+- `src/monitor/` - poller, scheduler, and relogin workflows.
+- `src/notify/events.rs` - cross-module notification event enum.
+- `src/notify/messages.rs` - Telegram HTML message formatting.
+- `src/notify/telegram/` - bot state, commands, and sender loop.
+- `src/error.rs` - `OtMonError` and the project-wide `Result` alias.
 
 ### Web Dashboard (`web/`)
 
-Bun + Next.js 16 + TypeScript + Tailwind CSS + recharts. Dark theme (nextjs.org style).
+The dashboard uses Bun, Next.js App Router, TypeScript, Tailwind CSS, SWR, and Recharts. `next.config.ts` enables standalone output for the Docker image.
 
-- `src/app/api/speed/route.ts` — MongoDB aggregation for time-bucketed speed data
-- `src/app/api/hardware/route.ts` — MongoDB aggregation for CPU/memory/disk usage
-- `src/app/api/devices/route.ts` — Distinct device list
-- `src/components/SpeedChart.tsx` — Upload/download area chart with gap detection, average reference lines
-- `src/components/UsageChart.tsx` — Reusable percentage chart for CPU/memory/disk with gap detection
-- `src/components/Dashboard.tsx` — Main dashboard: device selector, time range, stat cards, all charts
-- `src/lib/mongodb.ts` — MongoDB client singleton (HMR-safe)
+- `web/src/app/api/devices/route.ts` - latest distinct devices from `pppoe_status`.
+- `web/src/app/api/speed/route.ts` - time-bucketed upload/download speed aggregation.
+- `web/src/app/api/yesterday-total/route.ts` - yesterday traffic estimate from sampled speeds.
+- `web/src/app/api/hardware/route.ts` - CPU, memory, aggregate disk, and IO aggregation.
+- `web/src/app/api/disks/route.ts` - per-disk capacity and IO series.
+- `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - authenticated reverse proxy to device UI.
+- `web/src/proxy.ts` - rewrites relative assets back into the managed device route.
+- `web/src/hooks/use-dashboard-data.ts` - SWR data loading and refresh cadence.
+- `web/src/components/Dashboard.tsx` - main dashboard controls, stats, charts, and manage link.
+- `web/src/components/charts/` - speed, usage, and disk chart components.
+- `web/src/lib/mongodb.ts` - HMR-safe MongoDB client singleton.
+- `web/src/lib/device-auth.ts` - server-only device access validation and `site_cookie` generation.
 
 ## Configuration
 
-Copy `config.example.toml` to `config.toml`. Sections: `[monitor]`, `[srun]`, `[mongodb]`, `[telegram]`, `[[devices]]`. The `config.toml` is gitignored.
+Copy `config.example.toml` to `config.toml`. Sections are `[monitor]`, `[srun]`, `[mongodb]`, `[telegram]`, and `[[devices]]`. `config.toml` is gitignored.
 
-Key options:
-- `monitor.disconnect_threshold` — consecutive disconnect polls before triggering relogin (default: 1)
-- `devices[].dry` — if `true`, device is monitor-only (no relogin operations)
-- `devices[].userinfo_path` — optional JSON path that srun-auto-dial should read credentials from for this device (sent as `userinfo_path` on `/api/login/random`). Per-line files (telecom / unicom) must not be mixed; omit to fall back to srun-auto-dial's default.
+Key daemon options:
+
+- `monitor.poll_interval_secs` - poll interval in seconds, default `60`.
+- `monitor.daily_relogin_time` - optional `HH:MM`; omit to disable daily full relogin.
+- `monitor.disconnect_threshold` - consecutive disconnect polls before relogin, default `1`.
+- `devices[].dry` - monitor-only when `true`.
+- `devices[].userinfo_path` - optional credentials JSON path forwarded to srun-auto-dial `/api/login/random`; do not mix provider-specific files.
+
+Web environment:
+
+- `MONGODB_URI` - MongoDB connection string, default `mongodb://localhost:27017`.
+- `MONGODB_DATABASE` - database name, default `ot_mon`.
+
+Use `web/.env.local.example` for local dashboard configuration.
+
+## CI/CD
+
+GitHub Actions runs Rust check/lint/format, daemon Docker build, web lint/typecheck/build, and web Docker build. GitHub image names are `ghcr.io/<owner>/<repo>` for the daemon and `ghcr.io/<owner>/<repo>-web` for the dashboard.
+
+GitLab CI runs Rust and web quality gates, builds `CI_REGISTRY_IMAGE/daemon` and `CI_REGISTRY_IMAGE/web`, and has a manual deploy job that writes `config.toml` from `OT_MON_CONFIG_FILE` and `.env` from Mongo/Web variables before running Docker Compose.
+
+Required GitLab deployment variables:
+
+- `OT_MON_CONFIG_FILE` (File): full daemon TOML config.
+- `MONGODB_URI`: MongoDB URI exposed to the web container.
+- `MONGODB_DATABASE`: optional database name, default `ot_mon`.
+- `WEB_PORT`: optional host port, default `3000`.
 
 ## Rust Edition
 
-Uses Rust edition **2024** — requires nightly or recent stable toolchain.
+The crate uses Rust edition 2024. Use a recent stable or nightly toolchain; the Dockerfile currently builds with `rust:1.89-bookworm`.

@@ -1,26 +1,40 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-`src/main.rs` wires the daemon together and starts the three long-running tasks: the poller, daily scheduler, and Telegram bot. Keep new code in the existing modules by responsibility: `src/api/` for HTTP clients and request/response types, `src/monitor/` for polling and relogin workflows, `src/db/` for MongoDB access and `*Doc` models, and `src/notify/` for Telegram delivery and message formatting. Shared infrastructure lives in `src/config.rs`, `src/crypto.rs`, and `src/error.rs`. CI is defined in `.github/workflows/ci.yml`. Use `config.example.toml` as the template; the real `config.toml` is gitignored.
+`src/main.rs` wires the Rust daemon together and starts the long-running tasks: the poller, daily scheduler, and Telegram bot. Keep daemon code in the existing modules by responsibility: `src/api/` for HTTP clients and request/response types, `src/monitor/` for polling, relogin, and scheduling workflows, `src/db/` for MongoDB access and `*Doc` models, and `src/notify/` for Telegram delivery, command handling, notification events, and message formatting. Shared infrastructure lives in `src/config.rs`, `src/crypto.rs`, and `src/error.rs`.
+
+`web/` contains the Bun + Next.js dashboard. Keep route handlers under `web/src/app/api/`, the device management reverse proxy under `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` plus `web/src/proxy.ts`, shared browser/server utilities under `web/src/lib/`, SWR hooks under `web/src/hooks/`, and React UI under `web/src/components/` and `web/src/components/charts/`.
+
+CI exists in both `.github/workflows/ci.yml` and `.gitlab-ci.yml`. Keep both in mind when changing build, lint, Docker, or deployment behavior. Use `config.example.toml` as the daemon template; the real `config.toml` is gitignored. Use `web/.env.local.example` as the dashboard environment template.
 
 ## Build, Test, and Development Commands
-Use a current Rust toolchain that supports edition 2024; CI runs on nightly.
+Use a current Rust toolchain that supports edition 2024; CI currently uses Rust nightly on GitHub and `rust:1.89-bookworm` on GitLab/Docker.
 
-- `cargo check` validates the crate quickly without producing a release binary.
-- `cargo fmt --check` verifies formatting; run `cargo fmt` before committing if it fails.
-- `cargo clippy -- -D warnings` matches the CI lint gate and treats warnings as errors.
-- `cargo build --release` produces the production binary.
+- `cargo check --all-targets` validates the daemon quickly without producing a release binary.
+- `cargo test --all-targets` runs module tests.
+- `cargo fmt --all -- --check` verifies formatting; run `cargo fmt --all` before committing if it fails.
+- `cargo clippy --all-targets -- -D warnings` matches the lint gate and treats warnings as errors.
+- `cargo build --release` produces the production daemon binary.
 - `cargo run -- config.toml` starts the daemon with an explicit config file.
-- `docker build -t ot-mon .` builds the container image used by deployment.
+- `docker build -t ot-mon .` builds the daemon image.
+- `cd web && bun install --frozen-lockfile` installs dashboard dependencies.
+- `cd web && bun run dev` starts the dashboard at `http://localhost:3000`.
+- `cd web && bun run lint`, `cd web && bunx tsc --noEmit`, and `cd web && bun run build` match the web CI checks.
+- `docker build -t ot-mon-web ./web` builds the dashboard image.
+- `docker compose up -d --build` starts the repository Compose stack; provide `MONGODB_URI` because the checked-in Compose file expects an external MongoDB.
 
 ## Coding Style & Naming Conventions
-Follow rustfmt defaults and keep code idiomatic Rust: `snake_case` for modules, files, and functions; `PascalCase` for structs and enums. Mirror existing names such as `DeviceClient`, `SrunClient`, and `ReloginEventDoc`. Prefer small async functions, explicit error propagation with `?`, and structured `tracing` fields instead of ad hoc string logs.
+Follow rustfmt defaults and keep Rust idiomatic: `snake_case` for modules, files, and functions; `PascalCase` for structs and enums. Mirror existing names such as `DeviceClient`, `SrunClient`, `MongoStore`, and `ReloginEventDoc`. Prefer small async functions, explicit error propagation with `?`, and structured `tracing` fields instead of ad hoc string logs.
+
+For the dashboard, follow the existing Next.js App Router, TypeScript, Tailwind CSS, SWR, and Recharts patterns. Keep server-only MongoDB/device-auth logic out of client components. API routes should return compact JSON DTOs defined in `web/src/lib/types.ts`; UI formatting belongs in `web/src/lib/format.ts` or components.
 
 ## Testing Guidelines
-There is no dedicated `tests/` tree yet. Add focused `#[cfg(test)]` unit tests beside the module you change, or create integration tests under `tests/` when behavior crosses module boundaries. Before opening a PR, run `cargo check`, `cargo fmt --check`, and `cargo clippy -- -D warnings`. For changes that touch polling, relogin, or notifications, also do a manual smoke test against non-production device, MongoDB, and Telegram endpoints.
+There is no dedicated top-level `tests/` tree yet, but module unit tests exist beside the Rust code. Add focused `#[cfg(test)]` unit tests next to the Rust module you change, or create integration tests under `tests/` when behavior crosses module boundaries. For dashboard changes, prefer type checks and focused component/API validation; add tests if a change introduces non-trivial data shaping or boundary behavior.
+
+Before opening a PR, run `cargo check --all-targets`, `cargo test --all-targets`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cd web && bun run lint`, `cd web && bunx tsc --noEmit`, and `cd web && bun run build` when the relevant area changes. For changes that touch polling, relogin, device management proxying, or notifications, also do a manual smoke test against non-production device, MongoDB, srun-auto-dial, and Telegram endpoints.
 
 ## Commit & Pull Request Guidelines
-Recent history uses Conventional Commit prefixes such as `feat:`, `fix:`, `docs:`, and `style:`. Keep subjects imperative and specific, for example `fix: handle partial relogin failures in scheduler`. PRs should describe behavior changes, config or schema impacts, and manual verification steps. Include logs or Telegram message samples when changing notification formatting or relogin flows, and link the related issue when one exists.
+Recent history uses Conventional Commit prefixes such as `feat:`, `fix:`, `docs:`, and `style:`. Keep subjects imperative and specific, for example `fix: handle partial relogin failures in scheduler`. PRs should describe behavior changes, config or schema impacts, deployment impacts, and manual verification steps. Include logs, dashboard screenshots, or Telegram message samples when changing notification formatting, relogin flows, dashboard charts, or the device management proxy. Link the related issue when one exists.
 
 ## Security & Configuration Tips
-Do not commit real `config.toml`, bot tokens, MongoDB URIs, or device-specific secrets. When configuration changes, update both `config.example.toml` and `README.md` in the same PR.
+Do not commit real `config.toml`, `.env`, `.env.local`, bot tokens, MongoDB URIs, device IP inventories, PPPoE credentials, `userinfo_path` files, private keys, or device-specific secrets. When daemon configuration changes, update both `config.example.toml` and `README.md`. When dashboard environment variables change, update `web/.env.local.example` and `README.md`. Validate device identifiers accepted by the management proxy and keep proxy/auth code server-side.
