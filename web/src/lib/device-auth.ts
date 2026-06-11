@@ -1,11 +1,11 @@
 import "server-only";
 
 import { createHash, createHmac } from "node:crypto";
-import { getDb } from "@/lib/mongodb";
 
-const DEVICE_PORT = 8080;
+const DEFAULT_DEVICE_PORT = 8080;
 const JWT_KEY = "guyf131gIS2g1";
-const DEVICE_HOST_PATTERN = /^[A-Za-z0-9.-]+$/;
+// Matches "host" or "host:port"; host = IPv4 / hostname label chars.
+const DEVICE_TARGET_PATTERN = /^([A-Za-z0-9.-]+)(?::(\d{1,5}))?$/;
 
 interface LoginInfoResponse {
   result?: {
@@ -23,8 +23,26 @@ export class DeviceAccessError extends Error {
   }
 }
 
-function getDeviceOrigin(deviceIp: string): string {
-  return `http://${deviceIp}:${DEVICE_PORT}`;
+function parseDeviceTarget(rawTarget: string): {
+  deviceIp: string;
+  deviceOrigin: string;
+} {
+  const deviceIp = rawTarget.trim();
+  const match = deviceIp.match(DEVICE_TARGET_PATTERN);
+  if (!match) {
+    throw new DeviceAccessError("设备标识不合法", 400);
+  }
+
+  const host = match[1];
+  const port = match[2] === undefined ? DEFAULT_DEVICE_PORT : Number(match[2]);
+  if (port < 1 || port > 65535) {
+    throw new DeviceAccessError(`设备端口 ${match[2]} 不合法`, 400);
+  }
+
+  return {
+    deviceIp,
+    deviceOrigin: `http://${host}:${port}`,
+  };
 }
 
 export function generateSiteCookie(sn: string): string {
@@ -54,26 +72,12 @@ export function generateSiteCookie(sn: string): string {
   return `${header}.${payload}.${signature}`;
 }
 
-export async function getDeviceProxyContext(deviceIp: string): Promise<{
+export async function getDeviceProxyContext(deviceTarget: string): Promise<{
   deviceIp: string;
   deviceOrigin: string;
   siteCookie: string;
 }> {
-  const normalizedDeviceIp = deviceIp.trim();
-  if (!DEVICE_HOST_PATTERN.test(normalizedDeviceIp)) {
-    throw new DeviceAccessError("设备标识不合法", 404);
-  }
-
-  const db = await getDb();
-  const device = await db.collection("pppoe_status").findOne(
-    { device_ip: normalizedDeviceIp },
-    { projection: { _id: 1 } },
-  );
-  if (!device) {
-    throw new DeviceAccessError(`未找到设备 ${normalizedDeviceIp}`, 404);
-  }
-
-  const deviceOrigin = getDeviceOrigin(normalizedDeviceIp);
+  const { deviceIp, deviceOrigin } = parseDeviceTarget(deviceTarget);
 
   let response: Response;
   try {
@@ -82,14 +86,14 @@ export async function getDeviceProxyContext(deviceIp: string): Promise<{
     });
   } catch (error) {
     throw new DeviceAccessError(
-      `获取设备 ${normalizedDeviceIp} 登录信息失败: ${String(error)}`,
+      `获取设备 ${deviceIp} 登录信息失败: ${String(error)}`,
       502,
     );
   }
 
   if (!response.ok) {
     throw new DeviceAccessError(
-      `设备 ${normalizedDeviceIp} login_info 返回 ${response.status} ${response.statusText}`,
+      `设备 ${deviceIp} login_info 返回 ${response.status} ${response.statusText}`,
       502,
     );
   }
@@ -99,21 +103,18 @@ export async function getDeviceProxyContext(deviceIp: string): Promise<{
     payload = (await response.json()) as LoginInfoResponse;
   } catch (error) {
     throw new DeviceAccessError(
-      `解析设备 ${normalizedDeviceIp} login_info 失败: ${String(error)}`,
+      `解析设备 ${deviceIp} login_info 失败: ${String(error)}`,
       502,
     );
   }
 
   const sn = payload.result?.sn?.trim();
   if (!sn) {
-    throw new DeviceAccessError(
-      `设备 ${normalizedDeviceIp} login_info 未返回有效 SN`,
-      502,
-    );
+    throw new DeviceAccessError(`设备 ${deviceIp} login_info 未返回有效 SN`, 502);
   }
 
   return {
-    deviceIp: normalizedDeviceIp,
+    deviceIp,
     deviceOrigin,
     siteCookie: generateSiteCookie(sn),
   };

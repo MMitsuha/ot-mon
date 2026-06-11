@@ -37,7 +37,8 @@ const HOP_BY_HOP_HEADERS = new Set([
 ]);
 
 function buildManageBasePath(deviceIp: string): string {
-  return `/manage/${encodeURIComponent(deviceIp)}`;
+  // Keep ":" readable so a manually-edited host:port URL stays clean.
+  return `/manage/${encodeURIComponent(deviceIp).replace(/%3A/g, ":")}`;
 }
 
 function escapeRegExp(value: string): string {
