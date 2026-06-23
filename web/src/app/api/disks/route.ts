@@ -24,8 +24,6 @@ export async function GET(request: NextRequest) {
       { $match: matchStage },
       // Expand per-disk
       { $unwind: "$disk.disk_info" },
-      // Skip system disks
-      { $match: { "disk.disk_info.system_disk": { $ne: true } } },
       // Match io[0] entry by SN
       {
         $addFields: {
