@@ -108,6 +108,7 @@ async fn handle_relogin(bot: &Bot, chat: ChatId, state: &BotState, device_name: 
             &state.device_client,
             &state.srun,
             &state.mongo,
+            relogin::ReloginTrigger::Manual,
         )
         .await;
 
@@ -142,13 +143,14 @@ async fn handle_relogin(bot: &Bot, chat: ChatId, state: &BotState, device_name: 
             &state.device_client,
             &state.srun,
             &state.mongo,
+            relogin::ReloginTrigger::Manual,
         )
         .await;
         summaries.push(summary);
     }
 
     if !summaries.is_empty() {
-        let text = messages::format_daily_complete(&summaries);
+        let text = messages::format_manual_complete(&summaries);
         let _ = bot
             .send_message(chat, text)
             .parse_mode(ParseMode::Html)
@@ -187,8 +189,14 @@ async fn handle_relogin_all(bot: &Bot, chat: ChatId, state: &BotState, device_na
             .send_message(chat, format!("🔄 开始全量重拨 {}...", device.name))
             .await;
 
-        let summary =
-            relogin::relogin_all(device, &state.device_client, &state.srun, &state.mongo).await;
+        let summary = relogin::relogin_all(
+            device,
+            &state.device_client,
+            &state.srun,
+            &state.mongo,
+            relogin::ReloginTrigger::Manual,
+        )
+        .await;
 
         let text = messages::format_relogin_summary(&summary);
         let _ = bot
@@ -206,12 +214,18 @@ async fn handle_relogin_all(bot: &Bot, chat: ChatId, state: &BotState, device_na
         if device.dry {
             continue;
         }
-        let summary =
-            relogin::relogin_all(device, &state.device_client, &state.srun, &state.mongo).await;
+        let summary = relogin::relogin_all(
+            device,
+            &state.device_client,
+            &state.srun,
+            &state.mongo,
+            relogin::ReloginTrigger::Manual,
+        )
+        .await;
         summaries.push(summary);
     }
 
-    let text = messages::format_daily_complete(&summaries);
+    let text = messages::format_manual_complete(&summaries);
     let _ = bot
         .send_message(chat, text)
         .parse_mode(ParseMode::Html)

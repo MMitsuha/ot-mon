@@ -43,7 +43,7 @@ pub struct PppoeStatusResponse {
     pub trafficmode: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DialStatus {
     #[serde(default)]
     pub tag: String,
@@ -154,13 +154,41 @@ pub struct SrunLoginRequest {
 #[allow(dead_code)]
 pub struct SrunLogoutRequest {
     pub parent_interface: String,
+    pub mac_address: String,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct SrunApiResponse<T> {
     pub success: bool,
     pub data: Option<T>,
-    pub error: Option<String>,
+    pub error: Option<SrunApiError>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct SrunApiError {
+    pub code: String,
+    pub message: String,
+    pub field: Option<String>,
+}
+
+impl SrunApiError {
+    /// 上游遇到临时接口清理失败时明确要求不要自动重试。
+    pub fn requires_manual_intervention(&self) -> bool {
+        matches!(
+            self.code.as_str(),
+            "cleanup_failed_after_success" | "operation_failed_cleanup_incomplete"
+        )
+    }
+}
+
+impl std::fmt::Display for SrunApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (code={}", self.message, self.code)?;
+        if let Some(field) = &self.field {
+            write!(f, ", field={field}")?;
+        }
+        write!(f, ")")
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -180,39 +208,22 @@ pub struct SrunRandomLoginRequest {
     pub userinfo_path: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SrunRandomLoginBatchResult {
+    pub requested: u32,
+    pub attempted: u32,
+    pub succeeded: u32,
+    pub failed: u32,
+    pub stopped_reason: Option<String>,
+    pub results: Vec<SrunRandomLoginResult>,
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct SrunRandomLoginResult {
     pub mac: String,
-    #[serde(with = "srun_result_format")]
-    pub result: std::result::Result<SrunLoginData, String>,
-}
-
-// srun-auto-dial 用 Result<LoginResult, String> 序列化为 {"Ok": data} 或 {"Err": msg}
-mod srun_result_format {
-    use super::SrunLoginData;
-    use serde::{Deserialize, Deserializer};
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    #[allow(non_snake_case)]
-    enum ResultHelper {
-        Ok { Ok: SrunLoginData },
-        Err { Err: String },
-    }
-
-    pub fn deserialize<'de, D>(
-        deserializer: D,
-    ) -> std::result::Result<std::result::Result<SrunLoginData, String>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        match ResultHelper::deserialize(deserializer)? {
-            ResultHelper::Ok { Ok: data } => std::result::Result::Ok(std::result::Result::Ok(data)),
-            ResultHelper::Err { Err: msg } => {
-                std::result::Result::Ok(std::result::Result::Err(msg))
-            }
-        }
-    }
+    pub success: bool,
+    pub data: Option<SrunLoginData>,
+    pub error: Option<SrunApiError>,
 }
 
 // ---- 网络配置上传 ----
@@ -489,4 +500,113 @@ pub struct EncryptedRequest {
     pub account_info: String,
     pub key: String,
     pub sign: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SrunApiResponse, SrunRandomLoginBatchResult};
+
+    #[test]
+    fn deserializes_current_srun_random_login_response() {
+        let response: SrunApiResponse<SrunRandomLoginBatchResult> = serde_json::from_str(
+            r#"{
+                "success": true,
+                "data": {
+                    "requested": 2,
+                    "attempted": 2,
+                    "succeeded": 1,
+                    "failed": 1,
+                    "results": [
+                        {
+                            "mac": "02:11:22:33:44:55",
+                            "success": true,
+                            "data": {
+                                "ip": "10.0.0.8",
+                                "username": "campus-user-1",
+                                "mac": "02:11:22:33:44:55"
+                            }
+                        },
+                        {
+                            "mac": "02:66:77:88:99:aa",
+                            "success": false,
+                            "error": {
+                                "code": "authentication_failed",
+                                "message": "The portal rejected the login request."
+                            }
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert!(response.success);
+        let batch = response.data.unwrap();
+        assert_eq!(batch.requested, 2);
+        assert_eq!(batch.attempted, 2);
+        assert_eq!(batch.succeeded, 1);
+        assert_eq!(batch.failed, 1);
+        assert_eq!(batch.results.len(), 2);
+        assert!(batch.results[0].success);
+        assert_eq!(
+            batch.results[0].data.as_ref().unwrap().username,
+            "campus-user-1"
+        );
+        assert_eq!(
+            batch.results[1].error.as_ref().unwrap().code,
+            "authentication_failed"
+        );
+    }
+
+    #[test]
+    fn deserializes_structured_srun_error() {
+        let response: SrunApiResponse<SrunRandomLoginBatchResult> = serde_json::from_str(
+            r#"{
+                "success": false,
+                "error": {
+                    "code": "validation_failed",
+                    "message": "count must be between 1 and 100.",
+                    "field": "count"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert!(!response.success);
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "validation_failed");
+        assert_eq!(error.field.as_deref(), Some("count"));
+        assert_eq!(
+            error.to_string(),
+            "count must be between 1 and 100. (code=validation_failed, field=count)"
+        );
+    }
+
+    #[test]
+    fn identifies_cleanup_errors_as_unsafe_to_retry() {
+        let response: SrunApiResponse<SrunRandomLoginBatchResult> = serde_json::from_str(
+            r#"{
+                "success": true,
+                "data": {
+                    "requested": 1,
+                    "attempted": 1,
+                    "succeeded": 0,
+                    "failed": 1,
+                    "stopped_reason": "Temporary-interface cleanup failed.",
+                    "results": [{
+                        "mac": "02:11:22:33:44:55",
+                        "success": false,
+                        "error": {
+                            "code": "cleanup_failed_after_success",
+                            "message": "Check the server logs and network state."
+                        }
+                    }]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let error = response.data.unwrap().results.remove(0).error.unwrap();
+        assert!(error.requires_manual_intervention());
+    }
 }

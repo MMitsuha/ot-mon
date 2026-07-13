@@ -11,8 +11,11 @@ pub enum OtMonError {
     #[error("Srun API请求失败: {0}")]
     SrunRequest(#[from] reqwest::Error),
 
-    #[error("Srun 登录失败 (mac={mac}): {message}")]
-    SrunLoginFailed { mac: String, message: String },
+    #[error("Srun API响应协议错误: {0}")]
+    SrunProtocol(String),
+
+    #[error("Srun 操作失败 ({operation}): {message}")]
+    SrunOperationFailed { operation: String, message: String },
 
     #[error("MongoDB 错误: {0}")]
     Mongo(#[from] mongodb::error::Error),

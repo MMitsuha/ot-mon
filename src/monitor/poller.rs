@@ -167,6 +167,7 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
             deps.device_client,
             deps.srun,
             deps.mongo,
+            relogin::ReloginTrigger::AutoDisconnect,
         )
         .await;
 

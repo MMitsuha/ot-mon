@@ -7,6 +7,7 @@ disconnect_threshold = 3        # 连续检测到断线多少次后才触发重�
 [srun]
 url = "http://192.168.1.100:3000"   # srun-auto-dial 地址
 parent_interface = "eth0"            # PPPoE 父接口名（所有设备共用）
+# api_key = "replace-with-a-long-random-secret"  # 上游启用 server.api_key 时填写
 
 [mongodb]
 uri = "mongodb://localhost:27017"

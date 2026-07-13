@@ -116,6 +116,7 @@ disconnect_threshold = 3
 [srun]
 url = "http://192.168.1.100:3000"
 parent_interface = "eth0"
+# api_key = "replace-with-a-long-random-secret"
 
 [mongodb]
 uri = "mongodb://localhost:27017"
@@ -140,12 +141,13 @@ userinfo_path = "/etc/srun/userinfo-dxdb.json"
 
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
-| `monitor.poll_interval_secs` | `60` | 轮询间隔，单位秒 |
+| `monitor.poll_interval_secs` | `60` | 轮询间隔，单位秒，必须大于 `0` |
 | `monitor.daily_relogin_time` | 未启用 | 每日全量重拨时间，格式 `HH:MM` |
 | `monitor.log_level` | `info` | `tracing` 日志级别，也可用 `RUST_LOG` 覆盖 |
-| `monitor.disconnect_threshold` | `1` | 同一线路连续断线多少次后触发重拨 |
-| `srun.url` | 必填 | srun-auto-dial HTTP 服务地址 |
-| `srun.parent_interface` | 必填 | srun-auto-dial 使用的父接口 |
+| `monitor.disconnect_threshold` | `1` | 同一线路连续断线多少次后触发重拨，必须大于 `0` |
+| `srun.url` | 必填 | srun-auto-dial 的 HTTP(S) 服务根地址；不能包含额外路径、查询参数或片段 |
+| `srun.parent_interface` | 必填 | srun-auto-dial 使用的 Linux 父接口名 |
+| `srun.api_key` | 未设置 | srun-auto-dial 启用 `server.api_key` 时使用的非空 API Key；daemon 通过 `X-API-Key` 请求头发送 |
 | `mongodb.uri` | `mongodb://localhost:27017` | MongoDB 连接字符串 |
 | `mongodb.database` | `ot_mon` | 数据库名 |
 | `devices[].dry` | `false` | `true` 时只监控，不执行重拨 |
@@ -198,7 +200,7 @@ GitLab 部署需要配置以下 CI/CD 变量：
 
 ## 安全注意事项
 
-不要提交真实 `config.toml`、`.env`、`.env.local`、Telegram token、MongoDB URI、设备清单、PPPoE 凭据、`userinfo_path` 指向的文件、私钥或设备固件相关密钥。配置字段变化时，同步更新 `config.example.toml`、`web/.env.local.example` 和本 README。
+不要提交真实 `config.toml`、`.env`、`.env.local`、srun API Key、Telegram token、MongoDB URI、设备清单、PPPoE 凭据、`userinfo_path` 指向的文件、私钥或设备固件相关密钥。配置字段变化时，同步更新 `config.example.toml`、`web/.env.local.example` 和本 README。
 
 ## License
 
