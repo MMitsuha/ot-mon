@@ -1,0 +1,27 @@
+import type { DeviceInfo } from "@/lib/types";
+
+export function sortDevices(devices: readonly DeviceInfo[]): DeviceInfo[] {
+  return [...devices].sort(
+    (a, b) =>
+      a.device_name.localeCompare(b.device_name) ||
+      a.device_ip.localeCompare(b.device_ip),
+  );
+}
+
+export function resolveDeviceSelection(
+  devices: readonly DeviceInfo[],
+  selection: string,
+): string {
+  return devices.some((device) => device.device_ip === selection)
+    ? selection
+    : (devices[0]?.device_ip ?? "");
+}
+
+export function getYesterdayRange(now = new Date()): {
+  start: string;
+  end: string;
+} {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return { start: start.toISOString(), end: end.toISOString() };
+}

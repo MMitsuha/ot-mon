@@ -1,0 +1,84 @@
+import { describe, expect, test } from "bun:test";
+import { buildTimeSeries, detectGaps } from "@/lib/chart";
+
+const MINUTE = 60_000;
+
+describe("detectGaps", () => {
+  test("handles an empty series", () => {
+    expect(detectGaps([], 1, 10 * MINUTE)).toEqual({
+      gaps: [],
+      domainMax: 0,
+      nullInsertIndices: new Set(),
+    });
+  });
+
+  test("marks internal and trailing sampling gaps", () => {
+    const result = detectGaps([0, MINUTE, 4 * MINUTE], 1, 7 * MINUTE);
+    expect(result.gaps).toEqual([
+      { x1: MINUTE, x2: 4 * MINUTE },
+      { x1: 4 * MINUTE, x2: 7 * MINUTE },
+    ]);
+    expect(result.nullInsertIndices).toEqual(new Set([2]));
+    expect(result.domainMax).toBe(7 * MINUTE);
+  });
+});
+
+describe("buildTimeSeries", () => {
+  test("sorts points, drops invalid timestamps, and inserts a null break", () => {
+    const result = buildTimeSeries(
+      [
+        { timestamp: new Date(4 * MINUTE).toISOString(), value: 4 },
+        { timestamp: "invalid", value: 99 },
+        { timestamp: new Date(MINUTE).toISOString(), value: 1 },
+      ],
+      1,
+      (point) => ({
+        ts: new Date(point.timestamp).getTime(),
+        value: point.value as number | null,
+      }),
+      (ts) => ({ ts, value: null }),
+      4 * MINUTE,
+    );
+
+    expect(result.points).toEqual([
+      { ts: MINUTE, value: 1 },
+      { ts: MINUTE + 1, value: null },
+      { ts: 4 * MINUTE, value: 4 },
+    ]);
+    expect(result.gaps).toEqual([{ x1: MINUTE, x2: 4 * MINUTE }]);
+    expect(result.domainMin).toBe(MINUTE);
+    expect(result.domainMax).toBe(4 * MINUTE);
+  });
+
+  test("returns a stable empty domain when no point is usable", () => {
+    const result = buildTimeSeries(
+      [{ timestamp: "invalid" }],
+      24,
+      (point) => ({ ts: new Date(point.timestamp).getTime(), value: 1 }),
+      (ts) => ({ ts, value: null as number | null }),
+    );
+    expect(result).toEqual({
+      points: [],
+      gaps: [],
+      domainMin: 0,
+      domainMax: 1,
+      ticks: [],
+    });
+  });
+
+  test("gives a single point a non-degenerate time domain", () => {
+    const result = buildTimeSeries(
+      [{ timestamp: new Date(MINUTE).toISOString(), value: 1 }],
+      1,
+      (point) => ({
+        ts: new Date(point.timestamp).getTime(),
+        value: point.value,
+      }),
+      (ts) => ({ ts, value: null as number | null }),
+      MINUTE,
+    );
+    expect(result.domainMin).toBe(MINUTE);
+    expect(result.domainMax).toBe(2 * MINUTE);
+    expect(new Set(result.ticks).size).toBeGreaterThan(1);
+  });
+});

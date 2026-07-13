@@ -78,6 +78,12 @@ ui-typecheck:
   script:
     - cd web && bun install --frozen-lockfile && bunx tsc --noEmit
 
+ui-test:
+  extends: .ui-base
+  stage: test
+  script:
+    - cd web && bun install --frozen-lockfile && bun run test
+
 docker-daemon:
   image: docker:27
   stage: build

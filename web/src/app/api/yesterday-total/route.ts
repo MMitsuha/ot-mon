@@ -1,27 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/mongodb";
+import { parseYesterdayQuery } from "@/lib/api";
 
 export async function GET(request: NextRequest) {
-  const { searchParams } = request.nextUrl;
-  const deviceIp = searchParams.get("device");
-  const startStr = searchParams.get("start");
-  const endStr = searchParams.get("end");
-
-  const start = startStr ? new Date(startStr) : null;
-  const end = endStr ? new Date(endStr) : null;
-  if (!start || !end || isNaN(start.getTime()) || isNaN(end.getTime())) {
-    return NextResponse.json(
-      { error: "missing or invalid start/end" },
-      { status: 400 },
-    );
+  const query = parseYesterdayQuery(request.nextUrl.searchParams);
+  if (!query.ok) {
+    return NextResponse.json({ error: query.error }, { status: 400 });
   }
 
   const matchStage: Record<string, unknown> = {
-    timestamp: { $gte: start, $lt: end },
+    device_ip: query.value.deviceIp,
+    timestamp: { $gte: query.value.start, $lt: query.value.end },
   };
-  if (deviceIp) {
-    matchStage.device_ip = deviceIp;
-  }
 
   const db = await getDb();
   const results = await db
@@ -54,10 +44,7 @@ export async function GET(request: NextRequest) {
                 $min: [
                   120,
                   {
-                    $divide: [
-                      { $subtract: ["$nextTs", "$timestamp"] },
-                      1000,
-                    ],
+                    $divide: [{ $subtract: ["$nextTs", "$timestamp"] }, 1000],
                   },
                 ],
               },

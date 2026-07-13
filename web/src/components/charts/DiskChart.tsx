@@ -17,13 +17,14 @@ import {
 import { DiskDataPoint } from "@/lib/types";
 import { formatKbps, formatMs, formatPercent } from "@/lib/format";
 import {
-  detectGaps,
-  computeDomain,
+  buildTimeSeries,
   formatTickTime,
   formatTooltipTime,
   TOOLTIP_STYLE,
   GAP_PATTERN_PROPS,
 } from "@/lib/chart";
+import { averageBy, usagePercent } from "@/lib/metrics";
+import EmptyChart from "./EmptyChart";
 
 interface DiskChartProps {
   data: DiskDataPoint[];
@@ -53,6 +54,9 @@ const SERIES = [
     axis: "left",
     type: "area",
     defaultOn: true,
+    averagePosition: "insideTopRight",
+    formatter: formatKbps,
+    dashed: false,
   },
   {
     key: "wkbs",
@@ -61,6 +65,9 @@ const SERIES = [
     axis: "left",
     type: "area",
     defaultOn: true,
+    averagePosition: "insideBottomRight",
+    formatter: formatKbps,
+    dashed: false,
   },
   {
     key: "rAwait",
@@ -69,6 +76,9 @@ const SERIES = [
     axis: "right",
     type: "line",
     defaultOn: false,
+    averagePosition: "insideTopLeft",
+    formatter: formatMs,
+    dashed: true,
   },
   {
     key: "wAwait",
@@ -77,6 +87,9 @@ const SERIES = [
     axis: "right",
     type: "line",
     defaultOn: false,
+    averagePosition: "insideBottomLeft",
+    formatter: formatMs,
+    dashed: true,
   },
   {
     key: "svctm",
@@ -85,22 +98,31 @@ const SERIES = [
     axis: "right",
     type: "line",
     defaultOn: false,
+    averagePosition: "insideLeft",
+    formatter: formatMs,
+    dashed: true,
   },
   {
     key: "util",
     label: "Util %",
     color: "#06b6d4",
-    axis: "right",
+    axis: "right2",
     type: "line",
     defaultOn: false,
+    averagePosition: "insideTopLeft",
+    formatter: formatPercent,
+    dashed: false,
   },
   {
     key: "usedPct",
     label: "Space %",
     color: "#ec4899",
-    axis: "right",
+    axis: "right2",
     type: "line",
     defaultOn: false,
+    averagePosition: "insideBottomRight",
+    formatter: formatPercent,
+    dashed: false,
   },
 ] as const;
 
@@ -110,11 +132,7 @@ function tooltipFormatter(
 ): [string, string] | null {
   const series = SERIES.find((s) => s.key === name || s.label === name);
   if (!series) return null;
-  const label = series.label;
-  if (series.axis === "left") return [formatKbps(value), label];
-  if (series.key === "util" || series.key === "usedPct")
-    return [formatPercent(value), label];
-  return [formatMs(value), label];
+  return [series.formatter(value), series.label];
 }
 
 export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
@@ -137,33 +155,27 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
   const {
     points: chartData,
     gaps,
-    domainMax: builtMax,
-  } = useMemo(() => {
-    if (data.length === 0)
-      return { points: [] as ChartPoint[], gaps: [], domainMax: 0 };
-
-    const raw: ChartPoint[] = data.map((d) => ({
-      ts: new Date(d.timestamp).getTime(),
-      rkbs: d.rkbs,
-      wkbs: d.wkbs,
-      rAwait: d.rAwait,
-      wAwait: d.wAwait,
-      svctm: d.svctm,
-      util: d.util,
-      usedPct: d.total > 0 ? (d.used / d.total) * 100 : null,
-    }));
-
-    const timestamps = raw.map((r) => r.ts);
-    const { gaps, domainMax, nullInsertIndices } = detectGaps(
-      timestamps,
-      hours,
-    );
-
-    const points: ChartPoint[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      if (nullInsertIndices.has(i)) {
-        points.push({
-          ts: raw[i - 1].ts + 1,
+    domainMin,
+    domainMax,
+    ticks,
+  } = useMemo(
+    () =>
+      buildTimeSeries<DiskDataPoint, ChartPoint>(
+        data,
+        hours,
+        (point) => ({
+          ts: new Date(point.timestamp).getTime(),
+          rkbs: point.rkbs,
+          wkbs: point.wkbs,
+          rAwait: point.rAwait,
+          wAwait: point.wAwait,
+          svctm: point.svctm,
+          util: point.util,
+          usedPct:
+            point.total > 0 ? usagePercent(point.used, point.total) : null,
+        }),
+        (ts) => ({
+          ts,
           rkbs: null,
           wkbs: null,
           rAwait: null,
@@ -171,164 +183,120 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
           svctm: null,
           util: null,
           usedPct: null,
-        });
-      }
-      points.push(raw[i]);
-    }
+        }),
+      ),
+    [data, hours],
+  );
 
-    return { points, gaps, domainMax };
-  }, [data, hours]);
+  const averages = useMemo(
+    () => ({
+      rkbs: averageBy(data, (point) => point.rkbs),
+      wkbs: averageBy(data, (point) => point.wkbs),
+      rAwait: averageBy(data, (point) => point.rAwait),
+      wAwait: averageBy(data, (point) => point.wAwait),
+      svctm: averageBy(data, (point) => point.svctm),
+      util: averageBy(data, (point) => point.util),
+      usedPct: averageBy(data, (point) =>
+        point.total > 0 ? usagePercent(point.used, point.total) : Number.NaN,
+      ),
+    }),
+    [data],
+  );
 
-  const { domainMin, domainMax, ticks } = useMemo(() => {
-    if (chartData.length === 0)
-      return { domainMin: 0, domainMax: 1, ticks: [] as number[] };
-    const { domainMin, domainMax, ticks } = computeDomain(
-      chartData[0].ts,
-      builtMax,
-      hours,
-    );
-    return { domainMin, domainMax, ticks };
-  }, [chartData, builtMax, hours]);
+  if (chartData.length === 0) return <EmptyChart />;
 
-  const averages = useMemo(() => {
-    if (data.length === 0)
-      return {
-        rkbs: 0,
-        wkbs: 0,
-        rAwait: 0,
-        wAwait: 0,
-        svctm: 0,
-        util: 0,
-        usedPct: 0,
-      };
-    const n = data.length;
-    return {
-      rkbs: data.reduce((s, d) => s + d.rkbs, 0) / n,
-      wkbs: data.reduce((s, d) => s + d.wkbs, 0) / n,
-      rAwait: data.reduce((s, d) => s + d.rAwait, 0) / n,
-      wAwait: data.reduce((s, d) => s + d.wAwait, 0) / n,
-      svctm: data.reduce((s, d) => s + d.svctm, 0) / n,
-      util: data.reduce((s, d) => s + d.util, 0) / n,
-      usedPct:
-        data.reduce(
-          (s, d) => s + (d.total > 0 ? (d.used / d.total) * 100 : 0),
-          0,
-        ) / n,
-    };
-  }, [data]);
-
-  const content =
-    data.length === 0 ? (
-      <div className="flex flex-col items-center justify-center h-48 gap-2">
-        <div className="flex items-end gap-0.5">
-          {Array.from({ length: 16 }).map((_, i) => (
-            <div
-              key={i}
-              className="w-1 rounded-full bg-[#222]"
-              style={{
-                height: `${Math.round(12 + Math.sin(i * 0.7) * 10 + Math.sin(i * 1.1) * 5)}px`,
-              }}
-            />
+  return (
+    <ResponsiveContainer width="100%" height={220}>
+      <ComposedChart data={chartData}>
+        <defs>
+          {SERIES.filter((series) => series.type === "area").map((series) => (
+            <linearGradient
+              key={series.key}
+              id={`dg-${series.key}-${chartId}`}
+              x1="0"
+              y1="0"
+              x2="0"
+              y2="1"
+            >
+              <stop offset="0%" stopColor={series.color} stopOpacity={0.25} />
+              <stop offset="100%" stopColor={series.color} stopOpacity={0} />
+            </linearGradient>
           ))}
-        </div>
-        <p className="text-xs text-[#555]">Waiting for data...</p>
-      </div>
-    ) : (
-      <ResponsiveContainer width="100%" height={220}>
-        <ComposedChart data={chartData}>
-          <defs>
-            <linearGradient
-              id={`dg-rkbs-${chartId}`}
-              x1="0"
-              y1="0"
-              x2="0"
-              y2="1"
+          <pattern id={`dgap-${chartId}`} {...GAP_PATTERN_PROPS}>
+            <line x1="0" y1="0" x2="0" y2="6" stroke="#333" strokeWidth="1.5" />
+          </pattern>
+        </defs>
+        <CartesianGrid strokeDasharray="3 3" stroke="#222" vertical={false} />
+        <XAxis
+          dataKey="ts"
+          type="number"
+          scale="time"
+          domain={[domainMin, domainMax]}
+          ticks={ticks}
+          tickFormatter={formatTickTime}
+          stroke="#555"
+          tick={{ fill: "#888", fontSize: 11 }}
+        />
+        <YAxis
+          yAxisId="left"
+          tickFormatter={formatKbps}
+          stroke="#555"
+          tick={{ fill: "#888", fontSize: 11 }}
+          width={leftYAxisWidth}
+        />
+        <YAxis
+          yAxisId="right"
+          orientation="right"
+          tickFormatter={formatMs}
+          stroke="#555"
+          tick={{ fill: "#888", fontSize: 11 }}
+          width={rightYAxisWidth}
+        />
+        <YAxis yAxisId="right2" hide domain={[0, 100]} />
+        <Tooltip
+          contentStyle={TOOLTIP_STYLE}
+          labelFormatter={(l) => formatTooltipTime(Number(l))}
+          formatter={(value, name) =>
+            tooltipFormatter(Number(value), String(name))
+          }
+        />
+        <Legend
+          content={() => (
+            <ul
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                gap: 12,
+                listStyle: "none",
+                margin: 0,
+                padding: "8px 0 0",
+                fontSize: 11,
+              }}
             >
-              <stop offset="0%" stopColor="#0ea5e9" stopOpacity={0.25} />
-              <stop offset="100%" stopColor="#0ea5e9" stopOpacity={0} />
-            </linearGradient>
-            <linearGradient
-              id={`dg-wkbs-${chartId}`}
-              x1="0"
-              y1="0"
-              x2="0"
-              y2="1"
-            >
-              <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.25} />
-              <stop offset="100%" stopColor="#8b5cf6" stopOpacity={0} />
-            </linearGradient>
-            <pattern id={`dgap-${chartId}`} {...GAP_PATTERN_PROPS}>
-              <line
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="6"
-                stroke="#333"
-                strokeWidth="1.5"
-              />
-            </pattern>
-          </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="#222" vertical={false} />
-          <XAxis
-            dataKey="ts"
-            type="number"
-            scale="time"
-            domain={[domainMin, domainMax]}
-            ticks={ticks}
-            tickFormatter={formatTickTime}
-            stroke="#555"
-            tick={{ fill: "#888", fontSize: 11 }}
-          />
-          <YAxis
-            yAxisId="left"
-            tickFormatter={formatKbps}
-            stroke="#555"
-            tick={{ fill: "#888", fontSize: 11 }}
-            width={leftYAxisWidth}
-          />
-          <YAxis
-            yAxisId="right"
-            orientation="right"
-            tickFormatter={formatMs}
-            stroke="#555"
-            tick={{ fill: "#888", fontSize: 11 }}
-            width={rightYAxisWidth}
-          />
-          <YAxis yAxisId="right2" hide domain={[0, 100]} />
-          <Tooltip
-            contentStyle={TOOLTIP_STYLE}
-            labelFormatter={(l) => formatTooltipTime(Number(l))}
-            formatter={(value, name) =>
-              tooltipFormatter(Number(value), String(name))
-            }
-          />
-          <Legend
-            content={() => (
-              <ul
-                style={{
-                  display: "flex",
-                  justifyContent: "center",
-                  gap: 12,
-                  listStyle: "none",
-                  margin: 0,
-                  padding: "8px 0 0",
-                  fontSize: 11,
-                }}
-              >
-                {SERIES.map((s) => {
-                  const isHidden = hiddenSeries.has(s.key);
-                  return (
-                    <li
-                      key={s.key}
+              {SERIES.map((s) => {
+                const isHidden = hiddenSeries.has(s.key);
+                return (
+                  <li
+                    key={s.key}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={!isHidden}
+                      onClick={() => toggleSeries(s.key)}
+                      className="border-0 bg-transparent p-0 text-inherit"
                       style={{
                         cursor: "pointer",
                         display: "flex",
                         alignItems: "center",
                         gap: 4,
                       }}
-                      onClick={() => toggleSeries(s.key)}
                     >
                       <span
+                        aria-hidden="true"
                         style={{
                           display: "inline-block",
                           width: 10,
@@ -349,220 +317,85 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
                       >
                         {s.label}
                       </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          />
-          {/* Gap areas */}
-          {gaps.map((gap, i) => (
-            <ReferenceArea
-              key={`gap-${i}`}
-              x1={gap.x1}
-              x2={gap.x2}
-              yAxisId="right2"
-              fill={`url(#dgap-${chartId})`}
-              fillOpacity={1}
-              stroke="#2a2a2a"
-              strokeDasharray="4 2"
-            />
-          ))}
-          {/* Average reference lines */}
-          {!hiddenSeries.has("rkbs") && averages.rkbs > 0 && (
-            <ReferenceLine
-              yAxisId="left"
-              y={averages.rkbs}
-              stroke="#0ea5e9"
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
-              label={{
-                value: `Avg ${formatKbps(averages.rkbs)}`,
-                fill: "#0ea5e9",
-                fontSize: 10,
-                position: "insideTopRight",
-              }}
-            />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           )}
-          {!hiddenSeries.has("wkbs") && averages.wkbs > 0 && (
-            <ReferenceLine
-              yAxisId="left"
-              y={averages.wkbs}
-              stroke="#8b5cf6"
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
-              label={{
-                value: `Avg ${formatKbps(averages.wkbs)}`,
-                fill: "#8b5cf6",
-                fontSize: 10,
-                position: "insideBottomRight",
-              }}
-            />
-          )}
-          {!hiddenSeries.has("rAwait") && averages.rAwait > 0 && (
-            <ReferenceLine
-              yAxisId="right"
-              y={averages.rAwait}
-              stroke="#f59e0b"
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
-              label={{
-                value: `Avg ${formatMs(averages.rAwait)}`,
-                fill: "#f59e0b",
-                fontSize: 10,
-                position: "insideTopLeft",
-              }}
-            />
-          )}
-          {!hiddenSeries.has("wAwait") && averages.wAwait > 0 && (
-            <ReferenceLine
-              yAxisId="right"
-              y={averages.wAwait}
-              stroke="#ef4444"
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
-              label={{
-                value: `Avg ${formatMs(averages.wAwait)}`,
-                fill: "#ef4444",
-                fontSize: 10,
-                position: "insideBottomLeft",
-              }}
-            />
-          )}
-          {!hiddenSeries.has("svctm") && averages.svctm > 0 && (
-            <ReferenceLine
-              yAxisId="right"
-              y={averages.svctm}
-              stroke="#10b981"
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
-              label={{
-                value: `Avg ${formatMs(averages.svctm)}`,
-                fill: "#10b981",
-                fontSize: 10,
-                position: "insideLeft",
-              }}
-            />
-          )}
-          {!hiddenSeries.has("util") && averages.util > 0 && (
-            <ReferenceLine
-              yAxisId="right2"
-              y={averages.util}
-              stroke="#06b6d4"
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
-              label={{
-                value: `Avg ${formatPercent(averages.util)}`,
-                fill: "#06b6d4",
-                fontSize: 10,
-                position: "insideTopLeft",
-              }}
-            />
-          )}
-          {!hiddenSeries.has("usedPct") && averages.usedPct > 0 && (
-            <ReferenceLine
-              yAxisId="right2"
-              y={averages.usedPct}
-              stroke="#ec4899"
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
-              label={{
-                value: `Avg ${formatPercent(averages.usedPct)}`,
-                fill: "#ec4899",
-                fontSize: 10,
-                position: "insideBottomRight",
-              }}
-            />
-          )}
-          {/* Default ON: read/write throughput */}
-          <Area
-            yAxisId="left"
-            type="monotone"
-            dataKey="rkbs"
-            name="Read"
-            stroke="#0ea5e9"
-            fill={`url(#dg-rkbs-${chartId})`}
-            strokeWidth={1.5}
-            dot={false}
-            hide={hiddenSeries.has("rkbs")}
-          />
-          <Area
-            yAxisId="left"
-            type="monotone"
-            dataKey="wkbs"
-            name="Write"
-            stroke="#8b5cf6"
-            fill={`url(#dg-wkbs-${chartId})`}
-            strokeWidth={1.5}
-            dot={false}
-            hide={hiddenSeries.has("wkbs")}
-          />
-          {/* Default OFF: latency + util */}
-          <Line
-            yAxisId="right"
-            type="monotone"
-            dataKey="rAwait"
-            name="R Await"
-            stroke="#f59e0b"
-            strokeWidth={1.5}
-            strokeDasharray="4 2"
-            dot={false}
-            hide={hiddenSeries.has("rAwait")}
-          />
-          <Line
-            yAxisId="right"
-            type="monotone"
-            dataKey="wAwait"
-            name="W Await"
-            stroke="#ef4444"
-            strokeWidth={1.5}
-            strokeDasharray="4 2"
-            dot={false}
-            hide={hiddenSeries.has("wAwait")}
-          />
-          <Line
-            yAxisId="right"
-            type="monotone"
-            dataKey="svctm"
-            name="Svctm"
-            stroke="#10b981"
-            strokeWidth={1.5}
-            strokeDasharray="4 2"
-            dot={false}
-            hide={hiddenSeries.has("svctm")}
-          />
-          <Line
+        />
+        {/* Gap areas */}
+        {gaps.map((gap, i) => (
+          <ReferenceArea
+            key={`gap-${i}`}
+            x1={gap.x1}
+            x2={gap.x2}
             yAxisId="right2"
-            type="monotone"
-            dataKey="util"
-            name="Util %"
-            stroke="#06b6d4"
-            strokeWidth={1.5}
-            dot={false}
-            hide={hiddenSeries.has("util")}
+            fill={`url(#dgap-${chartId})`}
+            fillOpacity={1}
+            stroke="#2a2a2a"
+            strokeDasharray="4 2"
           />
-          <Line
-            yAxisId="right2"
-            type="monotone"
-            dataKey="usedPct"
-            name="Space %"
-            stroke="#ec4899"
-            strokeWidth={1.5}
-            dot={false}
-            hide={hiddenSeries.has("usedPct")}
-          />
-          <Line
-            yAxisId="right2"
-            dataKey={() => 0}
-            stroke="none"
-            dot={false}
-            activeDot={false}
-            legendType="none"
-            isAnimationActive={false}
-          />
-        </ComposedChart>
-      </ResponsiveContainer>
-    );
-
-  return content;
+        ))}
+        {/* Average reference lines */}
+        {SERIES.map((series) => {
+          const average = averages[series.key];
+          return !hiddenSeries.has(series.key) && average > 0 ? (
+            <ReferenceLine
+              key={`average-${series.key}`}
+              yAxisId={series.axis}
+              y={average}
+              stroke={series.color}
+              strokeDasharray="6 4"
+              strokeOpacity={0.5}
+              label={{
+                value: `Avg ${series.formatter(average)}`,
+                fill: series.color,
+                fontSize: 10,
+                position: series.averagePosition,
+              }}
+            />
+          ) : null;
+        })}
+        {SERIES.map((series) =>
+          series.type === "area" ? (
+            <Area
+              key={series.key}
+              yAxisId={series.axis}
+              type="monotone"
+              dataKey={series.key}
+              name={series.label}
+              stroke={series.color}
+              fill={`url(#dg-${series.key}-${chartId})`}
+              strokeWidth={1.5}
+              dot={false}
+              hide={hiddenSeries.has(series.key)}
+            />
+          ) : (
+            <Line
+              key={series.key}
+              yAxisId={series.axis}
+              type="monotone"
+              dataKey={series.key}
+              name={series.label}
+              stroke={series.color}
+              strokeWidth={1.5}
+              strokeDasharray={series.dashed ? "4 2" : undefined}
+              dot={false}
+              hide={hiddenSeries.has(series.key)}
+            />
+          ),
+        )}
+        <Line
+          yAxisId="right2"
+          dataKey={() => 0}
+          stroke="none"
+          dot={false}
+          activeDot={false}
+          legendType="none"
+          isAnimationActive={false}
+        />
+      </ComposedChart>
+    </ResponsiveContainer>
+  );
 }

@@ -43,11 +43,13 @@ export default function ChartCard({
     if (!fullscreenable || !cardRef.current) return;
 
     if (document.fullscreenElement === cardRef.current) {
-      void document.exitFullscreen();
+      void document.exitFullscreen().catch(() => setIsFullscreen(false));
       return;
     }
 
-    void cardRef.current.requestFullscreen();
+    void cardRef.current
+      .requestFullscreen()
+      .catch(() => setIsFullscreen(false));
   }, [fullscreenable]);
 
   const content =
@@ -75,6 +77,7 @@ export default function ChartCard({
             {actions}
             {fullscreenable && (
               <button
+                type="button"
                 onClick={toggleFullscreen}
                 className="rounded-lg p-1.5 text-[var(--text-dim)] transition-colors duration-200 hover:bg-[#1a1a1a] hover:text-[var(--text-primary)]"
                 aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}

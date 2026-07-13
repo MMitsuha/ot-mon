@@ -1,11 +1,11 @@
 import "server-only";
 
 import { createHash, createHmac } from "node:crypto";
+import { getDb } from "@/lib/mongodb";
+import { DeviceTargetError, parseDeviceTarget } from "@/lib/device-target";
 
-const DEFAULT_DEVICE_PORT = 8080;
 const JWT_KEY = "guyf131gIS2g1";
-// Matches "host" or "host:port"; host = IPv4 / hostname label chars.
-const DEVICE_TARGET_PATTERN = /^([A-Za-z0-9.-]+)(?::(\d{1,5}))?$/;
+const LOGIN_INFO_TIMEOUT_MS = 10_000;
 
 interface LoginInfoResponse {
   result?: {
@@ -23,26 +23,21 @@ export class DeviceAccessError extends Error {
   }
 }
 
-function parseDeviceTarget(rawTarget: string): {
-  deviceIp: string;
-  deviceOrigin: string;
-} {
-  const deviceIp = rawTarget.trim();
-  const match = deviceIp.match(DEVICE_TARGET_PATTERN);
-  if (!match) {
-    throw new DeviceAccessError("设备标识不合法", 400);
+async function assertRegisteredDevice(deviceIp: string): Promise<void> {
+  let registered: boolean;
+  try {
+    const db = await getDb();
+    const device = await db
+      .collection("pppoe_status")
+      .findOne({ device_ip: deviceIp }, { projection: { _id: 1 } });
+    registered = device !== null;
+  } catch {
+    throw new DeviceAccessError(`验证设备 ${deviceIp} 时数据库不可用`, 500);
   }
 
-  const host = match[1];
-  const port = match[2] === undefined ? DEFAULT_DEVICE_PORT : Number(match[2]);
-  if (port < 1 || port > 65535) {
-    throw new DeviceAccessError(`设备端口 ${match[2]} 不合法`, 400);
+  if (!registered) {
+    throw new DeviceAccessError(`设备 ${deviceIp} 未登记`, 404);
   }
-
-  return {
-    deviceIp,
-    deviceOrigin: `http://${host}:${port}`,
-  };
 }
 
 export function generateSiteCookie(sn: string): string {
@@ -77,12 +72,23 @@ export async function getDeviceProxyContext(deviceTarget: string): Promise<{
   deviceOrigin: string;
   siteCookie: string;
 }> {
-  const { deviceIp, deviceOrigin } = parseDeviceTarget(deviceTarget);
+  let deviceIp: string;
+  let deviceOrigin: string;
+  try {
+    ({ deviceIp, deviceOrigin } = parseDeviceTarget(deviceTarget));
+  } catch (error) {
+    const message =
+      error instanceof DeviceTargetError ? error.message : "设备标识不合法";
+    throw new DeviceAccessError(message, 400);
+  }
+
+  await assertRegisteredDevice(deviceIp);
 
   let response: Response;
   try {
     response = await fetch(`${deviceOrigin}/v1.0/login_info`, {
       cache: "no-store",
+      signal: AbortSignal.timeout(LOGIN_INFO_TIMEOUT_MS),
     });
   } catch (error) {
     throw new DeviceAccessError(
@@ -110,7 +116,10 @@ export async function getDeviceProxyContext(deviceTarget: string): Promise<{
 
   const sn = payload.result?.sn?.trim();
   if (!sn) {
-    throw new DeviceAccessError(`设备 ${deviceIp} login_info 未返回有效 SN`, 502);
+    throw new DeviceAccessError(
+      `设备 ${deviceIp} login_info 未返回有效 SN`,
+      502,
+    );
   }
 
   return {

@@ -19,7 +19,7 @@ Use a current Rust toolchain that supports edition 2024; CI currently uses Rust 
 - `docker build -t ot-mon .` builds the daemon image.
 - `cd web && bun install --frozen-lockfile` installs dashboard dependencies.
 - `cd web && bun run dev` starts the dashboard at `http://localhost:3000`.
-- `cd web && bun run lint`, `cd web && bunx tsc --noEmit`, and `cd web && bun run build` match the web CI checks.
+- `cd web && bun run test`, `cd web && bun run lint`, `cd web && bunx tsc --noEmit`, and `cd web && bun run build` match the web CI checks.
 - `docker build -t ot-mon-web ./web` builds the dashboard image.
 - `docker compose up -d --build` starts the repository Compose stack; provide `MONGODB_URI` because the checked-in Compose file expects an external MongoDB.
 
@@ -31,7 +31,7 @@ For the dashboard, follow the existing Next.js App Router, TypeScript, Tailwind 
 ## Testing Guidelines
 There is no dedicated top-level `tests/` tree yet, but module unit tests exist beside the Rust code. Add focused `#[cfg(test)]` unit tests next to the Rust module you change, or create integration tests under `tests/` when behavior crosses module boundaries. For dashboard changes, prefer type checks and focused component/API validation; add tests if a change introduces non-trivial data shaping or boundary behavior.
 
-Before opening a PR, run `cargo check --all-targets`, `cargo test --all-targets`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cd web && bun run lint`, `cd web && bunx tsc --noEmit`, and `cd web && bun run build` when the relevant area changes. For changes that touch polling, relogin, device management proxying, or notifications, also do a manual smoke test against non-production device, MongoDB, srun-auto-dial, and Telegram endpoints.
+Before opening a PR, run `cargo check --all-targets`, `cargo test --all-targets`, `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cd web && bun run test`, `cd web && bun run lint`, `cd web && bunx tsc --noEmit`, and `cd web && bun run build` when the relevant area changes. For changes that touch polling, relogin, device management proxying, or notifications, also do a manual smoke test against non-production device, MongoDB, srun-auto-dial, and Telegram endpoints.
 
 ## Commit & Pull Request Guidelines
 Recent history uses Conventional Commit prefixes such as `feat:`, `fix:`, `docs:`, and `style:`. Keep subjects imperative and specific, for example `fix: handle partial relogin failures in scheduler`. PRs should describe behavior changes, config or schema impacts, deployment impacts, and manual verification steps. Include logs, dashboard screenshots, or Telegram message samples when changing notification formatting, relogin flows, dashboard charts, or the device management proxy. Link the related issue when one exists.

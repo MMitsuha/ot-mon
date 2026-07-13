@@ -9,6 +9,7 @@ import CapacityBar from "./CapacityBar";
 import StatCard from "./StatCard";
 import { useDashboardData, TIME_RANGES } from "@/hooks/use-dashboard-data";
 import { formatSpeed, formatBytes, formatPercent } from "@/lib/format";
+import { averageBy, maximum } from "@/lib/metrics";
 
 export default function Dashboard() {
   const {
@@ -22,6 +23,8 @@ export default function Dashboard() {
     diskData,
     yesterdayTotal,
     isLoading,
+    error,
+    retry,
   } = useDashboardData();
 
   // Derived stats
@@ -29,22 +32,16 @@ export default function Dashboard() {
   const latestHw = hwData.length > 0 ? hwData[hwData.length - 1] : null;
 
   const { avgDown, avgUp } = useMemo(() => {
-    if (speedData.length === 0) return { avgDown: 0, avgUp: 0 };
-    const n = speedData.length;
     return {
-      avgDown: speedData.reduce((s, d) => s + d.totalDownSpeed, 0) / n,
-      avgUp: speedData.reduce((s, d) => s + d.totalUpSpeed, 0) / n,
+      avgDown: averageBy(speedData, (point) => point.totalDownSpeed),
+      avgUp: averageBy(speedData, (point) => point.totalUpSpeed),
     };
   }, [speedData]);
 
   const { avgCpu, avgMemUsed } = useMemo(() => {
-    if (hwData.length === 0) {
-      return { avgCpu: 0, avgMemUsed: 0 };
-    }
-    const n = hwData.length;
     return {
-      avgCpu: hwData.reduce((s, d) => s + d.cpuUsage, 0) / n,
-      avgMemUsed: hwData.reduce((s, d) => s + d.memUsed, 0) / n,
+      avgCpu: averageBy(hwData, (point) => point.cpuUsage),
+      avgMemUsed: averageBy(hwData, (point) => point.memUsed),
     };
   }, [hwData]);
 
@@ -57,9 +54,8 @@ export default function Dashboard() {
     [hwData],
   );
   const memChartDomain = useMemo<[number, number]>(() => {
-    const max = hwData.reduce(
-      (currentMax, d) => Math.max(currentMax, d.memTotal, d.memUsed),
-      0,
+    const max = maximum(
+      hwData.flatMap((point) => [point.memTotal, point.memUsed]),
     );
     return [0, Math.max(max, 1)];
   }, [hwData]);
@@ -72,6 +68,7 @@ export default function Dashboard() {
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-3">
         <select
+          aria-label="Device"
           value={selectedDevice}
           onChange={(e) => setSelectedDevice(e.target.value)}
           className="appearance-none rounded-lg border border-[var(--card-border-hover)] bg-[var(--card-bg)] px-4 py-2 pr-8 text-sm text-[var(--text-primary)] outline-none transition-all duration-200 focus:border-[var(--text-dim)] focus:ring-1 focus:ring-[var(--text-dim)] hover:border-[var(--card-border-hover)] cursor-pointer"
@@ -88,10 +85,16 @@ export default function Dashboard() {
           ))}
         </select>
 
-        <div className="flex rounded-lg border border-[var(--card-border-hover)] overflow-hidden">
+        <div
+          role="group"
+          aria-label="Time range"
+          className="flex rounded-lg border border-[var(--card-border-hover)] overflow-hidden"
+        >
           {TIME_RANGES.map((r) => (
             <button
+              type="button"
               key={r.hours}
+              aria-pressed={hours === r.hours}
               onClick={() => setHours(r.hours)}
               className={`px-4 py-2 text-sm transition-all duration-200 ${
                 hours === r.hours
@@ -122,9 +125,27 @@ export default function Dashboard() {
         )}
 
         {isLoading && (
-          <span className="text-xs text-[var(--text-dim)]">Loading...</span>
+          <span role="status" className="text-xs text-[var(--text-dim)]">
+            Loading...
+          </span>
         )}
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-lg border border-red-900 bg-red-950/30 px-4 py-3 text-sm text-red-200"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void retry()}
+            className="shrink-0 rounded border border-red-800 px-3 py-1 text-xs hover:bg-red-900/40"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Stats */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">

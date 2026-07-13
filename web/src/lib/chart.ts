@@ -9,6 +9,11 @@ export interface ChartDomain {
   ticks: number[];
 }
 
+export interface TimeSeries<TPoint> extends ChartDomain {
+  points: TPoint[];
+  gaps: Gap[];
+}
+
 export function formatTickTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], {
     hour: "2-digit",
@@ -59,7 +64,12 @@ export function getExpectedIntervalMs(hours: number): number {
 export function detectGaps(
   timestamps: number[],
   hours: number,
+  now = Date.now(),
 ): { gaps: Gap[]; domainMax: number; nullInsertIndices: Set<number> } {
+  if (timestamps.length === 0) {
+    return { gaps: [], domainMax: 0, nullInsertIndices: new Set() };
+  }
+
   const threshold = getExpectedIntervalMs(hours) * 2.5;
   const gaps: Gap[] = [];
   const nullInsertIndices = new Set<number>();
@@ -72,7 +82,6 @@ export function detectGaps(
     }
   }
 
-  const now = Date.now();
   const lastTs = timestamps[timestamps.length - 1];
   if (now - lastTs > threshold) {
     gaps.push({ x1: lastTs, x2: now });
@@ -84,15 +93,60 @@ export function detectGaps(
   return { gaps, domainMax, nullInsertIndices };
 }
 
+export function buildTimeSeries<T, TPoint extends { ts: number }>(
+  data: readonly T[],
+  hours: number,
+  toPoint: (item: T) => TPoint,
+  toGapPoint: (timestamp: number) => TPoint,
+  now = Date.now(),
+): TimeSeries<TPoint> {
+  const raw = data
+    .map(toPoint)
+    .filter((point) => Number.isFinite(point.ts))
+    .sort((a, b) => a.ts - b.ts);
+
+  if (raw.length === 0) {
+    return {
+      points: [],
+      gaps: [],
+      domainMin: 0,
+      domainMax: 1,
+      ticks: [],
+    };
+  }
+
+  const { gaps, domainMax, nullInsertIndices } = detectGaps(
+    raw.map((point) => point.ts),
+    hours,
+    now,
+  );
+
+  const points: TPoint[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (nullInsertIndices.has(i)) {
+      points.push(toGapPoint(raw[i - 1].ts + 1));
+    }
+    points.push(raw[i]);
+  }
+
+  return {
+    points,
+    gaps,
+    ...computeDomain(raw[0].ts, domainMax, hours),
+  };
+}
+
 export function computeDomain(
   firstTs: number,
   domainMax: number,
   hours: number,
 ): ChartDomain {
+  const safeDomainMax =
+    domainMax > firstTs ? domainMax : firstTs + getExpectedIntervalMs(hours);
   return {
     domainMin: firstTs,
-    domainMax,
-    ticks: generateTicks(firstTs, domainMax, getTickCount(hours)),
+    domainMax: safeDomainMax,
+    ticks: generateTicks(firstTs, safeDomainMax, getTickCount(hours)),
   };
 }
 

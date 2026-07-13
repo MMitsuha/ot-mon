@@ -1,11 +1,15 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { DeviceAccessError, getDeviceProxyContext } from "@/lib/device-auth";
 import {
-  DeviceAccessError,
-  getDeviceProxyContext,
-} from "@/lib/device-auth";
+  buildManageBasePath,
+  buildUpstreamUrl,
+  rewriteLocationHeader,
+  rewriteTextResponse,
+} from "@/lib/device-proxy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+const UPSTREAM_TIMEOUT_MS = 60_000;
 
 type RouteContext = {
   params: Promise<{
@@ -36,87 +40,6 @@ const HOP_BY_HOP_HEADERS = new Set([
   "set-cookie",
 ]);
 
-function buildManageBasePath(deviceIp: string): string {
-  // Keep ":" readable so a manually-edited host:port URL stays clean.
-  return `/manage/${encodeURIComponent(deviceIp).replace(/%3A/g, ":")}`;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function rewriteLocationHeader(
-  location: string,
-  deviceOrigin: string,
-  manageBasePath: string,
-): string {
-  try {
-    const target = new URL(location, `${deviceOrigin}/`);
-    if (target.origin !== deviceOrigin) {
-      return location;
-    }
-
-    return `${manageBasePath}${target.pathname}${target.search}${target.hash}`;
-  } catch {
-    return location;
-  }
-}
-
-function rewriteTextResponse(
-  body: string,
-  contentType: string,
-  deviceOrigin: string,
-  manageBasePath: string,
-): string {
-  const proxiedRoot = `${manageBasePath}/`;
-  let rewritten = body.replace(
-    new RegExp(escapeRegExp(deviceOrigin), "g"),
-    manageBasePath,
-  );
-
-  if (contentType.includes("text/html")) {
-    rewritten = rewritten.replace(
-      /<head([^>]*)>/i,
-      `<head$1><base href="${manageBasePath}/">`,
-    );
-    rewritten = rewritten.replace(
-      /((?:href|src|action)=["'])\/(?!\/|manage\/)/gi,
-      `$1${manageBasePath}/`,
-    );
-  }
-
-  if (
-    contentType.includes("text/html") ||
-    contentType.includes("javascript")
-  ) {
-    rewritten = rewritten.replace(
-      /((?:window\.)?routerBase\s*=\s*["'])\/(["'])/gi,
-      `$1${proxiedRoot}$2`,
-    );
-    rewritten = rewritten.replace(
-      /((?:window\.)?(?:publicPath|basename)\s*[:=]\s*["'])\/(["'])/gi,
-      `$1${proxiedRoot}$2`,
-    );
-    rewritten = rewritten.replace(
-      /([A-Za-z_$][\w$]*\.p\s*=\s*["'])\/(["'])/g,
-      `$1${proxiedRoot}$2`,
-    );
-    rewritten = rewritten.replace(
-      /(["'])\/(?!manage\/)(v1\.0|cgi-bin|static|assets|js|css|img|images|login|logout)/gi,
-      `$1${manageBasePath}/$2`,
-    );
-  }
-
-  if (contentType.includes("text/html") || contentType.includes("text/css")) {
-    rewritten = rewritten.replace(
-      /url\((["']?)\/(?!\/|manage\/)/gi,
-      `url($1${manageBasePath}/`,
-    );
-  }
-
-  return rewritten;
-}
-
 function buildUpstreamHeaders(
   request: NextRequest,
   deviceOrigin: string,
@@ -142,6 +65,7 @@ function buildResponseHeaders(
   upstreamResponse: Response,
   deviceOrigin: string,
   manageBasePath: string,
+  upstreamUrl: URL,
 ): Headers {
   const headers = new Headers();
 
@@ -154,7 +78,7 @@ function buildResponseHeaders(
     if (lowerName === "location") {
       headers.set(
         name,
-        rewriteLocationHeader(value, deviceOrigin, manageBasePath),
+        rewriteLocationHeader(value, deviceOrigin, manageBasePath, upstreamUrl),
       );
       continue;
     }
@@ -170,14 +94,12 @@ async function proxyToDevice(
   context: RouteContext,
 ): Promise<NextResponse> {
   const { deviceIp, path = [] } = await context.params;
-  const manageBasePath = buildManageBasePath(deviceIp);
 
   let proxyContext: Awaited<ReturnType<typeof getDeviceProxyContext>>;
   try {
     proxyContext = await getDeviceProxyContext(deviceIp);
   } catch (error) {
-    const status =
-      error instanceof DeviceAccessError ? error.status : 500;
+    const status = error instanceof DeviceAccessError ? error.status : 500;
     const message =
       error instanceof Error ? error.message : "设备反代初始化失败";
     return new NextResponse(message, {
@@ -187,11 +109,13 @@ async function proxyToDevice(
       },
     });
   }
+  const manageBasePath = buildManageBasePath(proxyContext.deviceIp);
 
-  const upstreamUrl = new URL(
-    `${proxyContext.deviceOrigin}/${path.join("/")}`,
+  const upstreamUrl = buildUpstreamUrl(
+    proxyContext.deviceOrigin,
+    path,
+    request.nextUrl.search,
   );
-  upstreamUrl.search = request.nextUrl.search;
 
   let upstreamResponse: Response;
   try {
@@ -207,7 +131,8 @@ async function proxyToDevice(
           ? undefined
           : await request.arrayBuffer(),
       cache: "no-store",
-      redirect: "follow",
+      redirect: "manual",
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch (error) {
     return new NextResponse(
@@ -225,6 +150,7 @@ async function proxyToDevice(
     upstreamResponse,
     proxyContext.deviceOrigin,
     manageBasePath,
+    upstreamUrl,
   );
   const contentType = upstreamResponse.headers.get("content-type") ?? "";
 

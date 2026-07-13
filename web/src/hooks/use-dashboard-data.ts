@@ -1,7 +1,7 @@
 "use client";
 
 import useSWR from "swr";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type {
   DeviceInfo,
   SpeedDataPoint,
@@ -9,78 +9,101 @@ import type {
   PerDiskSeries,
   YesterdayTotal,
 } from "@/lib/types";
+import {
+  buildApiUrl,
+  DASHBOARD_TIME_RANGES,
+  type DashboardHours,
+} from "@/lib/api";
+import {
+  getYesterdayRange,
+  resolveDeviceSelection,
+  sortDevices,
+} from "@/lib/dashboard";
+import { fetchJson } from "@/lib/http";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
-
-export const TIME_RANGES = [
-  { label: "1H", hours: 1 },
-  { label: "6H", hours: 6 },
-  { label: "24H", hours: 24 },
-  { label: "7D", hours: 168 },
-] as const;
+export { DASHBOARD_TIME_RANGES as TIME_RANGES };
 
 export function useDashboardData() {
-  const [selectedDevice, setSelectedDevice] = useState("");
-  const [hours, setHours] = useState(24);
+  const [deviceSelection, setSelectedDevice] = useState("");
+  const [hours, setHours] = useState<DashboardHours>(24);
 
-  const { data: devices = [] } = useSWR<DeviceInfo[]>("/api/devices", fetcher, {
+  const devicesRequest = useSWR<DeviceInfo[]>("/api/devices", fetchJson, {
     revalidateOnFocus: false,
     onSuccess: (data) => {
-      if (data.length > 0 && !selectedDevice) {
-        data.sort((a, b) => a.device_name.localeCompare(b.device_name));
-        setSelectedDevice(data[0].device_ip);
-      }
+      const sortedDevices = sortDevices(data);
+      setSelectedDevice((current) =>
+        resolveDeviceSelection(sortedDevices, current),
+      );
     },
   });
+  const devices = useMemo(
+    () => sortDevices(devicesRequest.data ?? []),
+    [devicesRequest.data],
+  );
+  const selectedDevice = useMemo(
+    () => resolveDeviceSelection(devices, deviceSelection),
+    [deviceSelection, devices],
+  );
 
   const enabled = !!selectedDevice;
 
-  const { data: speedData = [], isLoading: speedLoading } = useSWR<
-    SpeedDataPoint[]
-  >(
-    enabled ? `/api/speed?device=${selectedDevice}&hours=${hours}` : null,
-    fetcher,
+  const speedRequest = useSWR<SpeedDataPoint[]>(
+    enabled
+      ? buildApiUrl("/api/speed", { device: selectedDevice, hours })
+      : null,
+    fetchJson,
     { refreshInterval: 60_000 },
   );
 
-  const { data: hwData = [], isLoading: hwLoading } = useSWR<
-    HardwareDataPoint[]
-  >(
-    enabled ? `/api/hardware?device=${selectedDevice}&hours=${hours}` : null,
-    fetcher,
+  const hardwareRequest = useSWR<HardwareDataPoint[]>(
+    enabled
+      ? buildApiUrl("/api/hardware", { device: selectedDevice, hours })
+      : null,
+    fetchJson,
     { refreshInterval: 60_000 },
   );
 
-  const { data: diskData = [], isLoading: diskLoading } = useSWR<
-    PerDiskSeries[]
-  >(
-    enabled ? `/api/disks?device=${selectedDevice}&hours=${hours}` : null,
-    fetcher,
+  const disksRequest = useSWR<PerDiskSeries[]>(
+    enabled
+      ? buildApiUrl("/api/disks", { device: selectedDevice, hours })
+      : null,
+    fetchJson,
     { refreshInterval: 60_000 },
   );
 
   // Compute yesterday's [start, end) in browser-local time so the boundary
   // matches the user's wall clock regardless of server timezone. The strings
   // are stable until the next local midnight, so SWR keeps the same cache key.
-  const now = new Date();
-  const yStart = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() - 1,
-  ).toISOString();
-  const yEnd = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-  ).toISOString();
+  const yesterday = getYesterdayRange();
 
-  const { data: yesterdayTotal } = useSWR<YesterdayTotal>(
+  const yesterdayRequest = useSWR<YesterdayTotal>(
     enabled
-      ? `/api/yesterday-total?device=${selectedDevice}&start=${yStart}&end=${yEnd}`
+      ? buildApiUrl("/api/yesterday-total", {
+          device: selectedDevice,
+          start: yesterday.start,
+          end: yesterday.end,
+        })
       : null,
-    fetcher,
+    fetchJson,
     { refreshInterval: 5 * 60_000 },
   );
+
+  const retry = async () => {
+    await Promise.allSettled([
+      devicesRequest.mutate(),
+      speedRequest.mutate(),
+      hardwareRequest.mutate(),
+      disksRequest.mutate(),
+      yesterdayRequest.mutate(),
+    ]);
+  };
+
+  const requestError =
+    devicesRequest.error ??
+    speedRequest.error ??
+    hardwareRequest.error ??
+    disksRequest.error ??
+    yesterdayRequest.error;
 
   return {
     devices,
@@ -88,10 +111,23 @@ export function useDashboardData() {
     setSelectedDevice,
     hours,
     setHours,
-    speedData,
-    hwData,
-    diskData,
-    yesterdayTotal,
-    isLoading: speedLoading || hwLoading || diskLoading,
+    speedData: speedRequest.data ?? [],
+    hwData: hardwareRequest.data ?? [],
+    diskData: disksRequest.data ?? [],
+    yesterdayTotal: yesterdayRequest.data,
+    isLoading:
+      devicesRequest.isLoading ||
+      (enabled &&
+        (speedRequest.isLoading ||
+          hardwareRequest.isLoading ||
+          disksRequest.isLoading ||
+          yesterdayRequest.isLoading)),
+    error:
+      requestError instanceof Error
+        ? requestError.message
+        : requestError
+          ? String(requestError)
+          : null,
+    retry,
   };
 }

@@ -59,6 +59,7 @@ bun run dev
 
 ```bash
 cd web
+bun run test
 bun run lint
 bunx tsc --noEmit
 bun run build
@@ -187,7 +188,7 @@ Web 只通过环境变量配置：
 
 ## CI/CD
 
-GitHub Actions 执行 Rust check/lint/format、daemon Docker 构建、Web lint/typecheck/build、Web Docker 构建。GitLab CI 还包含基于项目 registry 的 daemon/web 镜像发布和手动生产部署流程。
+GitHub Actions 执行 Rust check/lint/format、daemon Docker 构建、Web test/lint/typecheck/build、Web Docker 构建。GitLab CI 还包含基于项目 registry 的 daemon/web 镜像发布和手动生产部署流程。
 
 GitLab 部署需要配置以下 CI/CD 变量：
 

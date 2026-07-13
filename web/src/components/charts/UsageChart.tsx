@@ -13,13 +13,13 @@ import {
   ReferenceArea,
 } from "recharts";
 import {
-  detectGaps,
-  computeDomain,
+  buildTimeSeries,
   formatTickTime,
   formatTooltipTime,
   TOOLTIP_STYLE,
   GAP_PATTERN_PROPS,
 } from "@/lib/chart";
+import EmptyChart from "./EmptyChart";
 
 interface UsageChartProps {
   data: { timestamp: string; value: number }[];
@@ -44,60 +44,32 @@ export default function UsageChart({
   formatter,
   yAxisWidth = 52,
 }: UsageChartProps) {
-  const { chartData, gaps, domainMin, domainMax, ticks } = useMemo(() => {
-    if (data.length === 0) {
-      return {
-        chartData: [] as { ts: number; value: number | null }[],
-        gaps: [],
-        domainMin: 0,
-        domainMax: 1,
-        ticks: [] as number[],
-      };
-    }
-
-    const raw = data.map((d) => ({
-      ts: new Date(d.timestamp).getTime(),
-      value: d.value as number | null,
-    }));
-    const timestamps = raw.map((r) => r.ts);
-    const { gaps, domainMax, nullInsertIndices } = detectGaps(
-      timestamps,
-      hours,
-    );
-
-    const points: { ts: number; value: number | null }[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      if (nullInsertIndices.has(i)) {
-        points.push({ ts: raw[i - 1].ts + 1, value: null });
-      }
-      points.push(raw[i]);
-    }
-
-    const { domainMin, ticks } = computeDomain(raw[0].ts, domainMax, hours);
-
-    return { chartData: points, gaps, domainMin, domainMax, ticks };
-  }, [data, hours]);
+  const {
+    points: chartData,
+    gaps,
+    domainMin,
+    domainMax,
+    ticks,
+  } = useMemo(
+    () =>
+      buildTimeSeries<
+        { timestamp: string; value: number },
+        { ts: number; value: number | null }
+      >(
+        data,
+        hours,
+        (point) => ({
+          ts: new Date(point.timestamp).getTime(),
+          value: point.value,
+        }),
+        (ts) => ({ ts, value: null }),
+      ),
+    [data, hours],
+  );
 
   const fmt = formatter ?? ((v: number) => `${v.toFixed(1)}${unit}`);
 
-  if (data.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-48 gap-2">
-        <div className="flex items-end gap-0.5">
-          {Array.from({ length: 16 }).map((_, i) => (
-            <div
-              key={i}
-              className="w-1 rounded-full bg-[#222]"
-              style={{
-                height: `${Math.round(12 + Math.sin(i * 0.7) * 10 + Math.sin(i * 1.1) * 5)}px`,
-              }}
-            />
-          ))}
-        </div>
-        <p className="text-xs text-[#555]">Waiting for data...</p>
-      </div>
-    );
-  }
+  if (chartData.length === 0) return <EmptyChart />;
 
   return (
     <ResponsiveContainer width="100%" height={192}>

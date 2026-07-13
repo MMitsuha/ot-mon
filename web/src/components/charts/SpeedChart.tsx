@@ -15,13 +15,13 @@ import {
 import { SpeedDataPoint } from "@/lib/types";
 import { formatSpeed } from "@/lib/format";
 import {
+  buildTimeSeries,
   formatTickTime,
   formatTooltipTime,
-  detectGaps,
-  computeDomain,
   TOOLTIP_STYLE,
   GAP_PATTERN_PROPS,
 } from "@/lib/chart";
+import EmptyChart from "./EmptyChart";
 
 interface SpeedChartProps {
   data: SpeedDataPoint[];
@@ -46,68 +46,32 @@ export default function SpeedChart({
   fullscreen,
   yAxisWidth = 85,
 }: SpeedChartProps) {
-  const { chartData, gaps, domainMin, domainMax, ticks } = useMemo(() => {
-    if (data.length === 0) {
-      return {
-        chartData: [] as ChartPoint[],
-        gaps: [],
-        domainMin: 0,
-        domainMax: 1,
-        ticks: [] as number[],
-      };
-    }
-
-    const raw: ChartPoint[] = data.map((d) => ({
-      ts: new Date(d.timestamp).getTime(),
-      totalDownSpeed: d.totalDownSpeed as number | null,
-      totalUpSpeed: d.totalUpSpeed as number | null,
-    }));
-
-    const timestamps = raw.map((r) => r.ts);
-    const { gaps, domainMax, nullInsertIndices } = detectGaps(
-      timestamps,
-      hours,
-    );
-
-    const points: ChartPoint[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      if (nullInsertIndices.has(i)) {
-        points.push({
-          ts: raw[i - 1].ts + 1,
+  const {
+    points: chartData,
+    gaps,
+    domainMin,
+    domainMax,
+    ticks,
+  } = useMemo(
+    () =>
+      buildTimeSeries<SpeedDataPoint, ChartPoint>(
+        data,
+        hours,
+        (point) => ({
+          ts: new Date(point.timestamp).getTime(),
+          totalDownSpeed: point.totalDownSpeed,
+          totalUpSpeed: point.totalUpSpeed,
+        }),
+        (ts) => ({
+          ts,
           totalDownSpeed: null,
           totalUpSpeed: null,
-        });
-      }
-      points.push(raw[i]);
-    }
+        }),
+      ),
+    [data, hours],
+  );
 
-    const {
-      domainMin,
-      domainMax: dMax,
-      ticks,
-    } = computeDomain(raw[0].ts, domainMax, hours);
-
-    return { chartData: points, gaps, domainMin, domainMax: dMax, ticks };
-  }, [data, hours]);
-
-  if (data.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-80 gap-3">
-        <div className="flex items-end gap-1">
-          {Array.from({ length: 24 }).map((_, i) => (
-            <div
-              key={i}
-              className="w-1.5 rounded-full bg-[#222]"
-              style={{
-                height: `${Math.round(20 + Math.sin(i * 0.5) * 16 + Math.sin(i * 1.3) * 8)}px`,
-              }}
-            />
-          ))}
-        </div>
-        <p className="text-sm text-[#555]">Waiting for data...</p>
-      </div>
-    );
-  }
+  if (chartData.length === 0) return <EmptyChart large />;
 
   return (
     <ResponsiveContainer width="100%" height={fullscreen ? "100%" : 320}>

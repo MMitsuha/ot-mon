@@ -1,27 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/mongodb";
-import { getInterval } from "@/lib/api";
+import { parseHistoryQuery } from "@/lib/api";
 
 export async function GET(request: NextRequest) {
-  const { searchParams } = request.nextUrl;
-  const deviceIp = searchParams.get("device");
-  const hours = parseInt(searchParams.get("hours") || "24");
-  const intervalMinutes = getInterval(hours);
+  const query = parseHistoryQuery(request.nextUrl.searchParams);
+  if (!query.ok) {
+    return NextResponse.json({ error: query.error }, { status: 400 });
+  }
 
   const db = await getDb();
-  const startDate = new Date(Date.now() - hours * 3600 * 1000);
-
   const matchStage: Record<string, unknown> = {
-    timestamp: { $gte: startDate },
+    device_ip: query.value.deviceIp,
+    timestamp: { $gte: query.value.startDate },
   };
-  if (deviceIp) {
-    matchStage.device_ip = deviceIp;
-  }
 
   const results = await db
     .collection("hardware_status")
     .aggregate([
       { $match: matchStage },
+      { $sort: { timestamp: 1 } },
       // Expand per-disk
       { $unwind: "$disk.disk_info" },
       // Match io[0] entry by SN
@@ -54,7 +51,7 @@ export async function GET(request: NextRequest) {
               $dateTrunc: {
                 date: "$timestamp",
                 unit: "minute",
-                binSize: intervalMinutes,
+                binSize: query.value.intervalMinutes,
               },
             },
             sn: "$_diskSn",
