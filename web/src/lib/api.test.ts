@@ -33,6 +33,24 @@ describe("dashboard API query parsing", () => {
     expect(result.ok && result.value.hours).toBe(24);
   });
 
+  test("parses the 30 day history range", () => {
+    const now = Date.parse("2026-07-14T12:00:00.000Z");
+    const result = parseHistoryQuery(
+      new URLSearchParams({ device: "10.0.0.1", hours: "720" }),
+      now,
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        deviceIp: "10.0.0.1",
+        hours: 720,
+        intervalMinutes: 60,
+        startDate: new Date("2026-06-14T12:00:00.000Z"),
+      },
+    });
+  });
+
   test.each([
     [{ hours: "24" }, "device is required"],
     [{ device: "http://10.0.0.1", hours: "24" }, "invalid device"],
@@ -72,6 +90,7 @@ describe("dashboard API utilities", () => {
     [24, 5],
     [168, 30],
     [169, 60],
+    [720, 60],
   ])("maps %i hours to a %i minute bucket", (hours, interval) => {
     expect(getInterval(hours)).toBe(interval);
   });

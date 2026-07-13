@@ -1,29 +1,29 @@
 "use client";
 
-import { useMemo, useState, useCallback, useId } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import {
-  ComposedChart,
   Area,
-  Line,
-  XAxis,
-  YAxis,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
   CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
   ReferenceArea,
   ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
 } from "recharts";
-import { DiskDataPoint } from "@/lib/types";
-import { formatKbps, formatMs, formatPercent } from "@/lib/format";
 import {
   buildTimeSeries,
   formatTickTime,
   formatTooltipTime,
-  TOOLTIP_STYLE,
   GAP_PATTERN_PROPS,
+  TOOLTIP_STYLE,
 } from "@/lib/chart";
+import { formatKbps, formatMs, formatPercent } from "@/lib/format";
 import { averageBy, usagePercent } from "@/lib/metrics";
+import type { DiskDataPoint } from "@/lib/types";
 import EmptyChart from "./EmptyChart";
 
 interface DiskChartProps {
@@ -233,7 +233,7 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
           scale="time"
           domain={[domainMin, domainMax]}
           ticks={ticks}
-          tickFormatter={formatTickTime}
+          tickFormatter={(timestamp) => formatTickTime(timestamp, hours)}
           stroke="#555"
           tick={{ fill: "#888", fontSize: 11 }}
         />
@@ -325,9 +325,9 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
           )}
         />
         {/* Gap areas */}
-        {gaps.map((gap, i) => (
+        {gaps.map((gap) => (
           <ReferenceArea
-            key={`gap-${i}`}
+            key={`gap-${gap.x1}-${gap.x2}`}
             x1={gap.x1}
             x2={gap.x2}
             yAxisId="right2"

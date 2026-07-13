@@ -1,7 +1,29 @@
 import { describe, expect, test } from "bun:test";
-import { buildTimeSeries, detectGaps } from "@/lib/chart";
+import { buildTimeSeries, detectGaps, formatTickTime } from "@/lib/chart";
 
 const MINUTE = 60_000;
+
+describe("formatTickTime", () => {
+  const timestamp = Date.parse("2026-07-14T12:34:00.000Z");
+
+  test("shows time for ranges up to one day", () => {
+    expect(formatTickTime(timestamp, 24)).toBe(
+      new Date(timestamp).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    );
+  });
+
+  test("shows dates for multi-day ranges", () => {
+    expect(formatTickTime(timestamp, 720)).toBe(
+      new Date(timestamp).toLocaleDateString([], {
+        month: "short",
+        day: "numeric",
+      }),
+    );
+  });
+});
 
 describe("detectGaps", () => {
   test("handles an empty series", () => {

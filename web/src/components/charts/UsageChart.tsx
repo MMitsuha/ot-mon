@@ -2,22 +2,22 @@
 
 import { useMemo } from "react";
 import {
-  AreaChart,
   Area,
+  AreaChart,
+  CartesianGrid,
+  ReferenceArea,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
-  ReferenceLine,
-  ReferenceArea,
 } from "recharts";
 import {
   buildTimeSeries,
   formatTickTime,
   formatTooltipTime,
-  TOOLTIP_STYLE,
   GAP_PATTERN_PROPS,
+  TOOLTIP_STYLE,
 } from "@/lib/chart";
 import EmptyChart from "./EmptyChart";
 
@@ -90,7 +90,7 @@ export default function UsageChart({
           scale="time"
           domain={[domainMin, domainMax]}
           ticks={ticks}
-          tickFormatter={formatTickTime}
+          tickFormatter={(timestamp) => formatTickTime(timestamp, hours)}
           stroke="#555"
           tick={{ fill: "#888", fontSize: 11 }}
         />
@@ -106,9 +106,9 @@ export default function UsageChart({
           labelFormatter={(l) => formatTooltipTime(Number(l))}
           formatter={(v) => [fmt(Number(v)), label]}
         />
-        {gaps.map((gap, i) => (
+        {gaps.map((gap) => (
           <ReferenceArea
-            key={`gap-${i}`}
+            key={`gap-${gap.x1}-${gap.x2}`}
             x1={gap.x1}
             x2={gap.x2}
             fill={`url(#gapPat-${label})`}

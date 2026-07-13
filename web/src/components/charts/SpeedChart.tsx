@@ -2,25 +2,25 @@
 
 import { useMemo } from "react";
 import {
-  AreaChart,
   Area,
+  AreaChart,
+  CartesianGrid,
+  ReferenceArea,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
-  ReferenceLine,
-  ReferenceArea,
 } from "recharts";
-import { SpeedDataPoint } from "@/lib/types";
-import { formatSpeed } from "@/lib/format";
 import {
   buildTimeSeries,
   formatTickTime,
   formatTooltipTime,
-  TOOLTIP_STYLE,
   GAP_PATTERN_PROPS,
+  TOOLTIP_STYLE,
 } from "@/lib/chart";
+import { formatSpeed } from "@/lib/format";
+import type { SpeedDataPoint } from "@/lib/types";
 import EmptyChart from "./EmptyChart";
 
 interface SpeedChartProps {
@@ -96,7 +96,7 @@ export default function SpeedChart({
           scale="time"
           domain={[domainMin, domainMax]}
           ticks={ticks}
-          tickFormatter={formatTickTime}
+          tickFormatter={(timestamp) => formatTickTime(timestamp, hours)}
           stroke="#555"
           tick={{ fill: "#888", fontSize: 12 }}
         />
@@ -114,9 +114,9 @@ export default function SpeedChart({
             name === "totalDownSpeed" ? "Download" : "Upload",
           ]}
         />
-        {gaps.map((gap, i) => (
+        {gaps.map((gap) => (
           <ReferenceArea
-            key={`gap-${i}`}
+            key={`gap-${gap.x1}-${gap.x2}`}
             x1={gap.x1}
             x2={gap.x2}
             fill="url(#gapPattern)"

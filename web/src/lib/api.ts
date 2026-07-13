@@ -5,6 +5,7 @@ export const DASHBOARD_TIME_RANGES = [
   { label: "6H", hours: 6 },
   { label: "24H", hours: 24 },
   { label: "7D", hours: 168 },
+  { label: "30D", hours: 720 },
 ] as const;
 
 export type DashboardHours = (typeof DASHBOARD_TIME_RANGES)[number]["hours"];

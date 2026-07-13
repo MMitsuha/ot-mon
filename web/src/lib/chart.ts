@@ -14,11 +14,14 @@ export interface TimeSeries<TPoint> extends ChartDomain {
   gaps: Gap[];
 }
 
-export function formatTickTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+export function formatTickTime(ts: number, hours = 24): string {
+  const date = new Date(ts);
+  return hours > 24
+    ? date.toLocaleDateString([], { month: "short", day: "numeric" })
+    : date.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
 }
 
 export function formatTooltipTime(ts: number): string {
