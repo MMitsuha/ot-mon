@@ -1,7 +1,29 @@
 import { describe, expect, test } from "bun:test";
-import { buildTimeSeries, detectGaps, formatTickTime } from "@/lib/chart";
+import {
+  buildTimeSeries,
+  CHART_MARGIN,
+  CHART_MARGIN_WITH_RIGHT_GUTTER,
+  CHART_RIGHT_GUTTER_WIDTH,
+  CHART_Y_AXIS_WIDTH,
+  detectGaps,
+  formatTickTime,
+} from "@/lib/chart";
 
 const MINUTE = 60_000;
+
+describe("chart layout", () => {
+  test("aligns single- and dual-axis plot boundaries", () => {
+    const singleAxisLeft =
+      CHART_MARGIN_WITH_RIGHT_GUTTER.left + CHART_Y_AXIS_WIDTH;
+    const dualAxisLeft = CHART_MARGIN.left + CHART_Y_AXIS_WIDTH;
+    const singleAxisRight = CHART_MARGIN_WITH_RIGHT_GUTTER.right;
+    const dualAxisRight =
+      CHART_MARGIN.right + CHART_RIGHT_GUTTER_WIDTH;
+
+    expect(singleAxisLeft).toBe(dualAxisLeft);
+    expect(singleAxisRight).toBe(dualAxisRight);
+  });
+});
 
 describe("formatTickTime", () => {
   const timestamp = Date.parse("2026-07-14T12:34:00.000Z");

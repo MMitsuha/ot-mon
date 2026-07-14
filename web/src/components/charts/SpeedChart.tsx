@@ -14,6 +14,8 @@ import {
 } from "recharts";
 import {
   buildTimeSeries,
+  CHART_MARGIN_WITH_RIGHT_GUTTER,
+  CHART_Y_AXIS_WIDTH,
   formatTickTime,
   formatTooltipTime,
   GAP_PATTERN_PROPS,
@@ -29,7 +31,6 @@ interface SpeedChartProps {
   avgUp: number;
   hours: number;
   fullscreen?: boolean;
-  yAxisWidth?: number;
 }
 
 interface ChartPoint {
@@ -44,7 +45,6 @@ export default function SpeedChart({
   avgUp,
   hours,
   fullscreen,
-  yAxisWidth = 85,
 }: SpeedChartProps) {
   const {
     points: chartData,
@@ -75,7 +75,7 @@ export default function SpeedChart({
 
   return (
     <ResponsiveContainer width="100%" height={fullscreen ? "100%" : 320}>
-      <AreaChart data={chartData}>
+      <AreaChart data={chartData} margin={CHART_MARGIN_WITH_RIGHT_GUTTER}>
         <defs>
           <linearGradient id="downGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#0ea5e9" stopOpacity={0.3} />
@@ -104,7 +104,7 @@ export default function SpeedChart({
           tickFormatter={formatSpeed}
           stroke="#555"
           tick={{ fill: "#888", fontSize: 12 }}
-          width={yAxisWidth}
+          width={CHART_Y_AXIS_WIDTH}
         />
         <Tooltip
           contentStyle={TOOLTIP_STYLE}

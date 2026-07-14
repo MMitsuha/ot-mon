@@ -14,6 +14,8 @@ import {
 } from "recharts";
 import {
   buildTimeSeries,
+  CHART_MARGIN_WITH_RIGHT_GUTTER,
+  CHART_Y_AXIS_WIDTH,
   formatTickTime,
   formatTooltipTime,
   GAP_PATTERN_PROPS,
@@ -30,7 +32,6 @@ interface UsageChartProps {
   unit?: string;
   domain?: [number, number];
   formatter?: (v: number) => string;
-  yAxisWidth?: number;
 }
 
 export default function UsageChart({
@@ -42,7 +43,6 @@ export default function UsageChart({
   unit = "%",
   domain = [0, 100],
   formatter,
-  yAxisWidth = 52,
 }: UsageChartProps) {
   const {
     points: chartData,
@@ -73,7 +73,7 @@ export default function UsageChart({
 
   return (
     <ResponsiveContainer width="100%" height={192}>
-      <AreaChart data={chartData}>
+      <AreaChart data={chartData} margin={CHART_MARGIN_WITH_RIGHT_GUTTER}>
         <defs>
           <linearGradient id={`grad-${label}`} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={color} stopOpacity={0.25} />
@@ -99,7 +99,7 @@ export default function UsageChart({
           tickFormatter={fmt}
           stroke="#555"
           tick={{ fill: "#888", fontSize: 11 }}
-          width={yAxisWidth}
+          width={CHART_Y_AXIS_WIDTH}
         />
         <Tooltip
           contentStyle={TOOLTIP_STYLE}

@@ -260,7 +260,6 @@ export default function Dashboard() {
             avgUp={avgUp}
             hours={hours}
             fullscreen={isFullscreen}
-            yAxisWidth={85}
           />
         )}
       </ChartCard>
@@ -290,7 +289,6 @@ export default function Dashboard() {
           label="CPU"
           avg={avgCpu}
           hours={hours}
-          yAxisWidth={52}
         />
       </ChartCard>
 
@@ -328,7 +326,6 @@ export default function Dashboard() {
           hours={hours}
           domain={memChartDomain}
           formatter={formatBytes}
-          yAxisWidth={85}
         />
       </ChartCard>
 
@@ -370,11 +367,7 @@ export default function Dashboard() {
             }
             actions={<CapacityBar used={latestDiskUsed} total={disk.total} />}
           >
-            <DiskChart
-              data={disk.data}
-              hours={hours}
-              yAxisWidth={{ left: 85, right: 52 }}
-            />
+            <DiskChart data={disk.data} hours={hours} />
           </ChartCard>
         );
       })}

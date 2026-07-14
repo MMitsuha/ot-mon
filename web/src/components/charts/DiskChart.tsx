@@ -16,6 +16,9 @@ import {
 } from "recharts";
 import {
   buildTimeSeries,
+  CHART_MARGIN,
+  CHART_RIGHT_GUTTER_WIDTH,
+  CHART_Y_AXIS_WIDTH,
   formatTickTime,
   formatTooltipTime,
   GAP_PATTERN_PROPS,
@@ -29,10 +32,6 @@ import EmptyChart from "./EmptyChart";
 interface DiskChartProps {
   data: DiskDataPoint[];
   hours: number;
-  yAxisWidth?: {
-    left?: number;
-    right?: number;
-  };
 }
 
 interface ChartPoint {
@@ -135,13 +134,11 @@ function tooltipFormatter(
   return [series.formatter(value), series.label];
 }
 
-export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
+export default function DiskChart({ data, hours }: DiskChartProps) {
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(
     () => new Set(SERIES.filter((s) => !s.defaultOn).map((s) => s.key)),
   );
   const chartId = useId().replace(/:/g, "");
-  const leftYAxisWidth = yAxisWidth?.left ?? 90;
-  const rightYAxisWidth = yAxisWidth?.right ?? 52;
 
   const toggleSeries = useCallback((key: string) => {
     setHiddenSeries((prev) => {
@@ -207,7 +204,7 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
 
   return (
     <ResponsiveContainer width="100%" height={220}>
-      <ComposedChart data={chartData}>
+      <ComposedChart data={chartData} margin={CHART_MARGIN}>
         <defs>
           {SERIES.filter((series) => series.type === "area").map((series) => (
             <linearGradient
@@ -242,7 +239,7 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
           tickFormatter={formatKbps}
           stroke="#555"
           tick={{ fill: "#888", fontSize: 11 }}
-          width={leftYAxisWidth}
+          width={CHART_Y_AXIS_WIDTH}
         />
         <YAxis
           yAxisId="right"
@@ -250,7 +247,7 @@ export default function DiskChart({ data, hours, yAxisWidth }: DiskChartProps) {
           tickFormatter={formatMs}
           stroke="#555"
           tick={{ fill: "#888", fontSize: 11 }}
-          width={rightYAxisWidth}
+          width={CHART_RIGHT_GUTTER_WIDTH}
         />
         <YAxis yAxisId="right2" hide domain={[0, 100]} />
         <Tooltip

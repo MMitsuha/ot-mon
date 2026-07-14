@@ -14,6 +14,23 @@ export interface TimeSeries<TPoint> extends ChartDomain {
   gaps: Gap[];
 }
 
+// Keep every chart's plotting rectangle on the same horizontal guides.
+// Charts without a visible right axis reserve the same width as the disk chart.
+export const CHART_Y_AXIS_WIDTH = 85;
+export const CHART_RIGHT_GUTTER_WIDTH = 52;
+
+export const CHART_MARGIN = {
+  top: 5,
+  right: 5,
+  bottom: 5,
+  left: 5,
+} as const;
+
+export const CHART_MARGIN_WITH_RIGHT_GUTTER = {
+  ...CHART_MARGIN,
+  right: CHART_MARGIN.right + CHART_RIGHT_GUTTER_WIDTH,
+} as const;
+
 export function formatTickTime(ts: number, hours = 24): string {
   const date = new Date(ts);
   return hours > 24
