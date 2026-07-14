@@ -1,163 +1,212 @@
-# GitLab CI for ot-mon. Builds the Rust daemon and Next.js web dashboard,
-# pushes both images to the project registry, then deploys via docker compose.
+# GitLab CI for the Rust daemon and Next.js dashboard.
 #
-# Required CI/CD variables (Settings -> CI/CD -> Variables):
-#   OT_MON_CONFIG_FILE  (File)    full TOML config for the daemon (replaces config.toml).
-#                                  Must contain [mongodb].uri pointing at the external Mongo.
-#   MONGODB_URI         (Variable) Mongo URI exposed to the web container (required)
-#   MONGODB_DATABASE    (Variable) Mongo database name (default: ot_mon)
-#   WEB_PORT            (Variable) Optional host port for the web UI (default: 3000)
+# Runner requirements:
+#   - `docker`, `arm64`: container jobs plus access to a Docker daemon for image jobs.
+#   - `deploy`, `arm64`: production host with Docker Compose v2 installed.
 #
-# CI_REGISTRY*, CI_COMMIT_*, CI_PROJECT_DIR are provided by GitLab.
+# Required protected CI/CD variables for production deployment:
+#   OT_MON_CONFIG_FILE  File      Complete daemon config.toml.
+#   MONGODB_URI         Variable  MongoDB URI used by the web container.
+# Optional deployment variables:
+#   MONGODB_DATABASE    Variable  Defaults to ot_mon.
+#   WEB_PORT            Variable  Defaults to 3000.
+
+workflow:
+  rules:
+    # Prefer a merge-request pipeline over a duplicate branch pipeline.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
 
 stages:
-  - lint
-  - test
-  - build
+  - verify
+  - publish
   - deploy
 
-variables:
-  CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
-  CARGO_TERM_COLOR: "never"
-  RUSTFLAGS: "-D warnings"
-
-.rust-base:
-  image: rust:1.89-bookworm
+default:
   tags:
     - docker
     - arm64
-  before_script:
-    - apt-get update && apt-get install -y --no-install-recommends pkg-config
-      libssl-dev
-    - rustup component add rustfmt clippy
-  cache:
-    key: "${CI_COMMIT_REF_SLUG}-cargo"
-    paths:
-      - .cargo/
-      - target/
+  interruptible: true
 
-rust-fmt:
-  extends: .rust-base
-  stage: lint
+.verify-job:
+  stage: verify
+  rules:
+    - when: on_success
+
+"rust:verify":
+  extends: .verify-job
+  image: rust:1.89-bookworm
+  timeout: 30m
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cache/cargo"
+    CARGO_INCREMENTAL: "0"
+    CARGO_TERM_COLOR: always
+  cache:
+    key:
+      files:
+        - Cargo.lock
+      prefix: rust-1.89
+    paths:
+      - .cache/cargo/registry/
+      - .cache/cargo/git/db/
+      - target/
+    policy: pull-push
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends pkg-config libssl-dev
+    - rustup component add rustfmt clippy
   script:
     - cargo fmt --all -- --check
+    - cargo check --all-targets --locked
+    - cargo test --all-targets --locked
+    - cargo clippy --all-targets --locked -- -D warnings
 
-rust-clippy:
-  extends: .rust-base
-  stage: lint
-  script:
-    - cargo clippy --all-targets -- -D warnings
-
-rust-check:
-  extends: .rust-base
-  stage: test
-  script:
-    - cargo check --all-targets
-
-.ui-base:
+"web:verify":
+  extends: .verify-job
   image: oven/bun:1
-  tags:
-    - docker
-    - arm64
+  timeout: 20m
+  variables:
+    BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.cache/bun"
+    NEXT_TELEMETRY_DISABLED: "1"
   cache:
     key:
       files:
         - web/bun.lock
+      prefix: bun-1
     paths:
-      - web/node_modules/
-
-ui-lint:
-  extends: .ui-base
-  stage: lint
+      - .cache/bun/
+    policy: pull-push
+  before_script:
+    - cd web
+    - bun install --frozen-lockfile
   script:
-    - cd web && bun install --frozen-lockfile && bun run lint
+    - bun run test
+    - bun run lint
+    - bunx tsc --noEmit
+    - bun run build
 
-ui-typecheck:
-  extends: .ui-base
-  stage: test
-  script:
-    - cd web && bun install --frozen-lockfile && bunx tsc --noEmit
-
-ui-test:
-  extends: .ui-base
-  stage: test
-  script:
-    - cd web && bun install --frozen-lockfile && bun run test
-
-docker-daemon:
+.docker-publish:
+  stage: publish
   image: docker:27
-  stage: build
+  timeout: 45m
+  interruptible: false
+  variables:
+    DOCKER_BUILDKIT: "1"
+    DOCKER_CONFIG: "$CI_PROJECT_DIR/.docker-ci"
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_TAG
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+  before_script:
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
-    - docker build -t "$CI_REGISTRY_IMAGE/daemon:$CI_COMMIT_SHORT_SHA" -t
-      "$CI_REGISTRY_IMAGE/daemon:latest" .
-    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD"
-      "$CI_REGISTRY"
-    - docker push "$CI_REGISTRY_IMAGE/daemon:$CI_COMMIT_SHORT_SHA"
-    - docker push "$CI_REGISTRY_IMAGE/daemon:latest"
     - |
-      if [ -n "$CI_COMMIT_TAG" ]; then
-        docker tag "$CI_REGISTRY_IMAGE/daemon:$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/daemon:$CI_COMMIT_TAG"
-        docker push "$CI_REGISTRY_IMAGE/daemon:$CI_COMMIT_TAG"
-      fi
-  tags:
-    - docker
-    - arm64
+      set -eu
 
-docker-web:
-  image: docker:27
-  stage: build
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_TAG
-  script:
-    - docker build -t "$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHORT_SHA" -t
-      "$CI_REGISTRY_IMAGE/web:latest" ./web
-    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD"
-      "$CI_REGISTRY"
-    - docker push "$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHORT_SHA"
-    - docker push "$CI_REGISTRY_IMAGE/web:latest"
-    - |
-      if [ -n "$CI_COMMIT_TAG" ]; then
-        docker tag "$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHORT_SHA" "$CI_REGISTRY_IMAGE/web:$CI_COMMIT_TAG"
-        docker push "$CI_REGISTRY_IMAGE/web:$CI_COMMIT_TAG"
-      fi
-  tags:
-    - docker
-    - arm64
+      image_ref="${CI_REGISTRY_IMAGE}/${IMAGE_NAME}"
+      commit_ref="${image_ref}:${CI_COMMIT_SHORT_SHA}"
 
-deploy:
+      # Import the default-branch image as an optional cross-pipeline build cache.
+      docker pull "${image_ref}:latest" || true
+      docker build \
+        --pull \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
+        --cache-from "${image_ref}:latest" \
+        --label "org.opencontainers.image.revision=${CI_COMMIT_SHA}" \
+        --label "org.opencontainers.image.source=${CI_PROJECT_URL}" \
+        --tag "$commit_ref" \
+        "$BUILD_CONTEXT"
+      docker push "$commit_ref"
+
+      if [ -n "${CI_COMMIT_TAG:-}" ]; then
+        image_alias="$CI_COMMIT_TAG"
+      else
+        image_alias="latest"
+      fi
+
+      # Docker tags are stricter than Git tags. Fall back to GitLab's safe slug.
+      if ! printf '%s' "$image_alias" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+        image_alias="$CI_COMMIT_REF_SLUG"
+      fi
+
+      if printf '%s' "$image_alias" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+        docker tag "$commit_ref" "${image_ref}:${image_alias}"
+        docker push "${image_ref}:${image_alias}"
+      else
+        echo "Skipping an invalid image alias for ref ${CI_COMMIT_REF_NAME}."
+      fi
+  after_script:
+    - docker logout "$CI_REGISTRY" >/dev/null 2>&1 || true
+
+"image:daemon":
+  extends: .docker-publish
+  variables:
+    IMAGE_NAME: daemon
+    BUILD_CONTEXT: .
+
+"image:web":
+  extends: .docker-publish
+  variables:
+    IMAGE_NAME: web
+    BUILD_CONTEXT: ./web
+
+"deploy:production":
   stage: deploy
-  needs: [ "docker-daemon", "docker-web" ]
-  # 镜像构建成功后自动部署 (push 到默认分支或打 tag 时)。
-  # 之后想手动重新部署: 在该 job 上点 "Retry" 重跑本次提交,
-  # 或 CI/CD -> Pipelines -> "Run pipeline" 重新构建并部署。
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: on_success
-    - if: $CI_COMMIT_TAG
-      when: on_success
-  environment:
-    name: production
-  script:
-    # Backend config: materialize from the OT_MON_CONFIG_FILE file-type variable.
-    - cp "$OT_MON_CONFIG_FILE" config.toml
-    # docker-compose env: image refs + frontend Mongo settings driven by CI vars.
-    - |
-      cat > .env <<EOF
-      CI_REGISTRY_IMAGE=$CI_REGISTRY_IMAGE
-      IMAGE_TAG=$CI_COMMIT_SHORT_SHA
-      MONGODB_URI=$MONGODB_URI
-      MONGODB_DATABASE=${MONGODB_DATABASE:-ot_mon}
-      WEB_PORT=${WEB_PORT:-3000}
-      EOF
-    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD"
-      "$CI_REGISTRY"
-    - docker compose pull
-    - docker compose down
-    - docker compose up -d
   tags:
     - deploy
     - arm64
+  timeout: 15m
+  interruptible: false
+  resource_group: production
+  needs:
+    - job: "image:daemon"
+      artifacts: false
+    - job: "image:web"
+      artifacts: false
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"'
+  environment:
+    name: production
+  variables:
+    DOCKER_CONFIG: "$CI_PROJECT_DIR/.docker-ci"
+  before_script:
+    - |
+      set -eu
+      : "${OT_MON_CONFIG_FILE:?Configure OT_MON_CONFIG_FILE as a protected file variable}"
+      : "${MONGODB_URI:?Configure MONGODB_URI as a protected variable}"
+      test -f "$OT_MON_CONFIG_FILE"
+      printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - |
+      set -eu
+      umask 077
+
+      cp "$OT_MON_CONFIG_FILE" config.toml
+      chmod 600 config.toml
+
+      write_env() {
+        escaped_value="$(printf '%s' "$2" | sed "s/'/\\\\\\'/g")"
+        printf "%s='%s'\n" "$1" "$escaped_value"
+      }
+
+      {
+        write_env CI_REGISTRY_IMAGE "$CI_REGISTRY_IMAGE"
+        write_env IMAGE_TAG "$CI_COMMIT_SHORT_SHA"
+        write_env MONGODB_URI "$MONGODB_URI"
+        write_env MONGODB_DATABASE "${MONGODB_DATABASE:-ot_mon}"
+        write_env WEB_PORT "${WEB_PORT:-3000}"
+      } > .env
+
+      # Validate the persisted dotenv values before changing the running stack.
+      (
+        unset CI_REGISTRY_IMAGE IMAGE_TAG MONGODB_URI MONGODB_DATABASE WEB_PORT
+        docker compose config >/dev/null
+      )
+      docker compose pull
+      docker compose up -d --no-build --remove-orphans --force-recreate
+      docker compose ps
+  after_script:
+    - docker logout "$CI_REGISTRY" >/dev/null 2>&1 || true

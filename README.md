@@ -188,16 +188,20 @@ Web 只通过环境变量配置：
 
 ## CI/CD
 
-GitHub Actions 执行 Rust check/lint/format、daemon Docker 构建、Web test/lint/typecheck/build、Web Docker 构建。GitLab CI 还包含基于项目 registry 的 daemon/web 镜像发布和手动生产部署流程。
+GitHub Actions 执行 Rust check/lint/format、daemon Docker 构建、Web test/lint/typecheck/build、Web Docker 构建。GitLab CI 会对分支、Merge Request 和 tag 执行完整的 Rust/Web 验证；默认分支和 tag 验证通过后，将 daemon/web 镜像发布到项目 registry。默认分支会自动部署到 production，受保护的 tag 也可触发自动部署；部署使用提交短 SHA 对应的提交专用镜像，并通过 GitLab resource group 串行执行。
 
 GitLab 部署需要配置以下 CI/CD 变量：
 
 | 变量 | 类型 | 说明 |
 |------|------|------|
-| `OT_MON_CONFIG_FILE` | File | 生产 daemon `config.toml` |
-| `MONGODB_URI` | Variable | Web 容器使用的 MongoDB URI |
+| `OT_MON_CONFIG_FILE` | File | 生产 daemon `config.toml`；应设为 Protected |
+| `MONGODB_URI` | Variable | Web 容器使用的 MongoDB URI；应设为 Protected 和 Masked |
 | `MONGODB_DATABASE` | Variable | MongoDB 数据库名，默认 `ot_mon` |
 | `WEB_PORT` | Variable | Web 宿主机端口，默认 `3000` |
+
+GitLab Runner 需要提供两组 tag：`docker, arm64` 用于容器化验证和镜像构建（镜像任务还需访问 Docker daemon），`deploy, arm64` 用于生产部署并需安装 Docker Compose v2。
+
+当部署变量设为 Protected 时，默认分支和用于生产部署的 tag 也必须配置为受保护的 ref；未受保护的 tag 只会验证并发布镜像，不会部署到 production。
 
 ## 安全注意事项
 
