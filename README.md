@@ -13,6 +13,7 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 - **Dry 模式**：可按设备配置为仅监控，不执行实际重拨。
 - **Web 仪表盘**：查看下载/上传速度、昨日流量估算、在线线路数、CPU、内存、磁盘容量和磁盘 IO；支持设备切换、时间范围、图表全屏和 60 秒自动刷新。
 - **设备管理反代**：Web 端 `/manage/:deviceIp` 会为已记录设备生成 `site_cookie` 并反代到设备 `:8080` 管理页面。
+- **Web 身份认证**：可用同一组凭据通过标准 HTTP Basic Auth 或简洁的网页登录框访问；签名会话覆盖仪表盘、API 和设备管理反代。
 
 ## 依赖
 
@@ -76,11 +77,16 @@ docker run --rm \
   -v /path/to/config.toml:/etc/ot-mon/config.toml:ro \
   ghcr.io/mmitsuha/ot-mon:latest
 
-# Web 仪表盘
+# Web 仪表盘（示例凭据仅用于展示，请自行生成）
 docker pull ghcr.io/mmitsuha/ot-mon-web:latest
-docker run --rm -p 3000:3000 \
+export WEB_AUTH_PASSWORD="$(openssl rand -base64 24)"
+export WEB_AUTH_SECRET="$(openssl rand -base64 32)"
+docker run --rm -p 127.0.0.1:3000:3000 \
   -e MONGODB_URI=mongodb://your-mongo-host:27017 \
   -e MONGODB_DATABASE=ot_mon \
+  -e WEB_AUTH_USERNAME=operator \
+  -e WEB_AUTH_PASSWORD \
+  -e WEB_AUTH_SECRET \
   ghcr.io/mmitsuha/ot-mon-web:latest
 ```
 
@@ -91,6 +97,11 @@ docker run --rm -p 3000:3000 \
 ```env
 MONGODB_URI=mongodb://your-mongo-host:27017
 MONGODB_DATABASE=ot_mon
+WEB_AUTH_USERNAME=operator
+WEB_AUTH_PASSWORD=replace-with-a-random-password-at-least-12-bytes
+WEB_AUTH_SECRET=replace-with-a-random-secret-at-least-32-bytes
+WEB_AUTH_SESSION_TTL_SECONDS=43200
+WEB_BIND_ADDRESS=127.0.0.1
 WEB_PORT=3000
 IMAGE_TAG=latest
 ```
@@ -101,7 +112,7 @@ IMAGE_TAG=latest
 docker compose up -d --build
 ```
 
-Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 `MONGODB_URI` 暴露给 Web 容器。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
+Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
 
 ## 守护进程配置
 
@@ -164,8 +175,64 @@ Web 只通过环境变量配置：
 |------|--------|------|
 | `MONGODB_URI` | `mongodb://localhost:27017` | MongoDB 连接字符串 |
 | `MONGODB_DATABASE` | `ot_mon` | 数据库名 |
+| `WEB_AUTH_USERNAME` | 生产环境必填 | Basic Auth 与网页登录共用的用户名；不能包含冒号 |
+| `WEB_AUTH_PASSWORD` | 生产环境必填 | 共用密码；至少 12 字节，建议使用随机值 |
+| `WEB_AUTH_SECRET` | 生产环境必填 | 浏览器会话 HMAC 签名密钥；至少 32 字节且必须与密码不同 |
+| `WEB_AUTH_SESSION_TTL_SECONDS` | `43200` | 浏览器会话有效期，允许 `300`–`604800` 秒 |
 
 示例文件在 `web/.env.local.example`。本地开发时复制为 `web/.env.local`。
+
+### Web 身份认证
+
+公开 Web 服务时必须同时设置 `WEB_AUTH_USERNAME`、`WEB_AUTH_PASSWORD` 和 `WEB_AUTH_SECRET`。三项全部留空只会在非生产的本地开发模式下关闭认证；`next start` 和 Docker 生产环境缺少凭据时会返回 `503`。只设置其中一部分、密码过短、密码与签名密钥相同，或仍使用示例中的 `replace-with-*` 占位值时同样失败关闭，不会降级为匿名访问。可以这样生成两个相互独立的随机值：
+
+```bash
+openssl rand -base64 24  # WEB_AUTH_PASSWORD
+openssl rand -base64 32  # WEB_AUTH_SECRET
+```
+
+启用后，除 `/auth`、登录/退出端点和 Next.js 静态资源外，整个 Web 表面都需要认证，包括首页、所有 `/api/*` 与 `/manage/*`。浏览器会被引导到登录对话框；验证成功后获得 `HttpOnly`、`SameSite=Lax`、生产环境带 `Secure` 的签名 Cookie。密码或签名密钥轮换后，已有会话立即失效。页面右上角的“退出”会清除该会话。
+
+脚本和监控工具可直接使用标准 Basic Auth，不需要先获取 Cookie：
+
+```bash
+curl --user "$WEB_AUTH_USERNAME:$WEB_AUTH_PASSWORD" \
+  https://monitor.example.com/api/devices
+```
+
+Basic Auth 的凭据只是 Base64 编码而非加密，公网访问必须经过 HTTPS。不要把凭据写入 URL、仓库或可被其他用户读取的 shell 历史；对 `/api/auth/login` 建议再配置 Cloudflare 速率限制。若需要多用户、一次性密码或身份提供商登录，可在应用认证外再叠加 Cloudflare Access。
+
+### Cloudflare Tunnel
+
+[Cloudflare 当前建议多数场景使用 remotely-managed tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/)。如果采用 locally-managed tunnel，可在安装 `cloudflared` 的宿主机上创建 Tunnel 和 DNS 路由：
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create ot-mon
+cloudflared tunnel route dns ot-mon monitor.example.com
+```
+
+将命令输出的 UUID 和凭据文件路径写入 `~/.cloudflared/config.yml`：
+
+```yaml
+tunnel: <TUNNEL-UUID>
+credentials-file: /home/<user>/.cloudflared/<TUNNEL-UUID>.json
+
+ingress:
+  - hostname: monitor.example.com
+    service: http://127.0.0.1:3000
+  - service: http_status:404
+```
+
+Ingress 规则必须以 catch-all 结尾。启动前先验证配置，再运行或按 Cloudflare 文档安装为系统服务：
+
+```bash
+cloudflared tunnel ingress validate
+cloudflared tunnel ingress rule https://monitor.example.com
+cloudflared tunnel run ot-mon
+```
+
+完整字段和验证方法见 [Cloudflare Tunnel configuration file](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/)。Tunnel 使用出站连接，无需向公网开放 Web 入站端口；防火墙可阻止所有入站，并仅允许 `cloudflared` 所需的出站流量，具体目标与端口以 [Cloudflare 的 Tunnel firewall 文档](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/) 为准。
 
 ## Telegram 命令
 
@@ -198,6 +265,11 @@ GitLab 部署需要配置以下 CI/CD 变量：
 | `MONGODB_URI` | Variable | Web 容器使用的 MongoDB URI；应设为 Protected 和 Masked |
 | `MONGODB_DATABASE` | Variable | MongoDB 数据库名，默认 `ot_mon` |
 | `WEB_PORT` | Variable | Web 宿主机端口，默认 `3000` |
+| `WEB_BIND_ADDRESS` | Variable | Web 绑定地址，默认 `127.0.0.1`；同机 Tunnel 无需改动 |
+| `WEB_AUTH_USERNAME` | Variable | 生产 Web 用户名；必填并应设为 Protected |
+| `WEB_AUTH_PASSWORD` | Variable | 生产 Web 随机密码；必填并应设为 Protected 和 Masked |
+| `WEB_AUTH_SECRET` | Variable | 会话签名密钥；必填并应设为 Protected 和 Masked |
+| `WEB_AUTH_SESSION_TTL_SECONDS` | Variable | 可选，会话秒数，默认 `43200` |
 
 GitLab Runner 需要提供两组 tag：`docker, arm64` 用于容器化验证和镜像构建（镜像任务还需访问 Docker daemon），`deploy, arm64` 用于生产部署并需安装 Docker Compose v2。
 
@@ -205,7 +277,7 @@ GitLab Runner 需要提供两组 tag：`docker, arm64` 用于容器化验证和�
 
 ## 安全注意事项
 
-不要提交真实 `config.toml`、`.env`、`.env.local`、srun API Key、Telegram token、MongoDB URI、设备清单、PPPoE 凭据、`userinfo_path` 指向的文件、私钥或设备固件相关密钥。配置字段变化时，同步更新 `config.example.toml`、`web/.env.local.example` 和本 README。
+不要提交真实 `config.toml`、`.env`、`.env.local`、Web 认证密码或签名密钥、Cloudflare Tunnel token/凭据 JSON、srun API Key、Telegram token、MongoDB URI、设备清单、PPPoE 凭据、`userinfo_path` 指向的文件、私钥或设备固件相关密钥。配置字段变化时，同步更新 `config.example.toml`、`web/.env.local.example` 和本 README。
 
 ## License
 

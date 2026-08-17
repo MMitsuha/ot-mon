@@ -152,6 +152,9 @@ async function proxyToDevice(
     manageBasePath,
     upstreamUrl,
   );
+  // Device responses can contain configuration data. Never let a shared
+  // Cloudflare or browser cache reuse them across authenticated sessions.
+  responseHeaders.set("cache-control", "private, no-store");
   const contentType = upstreamResponse.headers.get("content-type") ?? "";
 
   let body: BodyInit | null = null;

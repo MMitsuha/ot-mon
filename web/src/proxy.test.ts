@@ -1,0 +1,217 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { NextRequest } from "next/server";
+import { POST as login } from "@/app/api/auth/login/route";
+import { POST as logout } from "@/app/api/auth/logout/route";
+import { AUTH_COOKIE_NAME, BASIC_AUTH_CHALLENGE } from "@/lib/web-auth";
+import { proxy } from "@/proxy";
+
+const AUTH_ENVIRONMENT_KEYS = [
+  "WEB_AUTH_USERNAME",
+  "WEB_AUTH_PASSWORD",
+  "WEB_AUTH_SECRET",
+  "WEB_AUTH_SESSION_TTL_SECONDS",
+] as const;
+const originalEnvironment = new Map(
+  AUTH_ENVIRONMENT_KEYS.map((key) => [key, process.env[key]]),
+);
+const username = "operator";
+const password = "correct horse battery staple";
+
+function clearAuthEnvironment(): void {
+  for (const key of AUTH_ENVIRONMENT_KEYS) delete process.env[key];
+}
+
+function enableAuth(): void {
+  process.env.WEB_AUTH_USERNAME = username;
+  process.env.WEB_AUTH_PASSWORD = password;
+  process.env.WEB_AUTH_SECRET = "a-secret-with-at-least-thirty-two-bytes";
+}
+
+beforeEach(clearAuthEnvironment);
+
+afterEach(() => {
+  for (const key of AUTH_ENVIRONMENT_KEYS) {
+    const value = originalEnvironment.get(key);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+describe("Web authentication boundary", () => {
+  test("preserves the unauthenticated local-development mode", () => {
+    const response = proxy(
+      new NextRequest("http://localhost:3000/manage/10.0.0.1", {
+        headers: { accept: "text/html" },
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
+  test("redirects an unauthenticated browser without triggering a native prompt", () => {
+    enableAuth();
+    const response = proxy(
+      new NextRequest("https://monitor.example/manage/10.0.0.1?tab=wan", {
+        headers: { accept: "text/html,application/xhtml+xml" },
+      }),
+    );
+
+    const location = new URL(response.headers.get("location") ?? "");
+    expect(response.status).toBe(307);
+    expect(location.origin).toBe("https://monitor.example");
+    expect(location.pathname).toBe("/auth");
+    expect(location.searchParams.get("next")).toBe(
+      "/manage/10.0.0.1?tab=wan",
+    );
+    expect(response.headers.get("www-authenticate")).toBeNull();
+  });
+
+  test("challenges unauthenticated API clients with Basic Auth", async () => {
+    enableAuth();
+    const response = proxy(
+      new NextRequest("https://monitor.example/api/devices"),
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toBe(
+      BASIC_AUTH_CHALLENGE,
+    );
+    expect(await response.json()).toEqual({
+      error: "authentication required",
+    });
+  });
+
+  test("accepts a valid Basic Authorization header", () => {
+    enableAuth();
+    const authorization = `Basic ${Buffer.from(
+      `${username}:${password}`,
+    ).toString("base64")}`;
+    const response = proxy(
+      new NextRequest("https://monitor.example/api/devices", {
+        headers: { authorization },
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
+  test("never rewrites the public auth page into the device proxy", () => {
+    enableAuth();
+    const response = proxy(
+      new NextRequest("https://monitor.example/auth", {
+        headers: {
+          referer: "https://monitor.example/manage/10.0.0.1/",
+        },
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+    expect(response.headers.get("x-middleware-rewrite")).toBeNull();
+  });
+
+  test("allows static chunks but does not exempt every internal Next.js path", () => {
+    enableAuth();
+    const staticResponse = proxy(
+      new NextRequest(
+        "https://monitor.example/_next/static/chunks/login.js",
+      ),
+    );
+    const internalResponse = proxy(
+      new NextRequest("https://monitor.example/_next/data/private.json"),
+    );
+
+    expect(staticResponse.status).toBe(200);
+    expect(staticResponse.headers.get("x-middleware-next")).toBe("1");
+    expect(internalResponse.status).toBe(401);
+  });
+
+  test("fails closed when auth configuration is incomplete", () => {
+    process.env.WEB_AUTH_USERNAME = username;
+    const response = proxy(
+      new NextRequest("https://monitor.example/manage/10.0.0.1", {
+        headers: { accept: "text/html" },
+      }),
+    );
+
+    expect(response.status).toBe(503);
+  });
+});
+
+describe("browser login", () => {
+  test("issues a secure, HTTP-only signed session without echoing credentials", async () => {
+    enableAuth();
+    const response = await login(
+      new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-proto": "https",
+        },
+        body: JSON.stringify({ username, password }),
+      }),
+    );
+
+    const setCookie = response.headers.get("set-cookie") ?? "";
+    expect(response.status).toBe(200);
+    expect(setCookie).toContain("ot_mon_session=");
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("Secure");
+    expect(setCookie).toContain("SameSite=lax");
+    expect(setCookie).toContain("Max-Age=43200");
+    expect(setCookie).not.toContain(password);
+
+    const session = response.cookies.get(AUTH_COOKIE_NAME)?.value;
+    const protectedResponse = proxy(
+      new NextRequest("https://monitor.example/", {
+        headers: { cookie: `${AUTH_COOKIE_NAME}=${session}` },
+      }),
+    );
+    expect(protectedResponse.status).toBe(200);
+    expect(protectedResponse.headers.get("x-middleware-next")).toBe("1");
+  });
+
+  test("rejects invalid credentials without creating a session", async () => {
+    enableAuth();
+    const response = await login(
+      new NextRequest("https://monitor.example/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username, password: "incorrect password" }),
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("clears the browser session with a same-origin relative redirect", () => {
+    const response = logout(
+      new NextRequest("http://internal-origin:3000/api/auth/logout", {
+        method: "POST",
+        headers: { "sec-fetch-site": "same-origin" },
+      }),
+    );
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe("/auth");
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+  });
+
+  test("rejects cross-site logout submissions", async () => {
+    const response = logout(
+      new NextRequest("https://monitor.example/api/auth/logout", {
+        method: "POST",
+        headers: { "sec-fetch-site": "cross-site" },
+      }),
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(await response.json()).toEqual({
+      error: "cross-site logout is not allowed",
+    });
+  });
+});

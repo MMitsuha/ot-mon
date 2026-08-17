@@ -7,9 +7,14 @@
 # Required protected CI/CD variables for production deployment:
 #   OT_MON_CONFIG_FILE  File      Complete daemon config.toml.
 #   MONGODB_URI         Variable  MongoDB URI used by the web container.
+#   WEB_AUTH_USERNAME   Variable  Basic Auth username.
+#   WEB_AUTH_PASSWORD   Variable  Random password with at least 12 bytes.
+#   WEB_AUTH_SECRET     Variable  Random session-signing secret with at least 32 bytes.
 # Optional deployment variables:
 #   MONGODB_DATABASE    Variable  Defaults to ot_mon.
 #   WEB_PORT            Variable  Defaults to 3000.
+#   WEB_BIND_ADDRESS    Variable  Defaults to 127.0.0.1.
+#   WEB_AUTH_SESSION_TTL_SECONDS Variable  Defaults to 43200 (12 hours).
 
 workflow:
   rules:
@@ -177,6 +182,9 @@ default:
       set -eu
       : "${OT_MON_CONFIG_FILE:?Configure OT_MON_CONFIG_FILE as a protected file variable}"
       : "${MONGODB_URI:?Configure MONGODB_URI as a protected variable}"
+      : "${WEB_AUTH_USERNAME:?Configure WEB_AUTH_USERNAME as a protected variable}"
+      : "${WEB_AUTH_PASSWORD:?Configure WEB_AUTH_PASSWORD as a protected and masked variable}"
+      : "${WEB_AUTH_SECRET:?Configure WEB_AUTH_SECRET as a protected and masked variable}"
       test -f "$OT_MON_CONFIG_FILE"
       printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
@@ -198,11 +206,17 @@ default:
         write_env MONGODB_URI "$MONGODB_URI"
         write_env MONGODB_DATABASE "${MONGODB_DATABASE:-ot_mon}"
         write_env WEB_PORT "${WEB_PORT:-3000}"
+        write_env WEB_BIND_ADDRESS "${WEB_BIND_ADDRESS:-127.0.0.1}"
+        write_env WEB_AUTH_USERNAME "${WEB_AUTH_USERNAME:-}"
+        write_env WEB_AUTH_PASSWORD "${WEB_AUTH_PASSWORD:-}"
+        write_env WEB_AUTH_SECRET "${WEB_AUTH_SECRET:-}"
+        write_env WEB_AUTH_SESSION_TTL_SECONDS "${WEB_AUTH_SESSION_TTL_SECONDS:-}"
       } > .env
 
       # Validate the persisted dotenv values before changing the running stack.
       (
-        unset CI_REGISTRY_IMAGE IMAGE_TAG MONGODB_URI MONGODB_DATABASE WEB_PORT
+        unset CI_REGISTRY_IMAGE IMAGE_TAG MONGODB_URI MONGODB_DATABASE WEB_PORT WEB_BIND_ADDRESS
+        unset WEB_AUTH_USERNAME WEB_AUTH_PASSWORD WEB_AUTH_SECRET WEB_AUTH_SESSION_TTL_SECONDS
         docker compose config >/dev/null
       )
       docker compose pull
