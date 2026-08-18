@@ -10,14 +10,14 @@ describe("dashboard API query parsing", () => {
   test("parses a valid history query", () => {
     const now = Date.parse("2026-07-14T12:00:00.000Z");
     const result = parseHistoryQuery(
-      new URLSearchParams({ device: "router.lan:8080", hours: "6" }),
+      new URLSearchParams({ device: "10.0.0.1:8080", hours: "6" }),
       now,
     );
 
     expect(result).toEqual({
       ok: true,
       value: {
-        deviceIp: "router.lan:8080",
+        deviceIp: "10.0.0.1:8080",
         hours: 6,
         intervalMinutes: 2,
         startDate: new Date("2026-07-14T06:00:00.000Z"),

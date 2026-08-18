@@ -9,30 +9,42 @@ describe("parseDeviceTarget", () => {
     });
   });
 
-  test("accepts a hostname with an explicit port", () => {
-    expect(parseDeviceTarget("router-1.lan:8443")).toEqual({
-      deviceIp: "router-1.lan:8443",
-      deviceOrigin: "http://router-1.lan:8443",
+  test("accepts an unmonitored device on an explicit port", () => {
+    expect(parseDeviceTarget("10.24.7.9:8443")).toEqual({
+      deviceIp: "10.24.7.9:8443",
+      deviceOrigin: "http://10.24.7.9:8443",
     });
   });
 
   test("canonicalizes an explicit default HTTP port", () => {
-    expect(parseDeviceTarget("router.lan:80").deviceOrigin).toBe(
-      "http://router.lan",
+    expect(parseDeviceTarget("203.0.113.4:80").deviceOrigin).toBe(
+      "http://203.0.113.4",
     );
   });
 
   test.each([
     "",
-    "http://router.lan",
+    "http://192.168.1.1",
+    "router.lan",
     "999.1.1.1",
     "010.0.0.1",
-    "router..lan",
-    "-router.lan",
-    "router.lan:0",
-    "router.lan:65536",
-    "router.lan/path",
+    "192.168.1",
+    "192.168.1.1.1",
+    "192.168.1.1:0",
+    "192.168.1.1:65536",
+    "192.168.1.1/path",
+    "[fd00::1]:8080",
   ])("rejects invalid target %s", (target) => {
     expect(() => parseDeviceTarget(target)).toThrow(DeviceTargetError);
+  });
+
+  test.each([
+    "0.0.0.0",
+    "127.0.0.1",
+    "169.254.10.4",
+    "239.1.2.3",
+    "255.255.255.255",
+  ])("rejects non-routable target %s", (target) => {
+    expect(() => parseDeviceTarget(target)).toThrow("不可路由");
   });
 });

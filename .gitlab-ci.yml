@@ -15,6 +15,8 @@
 #   WEB_PORT            Variable  Defaults to 3000.
 #   WEB_BIND_ADDRESS    Variable  Defaults to 127.0.0.1.
 #   WEB_AUTH_SESSION_TTL_SECONDS Variable  Defaults to 43200 (12 hours).
+#   WEB_AUTH_LAN_BYPASS Variable  "off" disables the LAN login exemption; defaults to "on".
+#   WEB_AUTH_TRUSTED_PROXIES Variable  Extra reverse-proxy IPv4 or CIDR list; defaults to 127.0.0.0/8.
 
 workflow:
   rules:
@@ -211,12 +213,15 @@ default:
         write_env WEB_AUTH_PASSWORD "${WEB_AUTH_PASSWORD:-}"
         write_env WEB_AUTH_SECRET "${WEB_AUTH_SECRET:-}"
         write_env WEB_AUTH_SESSION_TTL_SECONDS "${WEB_AUTH_SESSION_TTL_SECONDS:-}"
+        write_env WEB_AUTH_LAN_BYPASS "${WEB_AUTH_LAN_BYPASS:-}"
+        write_env WEB_AUTH_TRUSTED_PROXIES "${WEB_AUTH_TRUSTED_PROXIES:-}"
       } > .env
 
       # Validate the persisted dotenv values before changing the running stack.
       (
         unset CI_REGISTRY_IMAGE IMAGE_TAG MONGODB_URI MONGODB_DATABASE WEB_PORT WEB_BIND_ADDRESS
         unset WEB_AUTH_USERNAME WEB_AUTH_PASSWORD WEB_AUTH_SECRET WEB_AUTH_SESSION_TTL_SECONDS
+        unset WEB_AUTH_LAN_BYPASS WEB_AUTH_TRUSTED_PROXIES
         docker compose config >/dev/null
       )
       docker compose pull
