@@ -26,6 +26,15 @@ pub async fn dispatch(
     state: Arc<BotState>,
 ) -> Result<(), teloxide::RequestError> {
     let chat = msg.chat.id;
+    if !chat_is_authorized(chat, state.allowed_chat_id) {
+        tracing::warn!(
+            chat_id = chat.0,
+            allowed_chat_id = state.allowed_chat_id.0,
+            "忽略来自未授权会话的 Telegram 命令"
+        );
+        return Ok(());
+    }
+
     match cmd {
         Command::Help => {
             bot.send_message(chat, Command::descriptions().to_string())
@@ -36,6 +45,10 @@ pub async fn dispatch(
         Command::ReloginAll(name) => handle_relogin_all(&bot, chat, &state, &name).await,
     }
     Ok(())
+}
+
+fn chat_is_authorized(chat: ChatId, allowed_chat: ChatId) -> bool {
+    chat == allowed_chat
 }
 
 async fn handle_status(bot: &Bot, chat: ChatId, state: &BotState) {
@@ -92,19 +105,8 @@ async fn handle_relogin(bot: &Bot, chat: ChatId, state: &BotState, device_name: 
             .send_message(chat, format!("🔄 开始重拨 {} 的断线...", device.name))
             .await;
 
-        let status = match state.device_client.get_pppoe_status(&device.ip).await {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = bot
-                    .send_message(chat, format!("❌ 获取状态失败: {e}"))
-                    .await;
-                return;
-            }
-        };
-
         let summary = relogin::relogin_disconnected(
             device,
-            &status,
             &state.device_client,
             &state.srun,
             &state.mongo,
@@ -128,18 +130,8 @@ async fn handle_relogin(bot: &Bot, chat: ChatId, state: &BotState, device_name: 
         if device.dry {
             continue;
         }
-        let status = match state.device_client.get_pppoe_status(&device.ip).await {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = bot
-                    .send_message(chat, format!("⚠️ 获取 {} 状态失败: {e}", device.name))
-                    .await;
-                continue;
-            }
-        };
         let summary = relogin::relogin_disconnected(
             device,
-            &status,
             &state.device_client,
             &state.srun,
             &state.mongo,
@@ -230,4 +222,16 @@ async fn handle_relogin_all(bot: &Bot, chat: ChatId, state: &BotState, device_na
         .send_message(chat, text)
         .parse_mode(ParseMode::Html)
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chat_is_authorized;
+    use teloxide::types::ChatId;
+
+    #[test]
+    fn only_the_configured_chat_can_issue_commands() {
+        assert!(chat_is_authorized(ChatId(-100123), ChatId(-100123)));
+        assert!(!chat_is_authorized(ChatId(123), ChatId(-100123)));
+    }
 }

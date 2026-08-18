@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/mongodb";
 import { parseHistoryQuery } from "@/lib/api";
+import {
+  objectToArrayOrEmpty,
+  toDoubleOrZero,
+} from "@/lib/mongo-aggregation";
 
 export async function GET(request: NextRequest) {
   const query = parseHistoryQuery(request.nextUrl.searchParams);
@@ -22,13 +26,13 @@ export async function GET(request: NextRequest) {
       {
         $addFields: {
           // use current usage
-          cpuUsage: {
-            $toDouble: {
-              $ifNull: [{ $arrayElemAt: ["$cpu.usage", 0] }, 0],
-            },
+          cpuUsage: toDoubleOrZero({ $arrayElemAt: ["$cpu.usage", 0] }),
+          memTotal: {
+            $ifNull: [{ $arrayElemAt: ["$mem.total", 0] }, 0],
           },
-          memTotal: { $arrayElemAt: ["$mem.total", 0] },
-          memFree: { $arrayElemAt: ["$mem.available", 0] },
+          memFree: {
+            $ifNull: [{ $arrayElemAt: ["$mem.available", 0] }, 0],
+          },
           diskTotal: {
             $sum: {
               $map: {
@@ -48,16 +52,10 @@ export async function GET(request: NextRequest) {
             },
           },
           // io[0] = current, io[1] = peak hour
-          _ioDevices: {
-            $objectToArray: {
-              $ifNull: [{ $arrayElemAt: ["$io", 0] }, {}],
-            },
-          },
-          _ioPeakDevices: {
-            $objectToArray: {
-              $ifNull: [{ $arrayElemAt: ["$io", 1] }, {}],
-            },
-          },
+          _ioDevices: objectToArrayOrEmpty({ $arrayElemAt: ["$io", 0] }),
+          _ioPeakDevices: objectToArrayOrEmpty({
+            $arrayElemAt: ["$io", 1],
+          }),
         },
       },
       {
@@ -67,7 +65,7 @@ export async function GET(request: NextRequest) {
               $map: {
                 input: "$_ioDevices",
                 as: "d",
-                in: { $toDouble: { $ifNull: ["$$d.v.util", "0"] } },
+                in: toDoubleOrZero("$$d.v.util"),
               },
             },
           },
@@ -76,7 +74,7 @@ export async function GET(request: NextRequest) {
               $map: {
                 input: "$_ioDevices",
                 as: "d",
-                in: { $toDouble: { $ifNull: ["$$d.v.rkbs", "0"] } },
+                in: toDoubleOrZero("$$d.v.rkbs"),
               },
             },
           },
@@ -85,7 +83,7 @@ export async function GET(request: NextRequest) {
               $map: {
                 input: "$_ioDevices",
                 as: "d",
-                in: { $toDouble: { $ifNull: ["$$d.v.wkbs", "0"] } },
+                in: toDoubleOrZero("$$d.v.wkbs"),
               },
             },
           },
@@ -94,7 +92,7 @@ export async function GET(request: NextRequest) {
               $map: {
                 input: "$_ioPeakDevices",
                 as: "d",
-                in: { $toDouble: { $ifNull: ["$$d.v.util", "0"] } },
+                in: toDoubleOrZero("$$d.v.util"),
               },
             },
           },
@@ -103,7 +101,7 @@ export async function GET(request: NextRequest) {
               $map: {
                 input: "$_ioPeakDevices",
                 as: "d",
-                in: { $toDouble: { $ifNull: ["$$d.v.rkbs", "0"] } },
+                in: toDoubleOrZero("$$d.v.rkbs"),
               },
             },
           },
@@ -112,7 +110,7 @@ export async function GET(request: NextRequest) {
               $map: {
                 input: "$_ioPeakDevices",
                 as: "d",
-                in: { $toDouble: { $ifNull: ["$$d.v.wkbs", "0"] } },
+                in: toDoubleOrZero("$$d.v.wkbs"),
               },
             },
           },

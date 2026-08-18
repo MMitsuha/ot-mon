@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/mongodb";
 import { parseHistoryQuery } from "@/lib/api";
+import {
+  objectToArrayOrEmpty,
+  toDoubleOrZero,
+} from "@/lib/mongo-aggregation";
 
 export async function GET(request: NextRequest) {
   const query = parseHistoryQuery(request.nextUrl.searchParams);
@@ -29,11 +33,9 @@ export async function GET(request: NextRequest) {
             $arrayElemAt: [
               {
                 $filter: {
-                  input: {
-                    $objectToArray: {
-                      $ifNull: [{ $arrayElemAt: ["$io", 0] }, {}],
-                    },
-                  },
+                  input: objectToArrayOrEmpty({
+                    $arrayElemAt: ["$io", 0],
+                  }),
                   as: "kv",
                   cond: { $eq: ["$$kv.v.sn", "$disk.disk_info.sn"] },
                 },
@@ -60,34 +62,22 @@ export async function GET(request: NextRequest) {
           total: { $last: "$disk.disk_info.total" },
           used: { $last: "$disk.disk_info.used" },
           rkbs: {
-            $avg: {
-              $toDouble: { $ifNull: ["$_ioMatch.v.rkbs", "0"] },
-            },
+            $avg: toDoubleOrZero("$_ioMatch.v.rkbs"),
           },
           wkbs: {
-            $avg: {
-              $toDouble: { $ifNull: ["$_ioMatch.v.wkbs", "0"] },
-            },
+            $avg: toDoubleOrZero("$_ioMatch.v.wkbs"),
           },
           rAwait: {
-            $avg: {
-              $toDouble: { $ifNull: ["$_ioMatch.v.r_await", "0"] },
-            },
+            $avg: toDoubleOrZero("$_ioMatch.v.r_await"),
           },
           wAwait: {
-            $avg: {
-              $toDouble: { $ifNull: ["$_ioMatch.v.w_await", "0"] },
-            },
+            $avg: toDoubleOrZero("$_ioMatch.v.w_await"),
           },
           svctm: {
-            $avg: {
-              $toDouble: { $ifNull: ["$_ioMatch.v.svctm", "0"] },
-            },
+            $avg: toDoubleOrZero("$_ioMatch.v.svctm"),
           },
           util: {
-            $avg: {
-              $toDouble: { $ifNull: ["$_ioMatch.v.util", "0"] },
-            },
+            $avg: toDoubleOrZero("$_ioMatch.v.util"),
           },
         },
       },

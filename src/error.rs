@@ -8,6 +8,13 @@ pub enum OtMonError {
         source: reqwest::Error,
     },
 
+    #[error("设备API响应协议错误 ({device_ip}, {endpoint}): {message}")]
+    DeviceProtocol {
+        device_ip: String,
+        endpoint: String,
+        message: String,
+    },
+
     #[error("Srun API请求失败: {0}")]
     SrunRequest(#[from] reqwest::Error),
 

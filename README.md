@@ -74,6 +74,7 @@ bun run build
 # 守护进程
 docker pull ghcr.io/mmitsuha/ot-mon:latest
 docker run --rm \
+  -e TZ=Asia/Shanghai \
   -v /path/to/config.toml:/etc/ot-mon/config.toml:ro \
   ghcr.io/mmitsuha/ot-mon:latest
 
@@ -104,6 +105,7 @@ WEB_AUTH_SESSION_TTL_SECONDS=43200
 WEB_BIND_ADDRESS=127.0.0.1
 WEB_PORT=3000
 IMAGE_TAG=latest
+TZ=Asia/Shanghai
 ```
 
 然后启动：
@@ -112,7 +114,7 @@ IMAGE_TAG=latest
 docker compose up -d --build
 ```
 
-Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。内网免登录要求容器能看到客户端真实 IP，而 Docker 默认的 userland-proxy 会把来源改写成网桥网关；如需在局域网直连下启用免登录，请在宿主机 `/etc/docker/daemon.json` 设置 `{"userland-proxy": false}` 并重启 Docker，详见下文“内网免登录”。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
+Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。`daily_relogin_time` 使用 daemon 进程的本地时区；Compose 通过 `TZ` 配置该时区，默认是 `Asia/Shanghai`。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。内网免登录要求容器能看到客户端真实 IP，而 Docker 默认的 userland-proxy 会把来源改写成网桥网关；如需在局域网直连下启用免登录，请在宿主机 `/etc/docker/daemon.json` 设置 `{"userland-proxy": false}` 并重启 Docker，详见下文“内网免登录”。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
 
 ## 守护进程配置
 
@@ -121,7 +123,7 @@ Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoD
 ```toml
 [monitor]
 poll_interval_secs = 60
-daily_relogin_time = "04:00"    # 省略该项可禁用每日重拨调度器
+daily_relogin_time = "04:00"    # daemon 本地时区；省略该项可禁用每日重拨调度器
 log_level = "info"
 disconnect_threshold = 3
 
@@ -154,7 +156,7 @@ userinfo_path = "/etc/srun/userinfo-dxdb.json"
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
 | `monitor.poll_interval_secs` | `60` | 轮询间隔，单位秒，必须大于 `0` |
-| `monitor.daily_relogin_time` | 未启用 | 每日全量重拨时间，格式 `HH:MM` |
+| `monitor.daily_relogin_time` | 未启用 | 每日全量重拨时间，格式 `HH:MM`，使用 daemon 进程的本地时区 |
 | `monitor.log_level` | `info` | `tracing` 日志级别，也可用 `RUST_LOG` 覆盖 |
 | `monitor.disconnect_threshold` | `1` | 同一线路连续断线多少次后触发重拨，必须大于 `0` |
 | `srun.url` | 必填 | srun-auto-dial 的 HTTP(S) 服务根地址；不能包含额外路径、查询参数或片段 |
@@ -162,6 +164,9 @@ userinfo_path = "/etc/srun/userinfo-dxdb.json"
 | `srun.api_key` | 未设置 | srun-auto-dial 启用 `server.api_key` 时使用的非空 API Key；daemon 通过 `X-API-Key` 请求头发送 |
 | `mongodb.uri` | `mongodb://localhost:27017` | MongoDB 连接字符串 |
 | `mongodb.database` | `ot_mon` | 数据库名 |
+| `telegram.chat_id` | 必填 | 接收通知并获准执行 Bot 命令的非零 Telegram chat ID |
+| `devices[].name` | 必填 | 唯一且不含首尾空白的设备名 |
+| `devices[].ip` | 必填 | 唯一的 IPv4 地址；守护进程固定连接该地址的 `8080` 端口 |
 | `devices[].dry` | `false` | `true` 时只监控，不执行重拨 |
 | `devices[].userinfo_path` | 未设置 | 传给 srun-auto-dial `/api/login/random` 的凭据 JSON 路径 |
 

@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     image: ${CI_REGISTRY_IMAGE:-ot-mon}/daemon:${IMAGE_TAG:-latest}
     restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ./config.toml:/etc/ot-mon/config.toml:ro
     networks:

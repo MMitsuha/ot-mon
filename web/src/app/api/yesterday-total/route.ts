@@ -34,17 +34,42 @@ export async function GET(request: NextRequest) {
       },
       {
         $addFields: {
-          // Cap delta at 120s so a polling gap doesn't get attributed
-          // to whatever speed happened to be sampled before it.
-          deltaSec: {
+          effectiveNextTs: {
             $cond: [
               { $eq: ["$nextTs", null] },
-              60,
+              {
+                $min: [
+                  query.value.end,
+                  {
+                    $dateAdd: {
+                      startDate: "$timestamp",
+                      unit: "second",
+                      amount: 60,
+                    },
+                  },
+                ],
+              },
+              "$nextTs",
+            ],
+          },
+        },
+      },
+      {
+        $addFields: {
+          // Cap delta at 120s so a polling gap doesn't get attributed
+          // to whatever speed happened to be sampled before it. The final
+          // sample also stops at the requested end boundary.
+          deltaSec: {
+            $max: [
+              0,
               {
                 $min: [
                   120,
                   {
-                    $divide: [{ $subtract: ["$nextTs", "$timestamp"] }, 1000],
+                    $divide: [
+                      { $subtract: ["$effectiveNextTs", "$timestamp"] },
+                      1000,
+                    ],
                   },
                 ],
               },

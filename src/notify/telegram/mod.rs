@@ -24,11 +24,20 @@ pub async fn run_telegram_bot(
     cancel: CancellationToken,
 ) {
     let bot = Bot::new(&config.telegram.bot_token);
-    let chat_id = ChatId(config.telegram.chat_id.parse::<i64>().unwrap_or(0));
+    let chat_id = match config.telegram.parsed_chat_id() {
+        Ok(chat_id) => ChatId(chat_id),
+        Err(error) => {
+            // Config::load validates this before startup. Keep the task
+            // fail-closed if a future caller constructs Config directly.
+            tracing::error!(%error, "telegram.chat_id 无效，Telegram bot 未启动");
+            return;
+        }
+    };
 
     tracing::info!("Telegram bot 启动");
 
     let state = Arc::new(BotState {
+        allowed_chat_id: chat_id,
         config,
         device_client,
         srun,

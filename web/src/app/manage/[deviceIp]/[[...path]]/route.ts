@@ -2,9 +2,11 @@ import { type NextRequest, NextResponse } from "next/server";
 import { DeviceAccessError, getDeviceProxyContext } from "@/lib/device-auth";
 import {
   buildManageBasePath,
+  buildProxyResponseHeaders,
   buildUpstreamUrl,
-  rewriteLocationHeader,
+  isRewritableContentType,
   rewriteTextResponse,
+  stripDecodedBodyHeaders,
 } from "@/lib/device-proxy";
 
 export const runtime = "nodejs";
@@ -28,18 +30,6 @@ const FORWARDED_REQUEST_HEADERS = [
   "x-requested-with",
 ] as const;
 
-const HOP_BY_HOP_HEADERS = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "set-cookie",
-]);
-
 function buildUpstreamHeaders(
   request: NextRequest,
   deviceOrigin: string,
@@ -55,36 +45,11 @@ function buildUpstreamHeaders(
   }
 
   headers.set("cookie", `site_cookie=${siteCookie}`);
+  // Avoid compression where possible. Fetch transparently decodes encoded
+  // responses, so preserving the upstream representation headers is unsafe.
+  headers.set("accept-encoding", "identity");
   headers.set("origin", deviceOrigin);
   headers.set("referer", `${deviceOrigin}/`);
-
-  return headers;
-}
-
-function buildResponseHeaders(
-  upstreamResponse: Response,
-  deviceOrigin: string,
-  manageBasePath: string,
-  upstreamUrl: URL,
-): Headers {
-  const headers = new Headers();
-
-  for (const [name, value] of upstreamResponse.headers.entries()) {
-    const lowerName = name.toLowerCase();
-    if (HOP_BY_HOP_HEADERS.has(lowerName)) {
-      continue;
-    }
-
-    if (lowerName === "location") {
-      headers.set(
-        name,
-        rewriteLocationHeader(value, deviceOrigin, manageBasePath, upstreamUrl),
-      );
-      continue;
-    }
-
-    headers.set(name, value);
-  }
 
   return headers;
 }
@@ -146,8 +111,8 @@ async function proxyToDevice(
     );
   }
 
-  const responseHeaders = buildResponseHeaders(
-    upstreamResponse,
+  const responseHeaders = buildProxyResponseHeaders(
+    upstreamResponse.headers,
     proxyContext.deviceOrigin,
     manageBasePath,
     upstreamUrl,
@@ -163,11 +128,8 @@ async function proxyToDevice(
     upstreamResponse.status !== 204 &&
     upstreamResponse.status !== 304
   ) {
-    if (
-      contentType.includes("text/html") ||
-      contentType.includes("text/css") ||
-      contentType.includes("javascript")
-    ) {
+    stripDecodedBodyHeaders(responseHeaders);
+    if (isRewritableContentType(contentType)) {
       body = rewriteTextResponse(
         await upstreamResponse.text(),
         contentType,
@@ -175,7 +137,6 @@ async function proxyToDevice(
         manageBasePath,
       );
       responseHeaders.delete("content-length");
-      responseHeaders.delete("content-encoding");
     } else {
       body = upstreamResponse.body;
     }

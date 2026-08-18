@@ -54,7 +54,7 @@ pub async fn run_daily_scheduler(
         let mongo = mongo.clone();
         let notify_tx = notify_tx.clone();
 
-        match Job::new_async(cron_expr.as_str(), move |_uuid, _lock| {
+        match Job::new_async_tz(cron_expr.as_str(), chrono::Local, move |_uuid, _lock| {
             let config = config.clone();
             let device_client = device_client.clone();
             let srun = srun.clone();

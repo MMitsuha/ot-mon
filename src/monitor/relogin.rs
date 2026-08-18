@@ -1,13 +1,12 @@
 use crate::api::device::DeviceClient;
 use crate::api::srun::SrunClient;
-use crate::api::types::{
-    DialStatus, NetworkLineConfig, NetworkLineEntry, NetworkLineMinimal, PppoeStatusResponse,
-};
+use crate::api::types::{DialStatus, NetworkLineConfig, NetworkLineEntry, NetworkLineMinimal};
 use crate::config::DeviceConfig;
 use crate::crypto;
 use crate::db::models::ReloginEventDoc;
 use crate::db::mongo::MongoStore;
 use bson::DateTime;
+use std::collections::HashSet;
 
 pub struct ReloginSummary {
     pub device_name: String,
@@ -44,6 +43,25 @@ impl ReloginSummary {
             error,
         }
     }
+
+    fn after_upload(
+        device: &DeviceConfig,
+        total_lines: usize,
+        new_macs: Vec<String>,
+        failed_logins: usize,
+        upload_error: Option<String>,
+    ) -> Self {
+        let config_uploaded = upload_error.is_none();
+        Self {
+            device_name: device.name.clone(),
+            total_lines,
+            replaced_count: if config_uploaded { new_macs.len() } else { 0 },
+            new_macs,
+            failed_logins,
+            config_uploaded,
+            error: upload_error,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +83,14 @@ impl ReloginTrigger {
 
 fn is_disconnected_candidate(line: &DialStatus) -> bool {
     !line.is_connected() && !line.macaddr.is_empty()
+}
+
+fn is_selected_disconnected_candidate(
+    line: &DialStatus,
+    selected_lines: Option<&HashSet<String>>,
+) -> bool {
+    is_disconnected_candidate(line)
+        && selected_lines.is_none_or(|selected| selected.contains(&line.line_key()))
 }
 
 fn build_network_entries(
@@ -111,7 +137,19 @@ fn build_relogin_event(
 /// 断线重拨: 只替换断线的线路 MAC
 pub async fn relogin_disconnected(
     device: &DeviceConfig,
-    status: &PppoeStatusResponse,
+    device_client: &DeviceClient,
+    srun: &SrunClient,
+    mongo: &MongoStore,
+    trigger: ReloginTrigger,
+) -> ReloginSummary {
+    relogin_selected_disconnected(device, None, device_client, srun, mongo, trigger).await
+}
+
+/// Relogin only the disconnected lines selected by the poller's threshold.
+/// Passing `None` selects every currently disconnected line for manual use.
+pub(super) async fn relogin_selected_disconnected(
+    device: &DeviceConfig,
+    selected_lines: Option<&HashSet<String>>,
     device_client: &DeviceClient,
     srun: &SrunClient,
     mongo: &MongoStore,
@@ -120,12 +158,30 @@ pub async fn relogin_disconnected(
     if device.dry {
         let error = format!("设备 {} 配置为 dry 模式，不能执行断线重拨", device.name);
         tracing::warn!(device = %device.name, %error);
-        return ReloginSummary::without_upload(device, status.multidial.len(), 0, Some(error));
+        return ReloginSummary::without_upload(device, 0, 0, Some(error));
     }
+
+    let workflow_guard = srun.lock_relogin_workflow().await;
+    // Read the status under the workflow lock. A snapshot taken before waiting
+    // for another relogin could otherwise restore that workflow's old MACs.
+    let status = match device_client.get_pppoe_status(&device.ip).await {
+        Ok(status) => status,
+        Err(error) => {
+            return ReloginSummary::without_upload(
+                device,
+                0,
+                0,
+                Some(format!("获取状态失败: {error}")),
+            );
+        }
+    };
+
+    let should_replace =
+        |line: &DialStatus| is_selected_disconnected_candidate(line, selected_lines);
     let disconnected_count = status
         .multidial
         .iter()
-        .filter(|line| is_disconnected_candidate(line))
+        .filter(|line| should_replace(line))
         .count();
 
     if disconnected_count == 0 {
@@ -166,18 +222,19 @@ pub async fn relogin_disconnected(
     // 构建条目: 断线且分配到新 MAC 的线路使用精简格式 (设备据此重置该线路);
     // 其余线路 (在线 / 没拿到新 MAC 的断线) 用完整格式以保留原配置。
     // 与 text2.json (修改特定线路) 的格式一致。
-    let entries = build_network_entries(&status.multidial, &new_macs, is_disconnected_candidate);
+    let entries = build_network_entries(&status.multidial, &new_macs, should_replace);
 
     // 加密并上传
     let uploaded = upload_config(device, device_client, &entries).await;
     let config_uploaded = uploaded.is_ok();
     let upload_error = uploaded.err().map(|error| error.to_string());
+    drop(workflow_guard);
 
     // 记录事件
     for (line, mac) in status
         .multidial
         .iter()
-        .filter(|line| is_disconnected_candidate(line))
+        .filter(|line| should_replace(line))
         .zip(&new_macs)
     {
         let event = build_relogin_event(
@@ -193,15 +250,13 @@ pub async fn relogin_disconnected(
         }
     }
 
-    ReloginSummary {
-        device_name: device.name.clone(),
-        total_lines: status.multidial.len(),
-        replaced_count: new_macs.len(),
+    ReloginSummary::after_upload(
+        device,
+        status.multidial.len(),
         new_macs,
         failed_logins,
-        config_uploaded,
-        error: upload_error,
-    }
+        upload_error,
+    )
 }
 
 /// 全量重拨: 替换所有线路 MAC
@@ -217,6 +272,7 @@ pub async fn relogin_all(
         tracing::warn!(device = %device.name, %error);
         return ReloginSummary::without_upload(device, 0, 0, Some(error));
     }
+    let workflow_guard = srun.lock_relogin_workflow().await;
     // 获取当前状态
     let status = match device_client.get_pppoe_status(&device.ip).await {
         Ok(s) => s,
@@ -264,6 +320,7 @@ pub async fn relogin_all(
     let uploaded = upload_config(device, device_client, &entries).await;
     let config_uploaded = uploaded.is_ok();
     let upload_error = uploaded.err().map(|error| error.to_string());
+    drop(workflow_guard);
 
     // 记录事件
     for (line, mac) in status.multidial.iter().zip(&new_macs) {
@@ -280,15 +337,7 @@ pub async fn relogin_all(
         }
     }
 
-    ReloginSummary {
-        device_name: device.name.clone(),
-        total_lines: total,
-        replaced_count: new_macs.len(),
-        new_macs,
-        failed_logins,
-        config_uploaded,
-        error: upload_error,
-    }
+    ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error)
 }
 
 /// 加密配置并上传到设备
@@ -309,9 +358,11 @@ async fn upload_config(
 mod tests {
     use super::{
         ReloginTrigger, build_network_entries, build_relogin_event, is_disconnected_candidate,
+        is_selected_disconnected_candidate,
     };
     use crate::api::types::{DialStatus, NetworkLineEntry};
     use crate::config::DeviceConfig;
+    use std::collections::HashSet;
 
     fn line(status: &str, macaddr: &str, nic: &str) -> DialStatus {
         DialStatus {
@@ -341,6 +392,25 @@ mod tests {
             }
             NetworkLineEntry::Full(_) => panic!("eligible line should use a minimal entry"),
         }
+    }
+
+    #[test]
+    fn automatic_relogin_selects_only_lines_over_their_threshold() {
+        let selected = HashSet::from(["wan2".to_string()]);
+        let mut below_threshold = line("disconnected", "00:00:00:00:00:01", "eth0");
+        below_threshold.tag = "wan1".to_string();
+        let mut over_threshold = line("disconnected", "00:00:00:00:00:02", "eth1");
+        over_threshold.tag = "wan2".to_string();
+
+        assert!(!is_selected_disconnected_candidate(
+            &below_threshold,
+            Some(&selected)
+        ));
+        assert!(is_selected_disconnected_candidate(
+            &over_threshold,
+            Some(&selected)
+        ));
+        assert!(is_selected_disconnected_candidate(&below_threshold, None));
     }
 
     #[test]
@@ -393,5 +463,26 @@ mod tests {
         assert_eq!(event.tag, "wan7");
         assert_eq!(event.trigger, "manual");
         assert_eq!(event.error_msg.as_deref(), Some("upload failed"));
+    }
+
+    #[test]
+    fn failed_upload_does_not_report_lines_as_replaced() {
+        let device = DeviceConfig {
+            name: "test-device".to_string(),
+            ip: "192.0.2.1".to_string(),
+            dry: false,
+            userinfo_path: None,
+        };
+        let summary = super::ReloginSummary::after_upload(
+            &device,
+            2,
+            vec!["02:11:22:33:44:55".to_string()],
+            1,
+            Some("upload failed".to_string()),
+        );
+
+        assert!(!summary.config_uploaded);
+        assert_eq!(summary.replaced_count, 0);
+        assert_eq!(summary.new_macs.len(), 1);
     }
 }

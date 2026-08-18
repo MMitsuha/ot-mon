@@ -3,6 +3,20 @@ export function buildManageBasePath(deviceIp: string): string {
   return `/manage/${encodeURIComponent(deviceIp).replace(/%3A/gi, ":")}`;
 }
 
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  // Device cookies are replaced with a path-scoped proxy cookie.
+  "set-cookie",
+]);
+
 export function buildUpstreamUrl(
   deviceOrigin: string,
   path: readonly string[],
@@ -51,19 +65,73 @@ export function rewriteLocationHeader(
   }
 }
 
+export function buildProxyResponseHeaders(
+  upstreamHeaders: Headers,
+  deviceOrigin: string,
+  manageBasePath: string,
+  upstreamUrl: URL,
+): Headers {
+  const blockedHeaders = new Set(HOP_BY_HOP_HEADERS);
+  for (const token of (upstreamHeaders.get("connection") ?? "").split(",")) {
+    const name = token.trim().toLowerCase();
+    if (name) blockedHeaders.add(name);
+  }
+
+  const headers = new Headers();
+  for (const [name, value] of upstreamHeaders.entries()) {
+    const lowerName = name.toLowerCase();
+    if (blockedHeaders.has(lowerName)) continue;
+
+    headers.set(
+      name,
+      lowerName === "location"
+        ? rewriteLocationHeader(
+            value,
+            deviceOrigin,
+            manageBasePath,
+            upstreamUrl,
+          )
+        : value,
+    );
+  }
+
+  return headers;
+}
+
+/**
+ * Node's Fetch implementation transparently decodes gzip/br/deflate bodies
+ * while retaining the upstream representation headers. Those headers must not
+ * reach the browser, otherwise it tries to decode the already-decoded bytes.
+ */
+export function stripDecodedBodyHeaders(headers: Headers): void {
+  if (!headers.has("content-encoding")) return;
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+}
+
+export function isRewritableContentType(contentType: string): boolean {
+  const normalized = contentType.toLowerCase();
+  return (
+    normalized.includes("text/html") ||
+    normalized.includes("text/css") ||
+    normalized.includes("javascript")
+  );
+}
+
 export function rewriteTextResponse(
   body: string,
   contentType: string,
   deviceOrigin: string,
   manageBasePath: string,
 ): string {
+  const normalizedContentType = contentType.toLowerCase();
   const proxiedRoot = `${manageBasePath}/`;
   let rewritten = body.replace(
     new RegExp(escapeRegExp(deviceOrigin), "g"),
     manageBasePath,
   );
 
-  if (contentType.includes("text/html")) {
+  if (normalizedContentType.includes("text/html")) {
     rewritten = ensureBaseHref(rewritten, manageBasePath);
     rewritten = rewritten.replace(
       /((?:href|src|action)\s*=\s*["'])\/(?!\/|manage\/)/gi,
@@ -71,7 +139,10 @@ export function rewriteTextResponse(
     );
   }
 
-  if (contentType.includes("text/html") || contentType.includes("javascript")) {
+  if (
+    normalizedContentType.includes("text/html") ||
+    normalizedContentType.includes("javascript")
+  ) {
     rewritten = rewritten.replace(
       /((?:window\.)?routerBase\s*=\s*["'])\/(["'])/gi,
       `$1${proxiedRoot}$2`,
@@ -90,7 +161,10 @@ export function rewriteTextResponse(
     );
   }
 
-  if (contentType.includes("text/html") || contentType.includes("text/css")) {
+  if (
+    normalizedContentType.includes("text/html") ||
+    normalizedContentType.includes("text/css")
+  ) {
     rewritten = rewritten.replace(
       /url\((["']?)\/(?!\/|manage\/)/gi,
       `url($1${manageBasePath}/`,

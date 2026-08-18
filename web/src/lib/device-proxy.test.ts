@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildManageBasePath,
+  buildProxyResponseHeaders,
   buildUpstreamUrl,
+  isRewritableContentType,
   rewriteLocationHeader,
   rewriteTextResponse,
+  stripDecodedBodyHeaders,
 } from "@/lib/device-proxy";
 
 const ORIGIN = "http://10.0.0.1:8080";
@@ -45,6 +48,40 @@ describe("device proxy paths", () => {
         `${ORIGIN}/wizard/current`,
       ),
     ).toBe(`${BASE}/wizard/next?step=2`);
+  });
+
+  test("drops static and Connection-nominated hop-by-hop headers", () => {
+    const upstreamHeaders = new Headers({
+      connection: "keep-alive, x-upstream-private",
+      "keep-alive": "timeout=5",
+      "x-upstream-private": "secret",
+      location: "/login",
+      "x-device": "router",
+    });
+    const headers = buildProxyResponseHeaders(
+      upstreamHeaders,
+      ORIGIN,
+      BASE,
+      new URL(`${ORIGIN}/status`),
+    );
+
+    expect(headers.get("connection")).toBeNull();
+    expect(headers.get("keep-alive")).toBeNull();
+    expect(headers.get("x-upstream-private")).toBeNull();
+    expect(headers.get("location")).toBe(`${BASE}/login`);
+    expect(headers.get("x-device")).toBe("router");
+  });
+
+  test("removes stale representation headers after Fetch decoding", () => {
+    const headers = new Headers({
+      "content-encoding": "gzip",
+      "content-length": "25",
+      "content-type": "application/json",
+    });
+    stripDecodedBodyHeaders(headers);
+    expect(headers.get("content-encoding")).toBeNull();
+    expect(headers.get("content-length")).toBeNull();
+    expect(headers.get("content-type")).toBe("application/json");
   });
 });
 
@@ -105,5 +142,17 @@ describe("rewriteTextResponse", () => {
         BASE,
       ),
     ).toBe(`body { background: url('${BASE}/images/bg.png') }`);
+  });
+
+  test("matches media types case-insensitively", () => {
+    expect(isRewritableContentType("Text/HTML; Charset=UTF-8")).toBeTrue();
+    expect(
+      rewriteTextResponse(
+        '<html><head></head><a href="/status">status</a></html>',
+        "Text/HTML; Charset=UTF-8",
+        ORIGIN,
+        BASE,
+      ),
+    ).toContain(`href="${BASE}/status"`);
   });
 });

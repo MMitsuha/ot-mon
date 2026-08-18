@@ -409,6 +409,11 @@ pub struct LoginInfoResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HardwareStatusResponse {
+    /// 设备错误信封字段。正常硬件状态响应不含 `code` / `message`。
+    #[serde(default)]
+    pub code: Option<i32>,
+    #[serde(default)]
+    pub message: String,
     #[serde(default)]
     pub nowtime: i64,
     #[serde(default)]

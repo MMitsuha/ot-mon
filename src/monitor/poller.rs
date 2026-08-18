@@ -6,7 +6,7 @@ use crate::db::mongo::MongoStore;
 use crate::monitor::relogin;
 use crate::notify::events::NotifyMessage;
 use bson::DateTime;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -45,6 +45,43 @@ impl PollState {
         Self {
             counters: HashMap::new(),
             alert_states: HashMap::new(),
+        }
+    }
+
+    fn reset_device_counters(&mut self, device_ip: &str) {
+        self.counters.retain(|(ip, _), _| ip != device_ip);
+    }
+
+    fn update_disconnect_counters(
+        &mut self,
+        device_ip: &str,
+        lines: &[crate::api::types::DialStatus],
+    ) {
+        let observed: HashMap<_, _> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line.line_key(),
+                    !line.is_connected() && !line.macaddr.is_empty(),
+                )
+            })
+            .collect();
+
+        // Missing lines break the consecutive sequence and should not leave
+        // stale counters behind when the device configuration changes.
+        self.counters
+            .retain(|(ip, line), _| ip != device_ip || observed.contains_key(line));
+
+        for (line, disconnected) in observed {
+            let key = (device_ip.to_string(), line);
+            if disconnected {
+                self.counters
+                    .entry(key)
+                    .and_modify(|counter| *counter = counter.saturating_add(1))
+                    .or_insert(1);
+            } else {
+                self.counters.remove(&key);
+            }
         }
     }
 }
@@ -107,28 +144,22 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
         tracing::error!(device = %device.name, error = %e, "保存状态到 MongoDB 失败");
     }
 
-    for d in &status.multidial {
-        let key = (device.ip.clone(), d.line_key());
-        if !d.is_connected() && !d.macaddr.is_empty() {
-            *state.counters.entry(key).or_insert(0) += 1;
-        } else {
-            state.counters.remove(&key);
-        }
-    }
+    state.update_disconnect_counters(&device.ip, &status.multidial);
 
-    let lines_over_threshold: usize = status
+    let lines_over_threshold: HashSet<_> = status
         .multidial
         .iter()
         .filter(|d| {
             let key = (device.ip.clone(), d.line_key());
             state.counters.get(&key).copied().unwrap_or(0) >= deps.threshold
         })
-        .count();
+        .map(|line| line.line_key())
+        .collect();
 
-    if lines_over_threshold > 0 && !device.dry {
+    if !lines_over_threshold.is_empty() && !device.dry {
         tracing::warn!(
             device = %device.name,
-            count = lines_over_threshold,
+            count = lines_over_threshold.len(),
             threshold = deps.threshold,
             "断线次数达到阈值，开始批量重拨"
         );
@@ -136,7 +167,7 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
         let detail = status
             .multidial
             .iter()
-            .filter(|d| !d.is_connected() && !d.macaddr.is_empty())
+            .filter(|line| lines_over_threshold.contains(&line.line_key()))
             .map(|d| {
                 let key = (device.ip.clone(), d.line_key());
                 let cnt = state.counters.get(&key).copied().unwrap_or(0);
@@ -156,14 +187,14 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
             .notify_tx
             .send(NotifyMessage::LineDisconnected {
                 device_name: device.name.clone(),
-                line_count: lines_over_threshold,
+                line_count: lines_over_threshold.len(),
                 details: detail,
             })
             .await;
 
-        let summary = relogin::relogin_disconnected(
+        let summary = relogin::relogin_selected_disconnected(
             device,
-            &status,
+            Some(&lines_over_threshold),
             deps.device_client,
             deps.srun,
             deps.mongo,
@@ -171,7 +202,9 @@ async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: 
         )
         .await;
 
-        state.counters.retain(|k, _| k.0 != device.ip);
+        state.counters.retain(|(device_ip, line), _| {
+            device_ip != &device.ip || !lines_over_threshold.contains(line)
+        });
 
         let _ = deps
             .notify_tx
@@ -189,6 +222,9 @@ async fn handle_poll_failure(
     state: &mut PollState,
     notify_tx: &mpsc::Sender<NotifyMessage>,
 ) {
+    // A failed poll interrupts a sequence of observed disconnections.
+    state.reset_device_counters(&device.ip);
+
     let already_down = matches!(
         state.alert_states.get(&device.ip),
         Some(DeviceAlertState::Unreachable { .. })
@@ -282,5 +318,53 @@ pub async fn run_poller(
             poll_network_status(device, &deps, &mut state).await;
             poll_hardware_status(device, &device_client, &mongo).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PollState;
+    use crate::api::types::DialStatus;
+
+    fn line(tag: &str, status: &str, macaddr: &str) -> DialStatus {
+        DialStatus {
+            tag: tag.to_string(),
+            status: status.to_string(),
+            macaddr: macaddr.to_string(),
+            ..DialStatus::default()
+        }
+    }
+
+    #[test]
+    fn missing_lines_clear_disconnect_history() {
+        let mut state = PollState::new();
+        let key = ("192.0.2.1".to_string(), "wan1".to_string());
+        state.update_disconnect_counters(
+            "192.0.2.1",
+            &[line("wan1", "disconnected", "00:00:00:00:00:01")],
+        );
+        assert_eq!(state.counters.get(&key), Some(&1));
+
+        state.update_disconnect_counters("192.0.2.1", &[]);
+        assert!(!state.counters.contains_key(&key));
+    }
+
+    #[test]
+    fn counters_saturate_and_reset_one_device_at_a_time() {
+        let mut state = PollState::new();
+        let first = ("192.0.2.1".to_string(), "wan1".to_string());
+        let second = ("192.0.2.2".to_string(), "wan1".to_string());
+        state.counters.insert(first.clone(), u32::MAX);
+        state.counters.insert(second.clone(), 1);
+
+        state.update_disconnect_counters(
+            "192.0.2.1",
+            &[line("wan1", "disconnected", "00:00:00:00:00:01")],
+        );
+        assert_eq!(state.counters.get(&first), Some(&u32::MAX));
+
+        state.reset_device_counters("192.0.2.1");
+        assert!(!state.counters.contains_key(&first));
+        assert_eq!(state.counters.get(&second), Some(&1));
     }
 }

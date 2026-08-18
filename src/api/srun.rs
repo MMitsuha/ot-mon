@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 const API_TIMEOUT: Duration = Duration::from_secs(75);
 // 上游的随机批量登录是串行网络操作，100 条请求的最坏情况可接近两小时。
@@ -19,6 +19,7 @@ pub struct SrunClient {
     parent_interface: String,
     api_key: Option<String>,
     operation_lock: Mutex<()>,
+    relogin_workflow_lock: Mutex<()>,
 }
 
 impl SrunClient {
@@ -32,7 +33,15 @@ impl SrunClient {
             parent_interface: config.parent_interface.clone(),
             api_key: config.api_key.clone(),
             operation_lock: Mutex::new(()),
+            relogin_workflow_lock: Mutex::new(()),
         }
+    }
+
+    /// Serialize the complete read/login/upload workflow. The upstream lock
+    /// alone only protects one HTTP request and cannot prevent a stale device
+    /// snapshot from overwriting another relogin's freshly uploaded config.
+    pub(crate) async fn lock_relogin_workflow(&self) -> MutexGuard<'_, ()> {
+        self.relogin_workflow_lock.lock().await
     }
 
     async fn post_json<Request, Response>(
@@ -266,10 +275,40 @@ impl SrunClient {
 mod tests {
     use super::SrunClient;
     use crate::config::SrunConfig;
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn relogin_workflow_lock_serializes_complete_workflows() {
+        let client = Arc::new(SrunClient::new(&SrunConfig {
+            url: "http://127.0.0.1:1".to_string(),
+            parent_interface: "eth0".to_string(),
+            api_key: None,
+        }));
+        let first_guard = client.lock_relogin_workflow().await;
+        let (acquired_tx, mut acquired_rx) = oneshot::channel();
+        let waiting_client = client.clone();
+        let waiter = tokio::spawn(async move {
+            let _second_guard = waiting_client.lock_relogin_workflow().await;
+            let _ = acquired_tx.send(());
+        });
+
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            acquired_rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        drop(first_guard);
+        timeout(Duration::from_secs(1), acquired_rx)
+            .await
+            .expect("second workflow should acquire the released lock")
+            .expect("waiter should signal lock acquisition");
+        waiter.await.unwrap();
+    }
 
     async fn read_request(stream: &mut TcpStream) -> String {
         let mut request = Vec::new();

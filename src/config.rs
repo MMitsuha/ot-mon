@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::collections::HashSet;
+use std::net::Ipv4Addr;
 use std::path::Path;
 
 #[derive(Debug, Deserialize, Clone)]
@@ -68,6 +70,19 @@ impl Default for MongoConfig {
 pub struct TelegramConfig {
     pub bot_token: String,
     pub chat_id: String,
+}
+
+impl TelegramConfig {
+    pub fn parsed_chat_id(&self) -> Result<i64> {
+        let chat_id = self
+            .chat_id
+            .parse::<i64>()
+            .with_context(|| "telegram.chat_id 必须是非零整数".to_string())?;
+        if chat_id == 0 {
+            anyhow::bail!("telegram.chat_id 必须是非零整数");
+        }
+        Ok(chat_id)
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -180,13 +195,37 @@ impl Config {
             anyhow::bail!("devices[].userinfo_path 配置后不能为空");
         }
 
+        let mut device_names = HashSet::with_capacity(self.devices.len());
+        let mut device_ips = HashSet::with_capacity(self.devices.len());
+        for (index, device) in self.devices.iter().enumerate() {
+            if device.name.trim().is_empty() || device.name != device.name.trim() {
+                anyhow::bail!("devices[{index}].name 不能为空或包含首尾空白");
+            }
+            if device.ip.parse::<Ipv4Addr>().is_err() {
+                anyhow::bail!("devices[{index}].ip 必须是合法的 IPv4 地址");
+            }
+            if !device_names.insert(device.name.as_str()) {
+                anyhow::bail!("devices[].name 不能重复: {}", device.name);
+            }
+            if !device_ips.insert(device.ip.as_str()) {
+                anyhow::bail!("devices[].ip 不能重复: {}", device.ip);
+            }
+        }
+
+        if self.telegram.bot_token.trim().is_empty()
+            || self.telegram.bot_token != self.telegram.bot_token.trim()
+        {
+            anyhow::bail!("telegram.bot_token 不能为空或包含首尾空白");
+        }
+        self.telegram.parsed_chat_id()?;
+
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, MonitorConfig, SrunConfig, daily_relogin_cron};
+    use super::{Config, DeviceConfig, MonitorConfig, SrunConfig, daily_relogin_cron};
 
     fn valid_config() -> Config {
         toml::from_str(
@@ -297,6 +336,64 @@ mod tests {
         let mut config = valid_config();
         config.devices[0].userinfo_path = Some(" ".to_string());
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn config_rejects_invalid_or_ambiguous_devices() {
+        let mut config = valid_config();
+        config.devices[0].ip = "router.example".to_string();
+        assert!(config.validate().unwrap_err().to_string().contains("IPv4"));
+
+        let mut config = valid_config();
+        config.devices.push(DeviceConfig {
+            name: config.devices[0].name.clone(),
+            ip: "192.0.2.2".to_string(),
+            dry: false,
+            userinfo_path: None,
+        });
+        assert!(config.validate().unwrap_err().to_string().contains("name"));
+
+        let mut config = valid_config();
+        config.devices.push(DeviceConfig {
+            name: "second-device".to_string(),
+            ip: config.devices[0].ip.clone(),
+            dry: false,
+            userinfo_path: None,
+        });
+        assert!(config.validate().unwrap_err().to_string().contains("ip"));
+    }
+
+    #[test]
+    fn config_rejects_invalid_telegram_destination() {
+        let mut config = valid_config();
+        config.telegram.chat_id = "not-a-chat".to_string();
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("chat_id")
+        );
+
+        let mut config = valid_config();
+        config.telegram.chat_id = "0".to_string();
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("chat_id")
+        );
+
+        let mut config = valid_config();
+        config.telegram.bot_token = " ".to_string();
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("bot_token")
+        );
     }
 
     #[test]
