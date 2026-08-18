@@ -1,7 +1,6 @@
 import "server-only";
 
 import { createHash, createHmac } from "node:crypto";
-import { getDb } from "@/lib/mongodb";
 import { DeviceTargetError, parseDeviceTarget } from "@/lib/device-target";
 
 const JWT_KEY = "guyf131gIS2g1";
@@ -20,23 +19,6 @@ export class DeviceAccessError extends Error {
   ) {
     super(message);
     this.name = "DeviceAccessError";
-  }
-}
-
-async function assertRegisteredDevice(deviceIp: string): Promise<void> {
-  let registered: boolean;
-  try {
-    const db = await getDb();
-    const device = await db
-      .collection("pppoe_status")
-      .findOne({ device_ip: deviceIp }, { projection: { _id: 1 } });
-    registered = device !== null;
-  } catch {
-    throw new DeviceAccessError(`验证设备 ${deviceIp} 时数据库不可用`, 500);
-  }
-
-  if (!registered) {
-    throw new DeviceAccessError(`设备 ${deviceIp} 未登记`, 404);
   }
 }
 
@@ -81,8 +63,6 @@ export async function getDeviceProxyContext(deviceTarget: string): Promise<{
       error instanceof DeviceTargetError ? error.message : "设备标识不合法";
     throw new DeviceAccessError(message, 400);
   }
-
-  await assertRegisteredDevice(deviceIp);
 
   let response: Response;
   try {

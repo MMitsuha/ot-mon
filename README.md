@@ -12,8 +12,8 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 - **MongoDB 持久化**：写入 `pppoe_status`、`hardware_status`、`relogin_events`；状态集合有 30 天 TTL 索引。
 - **Dry 模式**：可按设备配置为仅监控，不执行实际重拨。
 - **Web 仪表盘**：查看下载/上传速度、昨日流量估算、在线线路数、CPU、内存、磁盘容量和磁盘 IO；支持设备切换、时间范围、图表全屏和 60 秒自动刷新。
-- **设备管理反代**：Web 端 `/manage/:deviceIp` 会为已记录设备生成 `site_cookie` 并反代到设备 `:8080` 管理页面。
-- **Web 身份认证**：可用同一组凭据通过标准 HTTP Basic Auth 或简洁的网页登录框访问；签名会话覆盖仪表盘、API 和设备管理反代。
+- **设备管理反代**：Web 端 `/manage/:deviceIp` 会为目标设备生成 `site_cookie` 并反代到设备管理页面；目标不必出现在配置文件或监控数据中，只需是合法的 IPv4 地址和端口（默认 `8080`）。
+- **Web 身份认证**：可用同一组凭据通过标准 HTTP Basic Auth 或简洁的网页登录框访问；签名会话覆盖仪表盘、API 和设备管理反代；来自四个内网网段的客户端可免登录直接访问。
 
 ## 依赖
 
@@ -54,7 +54,7 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-默认访问地址是 `http://localhost:3000`。Web 需要能访问同一个 MongoDB；使用设备管理反代时，Web 服务还需要能直接访问设备 `http://<device-ip>:8080`。
+默认访问地址是 `http://localhost:3000`。Web 需要能访问同一个 MongoDB；使用设备管理反代时，Web 服务还需要能直接访问设备 `http://<device-ip>:8080`。`/manage/<ip>` 与 `/manage/<ip>:<port>` 都可用，省略端口时默认 `8080`；目标只做 IPv4 与端口的合法性校验（拒绝主机名和 `0.0.0.0/8`、`127.0.0.0/8`、`169.254.0.0/16`、`224.0.0.0/4`、`240.0.0.0/4` 等不可路由地址），不再要求设备已被监控，因此该路径可以反代到 Web 容器能访问的任意地址，请勿开放给不受信任的用户。
 
 常用检查命令：
 
@@ -112,7 +112,7 @@ IMAGE_TAG=latest
 docker compose up -d --build
 ```
 
-Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
+Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。Web 容器使用宿主机网络（`network_mode: host`），这样应用能直接看到每个客户端的真实 IP——内网免登录依赖这一点，经 Docker 发布端口的默认转发会把来源改写成网桥网关而使其失效。`WEB_BIND_ADDRESS` 现在是 Next 独立服务器的监听地址：默认 `127.0.0.1` 只绑定回环，适合由同机 `cloudflared` 转发；需要从局域网直连时设为 `0.0.0.0`。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
 
 ## 守护进程配置
 
@@ -179,6 +179,8 @@ Web 只通过环境变量配置：
 | `WEB_AUTH_PASSWORD` | 生产环境必填 | 共用密码；至少 12 字节，建议使用随机值 |
 | `WEB_AUTH_SECRET` | 生产环境必填 | 浏览器会话 HMAC 签名密钥；至少 32 字节且必须与密码不同 |
 | `WEB_AUTH_SESSION_TTL_SECONDS` | `43200` | 浏览器会话有效期，允许 `300`–`604800` 秒 |
+| `WEB_AUTH_LAN_BYPASS` | `on` | 内网免登录开关，只接受 `on` 或 `off` |
+| `WEB_AUTH_TRUSTED_PROXIES` | `127.0.0.0/8` | 额外可信反代的 IPv4 地址或 CIDR，逗号分隔，最多 16 条 |
 
 示例文件在 `web/.env.local.example`。本地开发时复制为 `web/.env.local`。
 
@@ -191,7 +193,7 @@ openssl rand -base64 24  # WEB_AUTH_PASSWORD
 openssl rand -base64 32  # WEB_AUTH_SECRET
 ```
 
-启用后，除 `/auth`、登录/退出端点和 Next.js 静态资源外，整个 Web 表面都需要认证，包括首页、所有 `/api/*` 与 `/manage/*`。浏览器会被引导到登录对话框；验证成功后获得 `HttpOnly`、`SameSite=Lax`、生产环境带 `Secure` 的签名 Cookie。密码或签名密钥轮换后，已有会话立即失效。页面右上角的“退出”会清除该会话。
+启用后，除 `/auth`、登录/退出端点和 Next.js 静态资源外，整个 Web 表面都需要认证，包括首页、所有 `/api/*` 与 `/manage/*`；来自内网网段的请求例外，见下文“内网免登录”。浏览器会被引导到登录对话框；验证成功后获得 `HttpOnly`、`SameSite=Lax`、生产环境带 `Secure` 的签名 Cookie。密码或签名密钥轮换后，已有会话立即失效。页面右上角的“退出”会清除该会话。
 
 脚本和监控工具可直接使用标准 Basic Auth，不需要先获取 Cookie：
 
@@ -201,6 +203,23 @@ curl --user "$WEB_AUTH_USERNAME:$WEB_AUTH_PASSWORD" \
 ```
 
 Basic Auth 的凭据只是 Base64 编码而非加密，公网访问必须经过 HTTPS。不要把凭据写入 URL、仓库或可被其他用户读取的 shell 历史；对 `/api/auth/login` 建议再配置 Cloudflare 速率限制。若需要多用户、一次性密码或身份提供商登录，可在应用认证外再叠加 Cloudflare Access。
+
+### 内网免登录
+
+启用认证后，来自 `192.168.0.0/24`、`192.168.1.0/24`、`192.168.5.0/24`、`192.168.201.0/24` 四个网段的客户端不需要登录即可访问全部页面、`/api/*` 和 `/manage/*`。其余地址（包括其他 RFC 1918 网段和所有 IPv6 地址）仍需 Basic Auth 或网页登录。`WEB_AUTH_LAN_BYPASS=off` 可关闭该豁免。
+
+客户端地址取自 `x-forwarded-for`：该请求头缺失时 Next.js 用 TCP 对端地址填充，存在反代时由反代追加。判定失败关闭，同时满足以下全部条件才免登录：
+
+- 请求不带 `forwarded`、`via`、`cdn-loop`、`cf-connecting-ip`、`cf-ipcountry`、`cf-ray`、`cf-worker`、`x-forwarded-server` 中的任何一个；出现其一即说明请求经过了 CDN 或隧道。
+- `x-forwarded-for` 链上每一跳都是上述内网地址或可信反代（默认 `127.0.0.0/8`，可用 `WEB_AUTH_TRUSTED_PROXIES` 追加），且不超过 16 跳。
+- 链上最靠近本服务的非反代跳落在内网网段内。
+- 同时出现的 `x-real-ip`、`true-client-ip`、`x-client-ip`、`x-cluster-client-ip`、`fastly-client-ip`、`fly-client-ip` 也都指向内网地址。
+
+因此公网客户端伪造 `X-Forwarded-For: 192.168.1.20` 不能绕过登录：Cloudflare 会把真实地址追加到链尾并覆盖 `CF-Connecting-IP`，伪造的那一跳不再是最后一跳，请求本身也带着 Cloudflare 标记。伪造只会把原本免登录的内网客户端退回登录页，不会扩大权限。
+
+这一保证的前提是公网入口必须是会追加或覆盖 `X-Forwarded-For` 的反向代理（`cloudflared` 满足）。不要把 Web 端口直接暴露到公网：那种拓扑下没有任何可信来源可以校验请求头，伪造的地址会被当成内网地址。
+
+内网直连时 Web 容器必须能看到真实客户端地址。仓库 Compose 已用 `network_mode: host` 让 Next 独立服务器直接监听宿主机网络，从而拿到真实来源 IP；此时 `WEB_BIND_ADDRESS` 即监听地址，局域网直连需要设为 `0.0.0.0`（默认 `127.0.0.1` 只允许本机）。如果不用宿主机网络而是经 Docker 发布端口，容器只会看到网桥网关（例如 `172.18.0.1`），既非内网也非可信反代，免登录不会生效——这种情况要么改回宿主机网络，要么关闭 Docker 的 `userland-proxy` 让 DNAT 保留来源 IP。若前面另有一层自建反代，把它的地址写入 `WEB_AUTH_TRUSTED_PROXIES` 并确认它会设置 `X-Forwarded-For`。
 
 ### Cloudflare Tunnel
 
@@ -264,8 +283,8 @@ GitLab 部署需要配置以下 CI/CD 变量：
 | `OT_MON_CONFIG_FILE` | File | 生产 daemon `config.toml`；应设为 Protected |
 | `MONGODB_URI` | Variable | Web 容器使用的 MongoDB URI；应设为 Protected 和 Masked |
 | `MONGODB_DATABASE` | Variable | MongoDB 数据库名，默认 `ot_mon` |
-| `WEB_PORT` | Variable | Web 宿主机端口，默认 `3000` |
-| `WEB_BIND_ADDRESS` | Variable | Web 绑定地址，默认 `127.0.0.1`；同机 Tunnel 无需改动 |
+| `WEB_PORT` | Variable | Web 监听端口，默认 `3000` |
+| `WEB_BIND_ADDRESS` | Variable | Web 监听地址，默认 `127.0.0.1`；局域网直连需设为 `0.0.0.0` |
 | `WEB_AUTH_USERNAME` | Variable | 生产 Web 用户名；必填并应设为 Protected |
 | `WEB_AUTH_PASSWORD` | Variable | 生产 Web 随机密码；必填并应设为 Protected 和 Masked |
 | `WEB_AUTH_SECRET` | Variable | 会话签名密钥；必填并应设为 Protected 和 Masked |

@@ -92,13 +92,16 @@ The dashboard uses Bun, Next.js App Router, TypeScript, Tailwind CSS, SWR, and R
 - `web/src/app/api/yesterday-total/route.ts` - yesterday traffic estimate from sampled speeds.
 - `web/src/app/api/hardware/route.ts` - CPU, memory, aggregate disk, and IO aggregation.
 - `web/src/app/api/disks/route.ts` - per-disk capacity and IO series.
-- `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - authenticated reverse proxy to device UI.
-- `web/src/proxy.ts` - rewrites relative assets back into the managed device route.
+- `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - reverse proxy to any device UI; the target only has to be a routable IPv4 address plus port, not a monitored device.
+- `web/src/proxy.ts` - enforces web authentication, exempts internal-network clients, and rewrites relative assets back into the managed device route.
 - `web/src/hooks/use-dashboard-data.ts` - SWR data loading and refresh cadence.
 - `web/src/components/Dashboard.tsx` - main dashboard controls, stats, charts, and manage link.
 - `web/src/components/charts/` - speed, usage, and disk chart components.
 - `web/src/lib/mongodb.ts` - HMR-safe MongoDB client singleton.
-- `web/src/lib/device-auth.ts` - server-only device access validation and `site_cookie` generation.
+- `web/src/lib/device-auth.ts` - server-only device target validation and `site_cookie` generation.
+- `web/src/lib/device-target.ts` - IPv4 and port validation for `/manage/:deviceIp` and the `device` query parameter.
+- `web/src/lib/ipv4.ts` - IPv4 address and CIDR parsing shared by the target and network checks.
+- `web/src/lib/trusted-network.ts` - fail-closed check for the four LAN networks that may skip login, plus its trusted-proxy configuration.
 
 ## Configuration
 
@@ -116,6 +119,10 @@ Web environment:
 
 - `MONGODB_URI` - MongoDB connection string, default `mongodb://localhost:27017`.
 - `MONGODB_DATABASE` - database name, default `ot_mon`.
+- `WEB_AUTH_USERNAME`, `WEB_AUTH_PASSWORD`, `WEB_AUTH_SECRET` - required together in production; leaving all three unset only disables authentication in local development.
+- `WEB_AUTH_SESSION_TTL_SECONDS` - browser session lifetime, default `43200`.
+- `WEB_AUTH_LAN_BYPASS` - `on` (default) or `off`; `off` makes the four internal networks log in like everyone else.
+- `WEB_AUTH_TRUSTED_PROXIES` - extra reverse-proxy IPv4 addresses or CIDRs allowed to report the client address, on top of `127.0.0.0/8`.
 
 Use `web/.env.local.example` for local dashboard configuration.
 

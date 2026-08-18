@@ -1,5 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server";
 import {
+  readInternalAccessConfig,
+  requestIsFromInternalNetwork,
+} from "@/lib/trusted-network";
+import {
   AUTH_COOKIE_NAME,
   BASIC_AUTH_CHALLENGE,
   basicAuthorizationIsValid,
@@ -81,6 +85,10 @@ export function proxy(request: NextRequest) {
       const authConfig = readWebAuthConfig();
       if (
         authConfig &&
+        !requestIsFromInternalNetwork(
+          request.headers,
+          readInternalAccessConfig(),
+        ) &&
         !basicAuthorizationIsValid(
           request.headers.get("authorization"),
           authConfig,

@@ -10,6 +10,8 @@ const AUTH_ENVIRONMENT_KEYS = [
   "WEB_AUTH_PASSWORD",
   "WEB_AUTH_SECRET",
   "WEB_AUTH_SESSION_TTL_SECONDS",
+  "WEB_AUTH_LAN_BYPASS",
+  "WEB_AUTH_TRUSTED_PROXIES",
 ] as const;
 const originalEnvironment = new Map(
   AUTH_ENVIRONMENT_KEYS.map((key) => [key, process.env[key]]),
@@ -133,6 +135,87 @@ describe("Web authentication boundary", () => {
     const response = proxy(
       new NextRequest("https://monitor.example/manage/10.0.0.1", {
         headers: { accept: "text/html" },
+      }),
+    );
+
+    expect(response.status).toBe(503);
+  });
+});
+
+describe("internal network access", () => {
+  test("lets a LAN client through without credentials", () => {
+    enableAuth();
+    const response = proxy(
+      new NextRequest("http://192.168.1.10:3000/", {
+        headers: { accept: "text/html", "x-forwarded-for": "192.168.1.20" },
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
+  test("lets a LAN client manage a device without credentials", () => {
+    enableAuth();
+    const response = proxy(
+      new NextRequest("http://192.168.1.10:3000/manage/192.168.201.9:8080", {
+        headers: { accept: "text/html", "x-forwarded-for": "192.168.5.3" },
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
+  test("still authenticates a client outside the four LAN networks", () => {
+    enableAuth();
+    const response = proxy(
+      new NextRequest("https://monitor.example/api/devices", {
+        headers: { "x-forwarded-for": "192.168.99.4" },
+      }),
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  test("still authenticates a remote client forging a LAN address", () => {
+    enableAuth();
+    const forgedChain = proxy(
+      new NextRequest("https://monitor.example/api/devices", {
+        headers: { "x-forwarded-for": "192.168.1.20, 203.0.113.9" },
+      }),
+    );
+    const forgedThroughTunnel = proxy(
+      new NextRequest("https://monitor.example/api/devices", {
+        headers: {
+          "x-forwarded-for": "192.168.1.20",
+          "cf-connecting-ip": "203.0.113.9",
+        },
+      }),
+    );
+
+    expect(forgedChain.status).toBe(401);
+    expect(forgedThroughTunnel.status).toBe(401);
+  });
+
+  test("authenticates every client once the bypass is switched off", () => {
+    enableAuth();
+    process.env.WEB_AUTH_LAN_BYPASS = "off";
+    const response = proxy(
+      new NextRequest("http://192.168.1.10:3000/api/devices", {
+        headers: { "x-forwarded-for": "192.168.1.20" },
+      }),
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  test("fails closed when the trusted proxy list is unusable", () => {
+    enableAuth();
+    process.env.WEB_AUTH_TRUSTED_PROXIES = "192.168.1.0/33";
+    const response = proxy(
+      new NextRequest("http://192.168.1.10:3000/api/devices", {
+        headers: { "x-forwarded-for": "192.168.1.20" },
       }),
     );
 
