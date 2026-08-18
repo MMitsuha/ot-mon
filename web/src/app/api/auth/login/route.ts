@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import {
   AUTH_COOKIE_NAME,
+  connectionUsesHttps,
   createSessionToken,
   credentialsAreValid,
   readWebAuthConfig,
@@ -14,18 +15,6 @@ function jsonError(message: string, status: number): NextResponse {
   return NextResponse.json(
     { error: message },
     { status, headers: { "cache-control": "no-store" } },
-  );
-}
-
-function usesHttps(request: NextRequest): boolean {
-  const forwardedProtocol = request.headers
-    .get("x-forwarded-proto")
-    ?.split(",", 1)[0]
-    .trim();
-  return (
-    request.nextUrl.protocol === "https:" ||
-    forwardedProtocol === "https" ||
-    process.env.NODE_ENV === "production"
   );
 }
 
@@ -74,7 +63,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     name: AUTH_COOKIE_NAME,
     value: createSessionToken(config),
     httpOnly: true,
-    secure: usesHttps(request),
+    secure: connectionUsesHttps(
+      request.nextUrl.protocol,
+      request.headers.get("x-forwarded-proto"),
+    ),
     sameSite: "lax",
     path: "/",
     maxAge: config.sessionTtlSeconds,

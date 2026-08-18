@@ -216,6 +216,20 @@ export function basicAuthorizationIsValid(
     : false;
 }
 
+/**
+ * Decides whether the browser reached this server over TLS, so the session
+ * cookie only claims `Secure` when the browser will accept it. A `Secure`
+ * cookie handed out over plain HTTP - the LAN origin, which is not a trusted
+ * origin - is silently discarded, and the sign-in lands back on the login page.
+ */
+export function connectionUsesHttps(
+  requestProtocol: string,
+  forwardedProtocol: string | null,
+): boolean {
+  const forwarded = forwardedProtocol?.split(",", 1)[0].trim().toLowerCase();
+  return requestProtocol.toLowerCase() === "https:" || forwarded === "https";
+}
+
 function sessionPayload(expiresAt: number): string {
   return `${SESSION_VERSION}.${expiresAt}`;
 }

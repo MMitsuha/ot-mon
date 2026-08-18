@@ -23,6 +23,14 @@ function clearAuthEnvironment(): void {
   for (const key of AUTH_ENVIRONMENT_KEYS) delete process.env[key];
 }
 
+/** Lower-cased cookie attributes, so an opaque token cannot fake a match. */
+function cookieAttributes(setCookie: string | null): string[] {
+  return (setCookie ?? "")
+    .split(";")
+    .slice(1)
+    .map((attribute) => attribute.trim().toLowerCase());
+}
+
 function enableAuth(): void {
   process.env.WEB_AUTH_USERNAME = username;
   process.env.WEB_AUTH_PASSWORD = password;
@@ -256,6 +264,46 @@ describe("browser login", () => {
     expect(protectedResponse.headers.get("x-middleware-next")).toBe("1");
   });
 
+  test("keeps the session usable when the dashboard is served over plain HTTP", async () => {
+    enableAuth();
+    const response = await login(
+      new NextRequest("http://192.168.1.17:3001/api/auth/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-proto": "http",
+        },
+        body: JSON.stringify({ username, password }),
+      }),
+    );
+
+    // A `Secure` cookie is dropped by the browser on an http:// origin, which
+    // would bounce the freshly signed-in client back to the login page.
+    expect(response.status).toBe(200);
+    expect(cookieAttributes(response.headers.get("set-cookie"))).not.toContain(
+      "secure",
+    );
+
+    const session = response.cookies.get(AUTH_COOKIE_NAME)?.value;
+    const withSession = proxy(
+      new NextRequest("http://192.168.1.17:3001/", {
+        headers: {
+          accept: "text/html",
+          cookie: `${AUTH_COOKIE_NAME}=${session}`,
+        },
+      }),
+    );
+    const withoutSession = proxy(
+      new NextRequest("http://192.168.1.17:3001/", {
+        headers: { accept: "text/html" },
+      }),
+    );
+
+    expect(withSession.status).toBe(200);
+    expect(withSession.headers.get("x-middleware-next")).toBe("1");
+    expect(withoutSession.status).toBe(307);
+  });
+
   test("rejects invalid credentials without creating a session", async () => {
     enableAuth();
     const response = await login(
@@ -281,6 +329,20 @@ describe("browser login", () => {
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("/auth");
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+    // The clearing cookie has to travel the same way the session did.
+    expect(cookieAttributes(response.headers.get("set-cookie"))).not.toContain(
+      "secure",
+    );
+
+    const overTls = logout(
+      new NextRequest("https://monitor.example/api/auth/logout", {
+        method: "POST",
+        headers: { "sec-fetch-site": "same-origin" },
+      }),
+    );
+    expect(cookieAttributes(overTls.headers.get("set-cookie"))).toContain(
+      "secure",
+    );
   });
 
   test("rejects cross-site logout submissions", async () => {

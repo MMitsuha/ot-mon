@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   basicAuthorizationIsValid,
+  connectionUsesHttps,
   createSessionToken,
   credentialsAreValid,
   parseBasicAuthorization,
@@ -114,6 +115,21 @@ describe("signed auth sessions", () => {
         1001,
       ),
     ).toBe(false);
+  });
+});
+
+describe("session cookie transport", () => {
+  test("recognises TLS from the request itself or the nearest proxy hop", () => {
+    expect(connectionUsesHttps("https:", null)).toBe(true);
+    expect(connectionUsesHttps("http:", "https")).toBe(true);
+    expect(connectionUsesHttps("http:", "https, http")).toBe(true);
+    expect(connectionUsesHttps("http:", " HTTPS ")).toBe(true);
+  });
+
+  test("reports plain HTTP so the cookie stays acceptable on a LAN origin", () => {
+    expect(connectionUsesHttps("http:", null)).toBe(false);
+    expect(connectionUsesHttps("http:", "http")).toBe(false);
+    expect(connectionUsesHttps("http:", "http, https")).toBe(false);
   });
 });
 

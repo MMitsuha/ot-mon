@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { AUTH_COOKIE_NAME } from "@/lib/web-auth";
+import { AUTH_COOKIE_NAME, connectionUsesHttps } from "@/lib/web-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,10 +12,6 @@ export function POST(request: NextRequest): NextResponse {
     );
   }
 
-  const forwardedProtocol = request.headers
-    .get("x-forwarded-proto")
-    ?.split(",", 1)[0]
-    .trim();
   const response = new NextResponse(null, {
     status: 303,
     headers: {
@@ -27,10 +23,10 @@ export function POST(request: NextRequest): NextResponse {
     name: AUTH_COOKIE_NAME,
     value: "",
     httpOnly: true,
-    secure:
-      request.nextUrl.protocol === "https:" ||
-      forwardedProtocol === "https" ||
-      process.env.NODE_ENV === "production",
+    secure: connectionUsesHttps(
+      request.nextUrl.protocol,
+      request.headers.get("x-forwarded-proto"),
+    ),
     sameSite: "lax",
     path: "/",
     maxAge: 0,
