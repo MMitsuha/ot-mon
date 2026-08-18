@@ -112,7 +112,7 @@ IMAGE_TAG=latest
 docker compose up -d --build
 ```
 
-Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
+Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。Web 容器使用宿主机网络（`network_mode: host`），这样应用能直接看到每个客户端的真实 IP——内网免登录依赖这一点，经 Docker 发布端口的默认转发会把来源改写成网桥网关而使其失效。`WEB_BIND_ADDRESS` 现在是 Next 独立服务器的监听地址：默认 `127.0.0.1` 只绑定回环，适合由同机 `cloudflared` 转发；需要从局域网直连时设为 `0.0.0.0`。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
 
 ## 守护进程配置
 
@@ -219,7 +219,7 @@ Basic Auth 的凭据只是 Base64 编码而非加密，公网访问必须经过 
 
 这一保证的前提是公网入口必须是会追加或覆盖 `X-Forwarded-For` 的反向代理（`cloudflared` 满足）。不要把 Web 端口直接暴露到公网：那种拓扑下没有任何可信来源可以校验请求头，伪造的地址会被当成内网地址。
 
-内网直连时 Web 容器必须能看到真实客户端地址。Compose 默认只把端口绑定到 `127.0.0.1`，局域网直连需要设置 `WEB_BIND_ADDRESS=0.0.0.0`。如果容器看到的是 Docker 网桥地址（例如 `172.18.0.1`）而不是客户端地址，说明连接经宿主机回环转发，此时不会免登录；若前面另有一层自建反代，把它的地址写入 `WEB_AUTH_TRUSTED_PROXIES` 并确认它会设置 `X-Forwarded-For`。
+内网直连时 Web 容器必须能看到真实客户端地址。仓库 Compose 已用 `network_mode: host` 让 Next 独立服务器直接监听宿主机网络，从而拿到真实来源 IP；此时 `WEB_BIND_ADDRESS` 即监听地址，局域网直连需要设为 `0.0.0.0`（默认 `127.0.0.1` 只允许本机）。如果不用宿主机网络而是经 Docker 发布端口，容器只会看到网桥网关（例如 `172.18.0.1`），既非内网也非可信反代，免登录不会生效——这种情况要么改回宿主机网络，要么关闭 Docker 的 `userland-proxy` 让 DNAT 保留来源 IP。若前面另有一层自建反代，把它的地址写入 `WEB_AUTH_TRUSTED_PROXIES` 并确认它会设置 `X-Forwarded-For`。
 
 ### Cloudflare Tunnel
 
@@ -283,8 +283,8 @@ GitLab 部署需要配置以下 CI/CD 变量：
 | `OT_MON_CONFIG_FILE` | File | 生产 daemon `config.toml`；应设为 Protected |
 | `MONGODB_URI` | Variable | Web 容器使用的 MongoDB URI；应设为 Protected 和 Masked |
 | `MONGODB_DATABASE` | Variable | MongoDB 数据库名，默认 `ot_mon` |
-| `WEB_PORT` | Variable | Web 宿主机端口，默认 `3000` |
-| `WEB_BIND_ADDRESS` | Variable | Web 绑定地址，默认 `127.0.0.1`；同机 Tunnel 无需改动 |
+| `WEB_PORT` | Variable | Web 监听端口，默认 `3000` |
+| `WEB_BIND_ADDRESS` | Variable | Web 监听地址，默认 `127.0.0.1`；局域网直连需设为 `0.0.0.0` |
 | `WEB_AUTH_USERNAME` | Variable | 生产 Web 用户名；必填并应设为 Protected |
 | `WEB_AUTH_PASSWORD` | Variable | 生产 Web 随机密码；必填并应设为 Protected 和 Masked |
 | `WEB_AUTH_SECRET` | Variable | 会话签名密钥；必填并应设为 Protected 和 Masked |
