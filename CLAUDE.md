@@ -33,20 +33,21 @@ The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram
 
 ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. The daemon watches network devices for disconnected lines, automatically re-dials them through srun-auto-dial, persists time-series status to MongoDB, and sends notifications through Telegram.
 
-Three concurrent Tokio tasks run in `src/main.rs`:
+`src/main.rs` builds one shared `AppContext` (`src/context.rs`: config, `DeviceClient`, `SrunClient`, `MongoStore`) and runs three concurrent Tokio tasks:
 
-1. **Poller** (`src/monitor/poller.rs`) polls each device's PPPoE and hardware status, writes `pppoe_status` and `hardware_status`, tracks consecutive disconnects per `(device_ip, line_tag)`, emits edge-triggered device unreachable/recovered notifications, and calls `relogin_disconnected` once the configured threshold is reached.
-2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_all` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` are skipped.
-3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events from an `mpsc` channel, sends formatted HTML messages, and handles `/status`, `/relogin <device>`, and `/reloginall`.
+1. **Poller** (`src/monitor/poller.rs`) polls each device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`.
+2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_fleet` with `ReloginScope::All` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` are skipped.
+3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`.
 
 ### Relogin Flow (`src/monitor/relogin.rs`)
 
-There are two modes:
+`relogin_device` runs one workflow for every caller; `relogin_fleet` runs it for each non-dry device. A `ReloginScope` picks the lines to replace:
 
-- `relogin_disconnected`: replace only offline lines with non-empty MAC addresses. Replaced lines are uploaded as minimal entries; online or unreplaced lines are uploaded as full entries to preserve existing config.
-- `relogin_all`: replace every line on the target device. All new entries use the minimal upload format.
+- `Disconnected`: offline lines with non-empty MAC addresses (`DialStatus::needs_relogin`). Used by `/relogin`.
+- `Selected`: the disconnected lines the poller found over its threshold.
+- `All`: every line on the device. Used by the daily schedule and `/reloginall`.
 
-Both modes call `SrunClient::login_random_until_success`, forwarding `devices[].userinfo_path` to srun-auto-dial when configured. They then encrypt the network-line payload with `crypto::encrypt_request`, upload it through `DeviceClient::set_network_config`, and write `ReloginEventDoc` records to MongoDB.
+Lines that receive a new MAC are uploaded as minimal entries; all other lines are uploaded as full entries to preserve existing config. The workflow calls `SrunClient::login_random_until_success`, forwarding `devices[].userinfo_path` to srun-auto-dial when configured, encrypts the network-line payload with `crypto::encrypt_request`, uploads it through `DeviceClient::set_network_config`, and writes `ReloginEventDoc` records to MongoDB. The whole read/login/upload sequence holds the srun client's relogin workflow lock. A failed relogin records a `ReloginError` naming the step that failed and keeping the underlying `OtMonError`.
 
 ### Crypto (`src/crypto.rs`)
 
@@ -61,6 +62,10 @@ Implements the target device API's encryption protocol:
 
 Rust hardware status authentication lives in `src/api/device.rs`. The web device-management proxy uses `web/src/lib/device-auth.ts`. Both fetch `/v1.0/login_info`, derive `esn = MD5(SN)[:8]`, generate an HS256 `site_cookie`, and use it against `/v1.0/devices/status` or proxied device routes.
 
+### Logging
+
+Daemon logs mirror the Telegram messages: each `tracing` message starts with a status emoji matched to its level (ℹ️ lifecycle, 🔄 operation starting, ✅ success, 🟢 recovery, ⚠️ degraded or skipped, 🔴 device or line fault, ❌ failure) followed by the Telegram wording for the same event, with variable data in structured fields. A finished relogin logs `ReloginSummary::status_icon()`, the same icon its Telegram summary shows, at the matching level. Errors stay structured until they are rendered: logs print their technical `Display` text, while `notify::messages` phrases them for Telegram (cause in Chinese, codes in `<code>`).
+
 ### Key Data Flow
 
 ```text
@@ -74,14 +79,16 @@ Next.js dashboard          -> MongoDB read APIs + /manage/:deviceIp device rever
 ### Module Layout
 
 - `src/api/` - HTTP clients: `DeviceClient`, `SrunClient`, and request/response structs in `types.rs`.
-- `src/config.rs` - TOML config deserialization and defaults for monitor, MongoDB, dry mode, and per-device `userinfo_path`.
+- `src/config.rs` - TOML config deserialization, per-section validation, and defaults for monitor, MongoDB, dry mode, and per-device `userinfo_path`.
+- `src/context.rs` - `AppContext`, the config and clients shared by all tasks.
 - `src/crypto.rs` - AES/RSA encryption and request signing for device config upload.
-- `src/db/` - MongoDB storage, document schemas, indexes, and inserts.
+- `src/db/` - MongoDB storage, document schemas and their constructors, indexes, and inserts.
 - `src/monitor/` - poller, scheduler, and relogin workflows.
-- `src/notify/events.rs` - cross-module notification event enum.
-- `src/notify/messages.rs` - Telegram HTML message formatting.
+- `src/notify/events.rs` - cross-module notification events and the best-effort `Notifier` sender.
+- `src/notify/messages.rs` - Telegram HTML rendering for notifications, relogin summaries, and `/status`, including the operator-facing wording for errors.
 - `src/notify/telegram/` - bot state, commands, and sender loop.
 - `src/error.rs` - `OtMonError` and the project-wide `Result` alias.
+- `src/test_support.rs` - test-only HTTP fixture server plus fake device and srun-auto-dial APIs for workflow tests.
 
 ### Web Dashboard (`web/`)
 
@@ -92,12 +99,14 @@ The dashboard uses Bun, Next.js App Router, TypeScript, Tailwind CSS, SWR, and R
 - `web/src/app/api/yesterday-total/route.ts` - yesterday traffic estimate from sampled speeds.
 - `web/src/app/api/hardware/route.ts` - CPU, memory, aggregate disk, and IO aggregation.
 - `web/src/app/api/disks/route.ts` - per-disk capacity and IO series.
+- `web/src/lib/pipelines.ts` - the MongoDB aggregation pipelines behind those routes, built from `mongo-aggregation.ts` expression helpers; route handlers only parse the query and run them.
+- `web/src/lib/time-range.ts` - dashboard time ranges and the hours-to-bucket mapping shared by the API and the charts.
 - `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - reverse proxy to any device UI; the target only has to be a routable IPv4 address plus port, not a monitored device.
 - `web/src/proxy.ts` - enforces web authentication, exempts internal-network clients, and rewrites relative assets back into the managed device route.
 - `web/src/hooks/use-dashboard-data.ts` - SWR data loading and refresh cadence.
-- `web/src/components/Dashboard.tsx` - main dashboard controls, stats, charts, and manage link.
-- `web/src/components/charts/` - speed, usage, and disk chart components.
-- `web/src/lib/mongodb.ts` - HMR-safe MongoDB client singleton.
+- `web/src/components/Dashboard.tsx` - composes the dashboard from `DashboardControls` (device, range, manage link), `DashboardStats`, chart cards, and `DiskCard`.
+- `web/src/components/charts/` - speed, usage, and disk chart components; `ChartDefs.tsx` holds the shared SVG gradient and gap pattern. Shared Recharts props live in `web/src/lib/chart.ts`.
+- `web/src/lib/mongodb.ts` - HMR-safe MongoDB client singleton, collection names, and a typed `aggregate` helper.
 - `web/src/lib/device-auth.ts` - server-only device target validation and `site_cookie` generation.
 - `web/src/lib/device-target.ts` - IPv4 and port validation for `/manage/:deviceIp` and the `device` query parameter.
 - `web/src/lib/ipv4.ts` - IPv4 address and CIDR parsing shared by the target and network checks.
