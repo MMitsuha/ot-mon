@@ -1,7 +1,11 @@
 use bson::DateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::api::types::{CpuInfo, DiskData, MemInfo, SrunLoginData};
+use crate::api::types::{
+    CpuInfo, DialStatus, DiskData, HardwareStatusResponse, MemInfo, PppoeStatusResponse,
+    SrunLoginData,
+};
+use crate::config::DeviceConfig;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PppoeStatusDoc {
@@ -11,6 +15,19 @@ pub struct PppoeStatusDoc {
     pub connectedline: i32,
     pub totalline: i32,
     pub multidial: Vec<DialStatusDoc>,
+}
+
+impl PppoeStatusDoc {
+    pub fn new(device: &DeviceConfig, status: &PppoeStatusResponse) -> Self {
+        Self {
+            device_ip: device.ip.clone(),
+            device_name: device.name.clone(),
+            timestamp: DateTime::now(),
+            connectedline: status.connectedline,
+            totalline: status.totalline,
+            multidial: status.multidial.iter().map(DialStatusDoc::from).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -27,6 +44,25 @@ pub struct DialStatusDoc {
     pub errcode: i32,
     pub errmsg: String,
     pub proto: String,
+}
+
+impl From<&DialStatus> for DialStatusDoc {
+    fn from(line: &DialStatus) -> Self {
+        Self {
+            tag: line.line_key(),
+            status: line.status.clone(),
+            username: line.username.clone(),
+            ipaddr: line.ipaddr.clone(),
+            macaddr: line.macaddr.clone(),
+            nic: line.nic.clone(),
+            lineid: line.lineid,
+            downspeed: line.downspeed,
+            upspeed: line.upspeed,
+            errcode: line.errcode,
+            errmsg: line.errmsg.clone(),
+            proto: line.proto.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -54,4 +90,54 @@ pub struct HardwareStatusDoc {
     pub mem: Vec<MemInfo>,
     pub disk: Option<DiskData>,
     pub io: Vec<serde_json::Value>,
+}
+
+impl HardwareStatusDoc {
+    pub fn new(device: &DeviceConfig, hardware: HardwareStatusResponse) -> Self {
+        Self {
+            device_ip: device.ip.clone(),
+            device_name: device.name.clone(),
+            timestamp: DateTime::now(),
+            nowtime: hardware.nowtime,
+            cpu: hardware.cpu,
+            mem: hardware.mem,
+            disk: hardware.disk,
+            io: hardware.io,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PppoeStatusDoc;
+    use crate::api::types::PppoeStatusResponse;
+    use crate::config::DeviceConfig;
+
+    #[test]
+    fn status_docs_store_a_stable_key_for_every_line() {
+        let device = DeviceConfig {
+            name: "test-device".to_string(),
+            ip: "192.0.2.1".to_string(),
+            dry: false,
+            userinfo_path: None,
+        };
+        let status: PppoeStatusResponse = serde_json::from_str(
+            r#"{"totalline":2,"connectedline":1,"multidial":[
+                {"tag":"wan1","status":"connected","downspeed":10,"upspeed":5},
+                {"lineid":2,"status":"disconnected","macaddr":"00:00:00:00:00:02"}
+            ]}"#,
+        )
+        .unwrap();
+
+        let doc = PppoeStatusDoc::new(&device, &status);
+
+        assert_eq!(doc.device_ip, "192.0.2.1");
+        assert_eq!(doc.device_name, "test-device");
+        assert_eq!((doc.connectedline, doc.totalline), (1, 2));
+        assert_eq!(doc.multidial[0].tag, "wan1");
+        assert_eq!(doc.multidial[0].downspeed, 10);
+        // Firmware without line tags falls back to the line id.
+        assert_eq!(doc.multidial[1].tag, "line2");
+        assert_eq!(doc.multidial[1].macaddr, "00:00:00:00:00:02");
+    }
 }

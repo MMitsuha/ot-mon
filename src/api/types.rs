@@ -130,6 +130,11 @@ impl DialStatus {
         self.status == "connected"
     }
 
+    /// 是否属于需要重拨的断线: 未连接且已有 MAC 地址。
+    pub fn needs_relogin(&self) -> bool {
+        !self.is_connected() && !self.macaddr.is_empty()
+    }
+
     /// 线路身份标识。部分固件 (xymm) 不返回 `tag`,此时回退到 `lineid`,
     /// 避免多条线路在断线计数里都用空 tag 撞同一个 key。
     pub fn line_key(&self) -> String {
@@ -142,20 +147,6 @@ impl DialStatus {
 }
 
 // ---- Srun API ----
-
-#[derive(Debug, Serialize)]
-#[allow(dead_code)]
-pub struct SrunLoginRequest {
-    pub parent_interface: String,
-    pub mac_address: String,
-}
-
-#[derive(Debug, Serialize)]
-#[allow(dead_code)]
-pub struct SrunLogoutRequest {
-    pub parent_interface: String,
-    pub mac_address: String,
-}
 
 #[derive(Debug, Deserialize)]
 pub struct SrunApiResponse<T> {
@@ -387,7 +378,6 @@ impl NetworkLineConfig {
 // ---- 设备登录信息响应 (/v1.0/login_info) ----
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 pub struct LoginInfoResponse {
     #[serde(default)]
     pub code: i32,
@@ -397,12 +387,9 @@ pub struct LoginInfoResponse {
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 pub struct LoginInfoResult {
     #[serde(default)]
     pub sn: String,
-    #[serde(default)]
-    pub active_code: String,
 }
 
 // ---- 设备硬件状态响应 (/v1.0/devices/status) ----
@@ -509,7 +496,56 @@ pub struct EncryptedRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::{SrunApiResponse, SrunRandomLoginBatchResult};
+    use super::{
+        DialStatus, NetworkLineConfig, NetworkLineEntry, NetworkLineMinimal, SrunApiResponse,
+        SrunRandomLoginBatchResult,
+    };
+
+    #[test]
+    fn network_entries_serialize_in_device_field_order() {
+        let minimal: NetworkLineEntry = NetworkLineMinimal::new("eth1", "02:11:22:33:44:55").into();
+        assert_eq!(
+            serde_json::to_string(&minimal).unwrap(),
+            r#"{"vlanid":0,"nic":"eth1","macaddr":"02:11:22:33:44:55","qinq":""}"#
+        );
+
+        let line = DialStatus {
+            tag: "wan1".to_string(),
+            proto: "pppoe".to_string(),
+            username: "user".to_string(),
+            acname: "ac".to_string(),
+            servicename: "svc".to_string(),
+            vlanid: 7,
+            qinq: "q".to_string(),
+            bandwidth: 100,
+            bandlimit: 200,
+            maxinterval: 30,
+            dialnumber: 2,
+            nic: "eth0".to_string(),
+            macaddr: "00:00:00:00:00:01".to_string(),
+            ipaddr: "10.0.0.2".to_string(),
+            gateway: "10.0.0.1".to_string(),
+            dns1: "10.0.0.53".to_string(),
+            disable: true,
+            modifiedtime: "m".to_string(),
+            ..DialStatus::default()
+        };
+        let full: NetworkLineEntry = NetworkLineConfig::from_dial_status(&line).into();
+        // Kept lines carry their dial settings but reset tag, addresses and
+        // maxinterval so the device re-dials them with fresh state.
+        assert_eq!(
+            serde_json::to_string(&full).unwrap(),
+            concat!(
+                r#"{"tag":"","proto":"pppoe","username":"user","password":"","acname":"ac","#,
+                r#""servicename":"svc","vlanid":7,"qinq":"q","bandwidth":100,"bandlimit":200,"#,
+                r#""maxinterval":0,"dialnumber":2,"nic":"eth0","macaddr":"00:00:00:00:00:01","#,
+                r#""ipaddr":"","netmask":"","gateway":"","dns1":"","dns2":"","ipaddr6":"","#,
+                r#""gateway6":"","prefixlen6":0,"disable":true,"delaytime":0,"nodelay":false,"#,
+                r#""portid":0,"remotevtep":"","vtepipaddr":"","vtepnetmask":"","vni":0,"#,
+                r#""vport":0,"modifiedtime":"m"}"#
+            )
+        );
+    }
 
     #[test]
     fn deserializes_current_srun_random_login_response() {

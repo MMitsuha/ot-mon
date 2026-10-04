@@ -1,13 +1,14 @@
+use crate::error::OtMonError;
 use crate::monitor::relogin::ReloginSummary;
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 /// Cross-module notification events. Produced by poller/scheduler,
 /// consumed by the Telegram bot's sender loop.
 pub enum NotifyMessage {
     LineDisconnected {
         device_name: String,
-        line_count: usize,
-        details: String,
+        lines: Vec<DisconnectedLine>,
     },
     ReloginComplete {
         summary: ReloginSummary,
@@ -19,11 +20,36 @@ pub enum NotifyMessage {
     /// Emitted once when a device transitions from reachable to unreachable.
     DeviceUnreachable {
         device_name: String,
-        error: String,
+        error: OtMonError,
     },
     /// Emitted once when a device transitions from unreachable back to reachable.
     DeviceRecovered {
         device_name: String,
         outage: Duration,
     },
+}
+
+/// A line that stayed disconnected for the configured number of polls.
+pub struct DisconnectedLine {
+    pub key: String,
+    pub macaddr: String,
+    pub ipaddr: String,
+    pub status: String,
+    pub consecutive_disconnects: u32,
+}
+
+/// Sending half of the notification channel. Delivery is best effort: if the
+/// Telegram task has stopped, monitoring carries on without it.
+#[derive(Clone)]
+pub struct Notifier(mpsc::Sender<NotifyMessage>);
+
+impl Notifier {
+    pub fn channel(capacity: usize) -> (Self, mpsc::Receiver<NotifyMessage>) {
+        let (sender, receiver) = mpsc::channel(capacity);
+        (Self(sender), receiver)
+    }
+
+    pub async fn send(&self, message: NotifyMessage) {
+        let _ = self.0.send(message).await;
+    }
 }

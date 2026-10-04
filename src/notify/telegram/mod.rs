@@ -2,46 +2,38 @@ mod commands;
 mod sender;
 mod state;
 
-use crate::api::device::DeviceClient;
-use crate::api::srun::SrunClient;
-use crate::config::Config;
-use crate::db::mongo::MongoStore;
+use crate::context::AppContext;
 use crate::notify::events::NotifyMessage;
 use commands::Command;
 use state::BotState;
 use std::sync::Arc;
 use std::time::Duration;
 use teloxide::prelude::*;
+use teloxide::types::ParseMode;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub async fn run_telegram_bot(
-    config: Arc<Config>,
-    device_client: Arc<DeviceClient>,
-    srun: Arc<SrunClient>,
-    mongo: Arc<MongoStore>,
+pub async fn run(
+    app: Arc<AppContext>,
     notify_rx: mpsc::Receiver<NotifyMessage>,
     cancel: CancellationToken,
 ) {
-    let bot = Bot::new(&config.telegram.bot_token);
-    let chat_id = match config.telegram.parsed_chat_id() {
+    let bot = Bot::new(&app.config.telegram.bot_token);
+    let chat_id = match app.config.telegram.parsed_chat_id() {
         Ok(chat_id) => ChatId(chat_id),
         Err(error) => {
             // Config::load validates this before startup. Keep the task
             // fail-closed if a future caller constructs Config directly.
-            tracing::error!(%error, "telegram.chat_id 无效，Telegram bot 未启动");
+            tracing::error!(%error, "❌ telegram.chat_id 无效，Telegram bot 未启动");
             return;
         }
     };
 
-    tracing::info!("Telegram bot 启动");
+    tracing::info!("ℹ️ Telegram bot 启动");
 
     let state = Arc::new(BotState {
         allowed_chat_id: chat_id,
-        config,
-        device_client,
-        srun,
-        mongo,
+        app,
     });
 
     // 通知发送任务: 单次发送失败只记日志、不退出 (见 sender::run),
@@ -75,7 +67,7 @@ pub async fn run_telegram_bot(
             _ = dispatcher.dispatch() => {
                 tracing::warn!(
                     retry_in_secs = RECONNECT_DELAY.as_secs(),
-                    "Telegram dispatcher 退出, 将在后台重试重连"
+                    "⚠️ Telegram dispatcher 退出，将在后台重试重连"
                 );
             }
         }
@@ -88,5 +80,26 @@ pub async fn run_telegram_bot(
     }
 
     notify_handle.abort();
-    tracing::info!("Telegram bot 已停止");
+    tracing::info!("ℹ️ Telegram bot 已停止");
+}
+
+// Sending is best effort: a failure is logged rather than aborting the caller,
+// and a later message may well get through.
+
+async fn send_text(bot: &Bot, chat: ChatId, text: impl Into<String>) {
+    log_send_failure(bot.send_message(chat, text).await);
+}
+
+async fn send_html(bot: &Bot, chat: ChatId, text: impl Into<String>) {
+    log_send_failure(
+        bot.send_message(chat, text)
+            .parse_mode(ParseMode::Html)
+            .await,
+    );
+}
+
+fn log_send_failure(result: Result<Message, teloxide::RequestError>) {
+    if let Err(error) = result {
+        tracing::error!(%error, "❌ 发送 Telegram 消息失败");
+    }
 }

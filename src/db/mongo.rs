@@ -1,9 +1,18 @@
 use crate::config::MongoConfig;
-use crate::db::models::*;
+use crate::db::models::{HardwareStatusDoc, PppoeStatusDoc, ReloginEventDoc};
 use crate::error::Result;
 use mongodb::bson::doc;
 use mongodb::options::IndexOptions;
 use mongodb::{Client, Collection, Database, IndexModel};
+use std::time::Duration;
+
+// The web dashboard reads these collections by name.
+const PPPOE_STATUS: &str = "pppoe_status";
+const HARDWARE_STATUS: &str = "hardware_status";
+const RELOGIN_EVENTS: &str = "relogin_events";
+
+/// Status samples expire after 30 days; relogin events are kept.
+const STATUS_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 pub struct MongoStore {
     db: Database,
@@ -13,79 +22,34 @@ impl MongoStore {
     pub async fn connect(config: &MongoConfig) -> Result<Self> {
         let client = Client::with_uri_str(&config.uri).await?;
         let db = client.database(&config.database);
-        tracing::info!(database = %config.database, "MongoDB 连接成功");
+        tracing::info!(database = %config.database, "✅ MongoDB 连接成功");
         Ok(Self { db })
     }
 
     fn status_collection(&self) -> Collection<PppoeStatusDoc> {
-        self.db.collection("pppoe_status")
+        self.db.collection(PPPOE_STATUS)
     }
 
     fn relogin_collection(&self) -> Collection<ReloginEventDoc> {
-        self.db.collection("relogin_events")
+        self.db.collection(RELOGIN_EVENTS)
     }
 
     fn hw_status_collection(&self) -> Collection<HardwareStatusDoc> {
-        self.db.collection("hardware_status")
+        self.db.collection(HARDWARE_STATUS)
     }
 
     pub async fn ensure_indexes(&self) -> Result<()> {
-        // pppoe_status: 按设备+时间倒序
         self.status_collection()
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! { "device_ip": 1, "timestamp": -1 })
-                    .build(),
-            )
+            .create_indexes([device_timeline_index(), status_expiry_index()])
             .await?;
-
-        // relogin_events: 按设备+时间倒序
+        self.hw_status_collection()
+            .create_indexes([device_timeline_index(), status_expiry_index()])
+            .await?;
         self.relogin_collection()
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! { "device_ip": 1, "timestamp": -1 })
-                    .build(),
-            )
+            .create_index(device_timeline_index())
             .await?;
 
-        // pppoe_status: 30天 TTL
-        self.status_collection()
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! { "timestamp": 1 })
-                    .options(
-                        IndexOptions::builder()
-                            .expire_after(std::time::Duration::from_secs(30 * 24 * 3600))
-                            .build(),
-                    )
-                    .build(),
-            )
-            .await?;
-
-        // hardware_status: 按设备+时间倒序
-        self.hw_status_collection()
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! { "device_ip": 1, "timestamp": -1 })
-                    .build(),
-            )
-            .await?;
-
-        // hardware_status: 30天 TTL
-        self.hw_status_collection()
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! { "timestamp": 1 })
-                    .options(
-                        IndexOptions::builder()
-                            .expire_after(std::time::Duration::from_secs(30 * 24 * 3600))
-                            .build(),
-                    )
-                    .build(),
-            )
-            .await?;
-
-        tracing::info!("MongoDB 索引创建完成");
+        tracing::info!("✅ MongoDB 索引创建完成");
         Ok(())
     }
 
@@ -103,14 +67,22 @@ impl MongoStore {
         self.hw_status_collection().insert_one(doc).await?;
         Ok(())
     }
+}
 
-    #[allow(dead_code)]
-    pub async fn get_latest_status(&self, device_ip: &str) -> Result<Option<PppoeStatusDoc>> {
-        let doc = self
-            .status_collection()
-            .find_one(doc! { "device_ip": device_ip })
-            .sort(doc! { "timestamp": -1 })
-            .await?;
-        Ok(doc)
-    }
+/// 按设备+时间倒序, 服务 "某设备最近 N 条" 一类查询。
+fn device_timeline_index() -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! { "device_ip": 1, "timestamp": -1 })
+        .build()
+}
+
+fn status_expiry_index() -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! { "timestamp": 1 })
+        .options(
+            IndexOptions::builder()
+                .expire_after(STATUS_RETENTION)
+                .build(),
+        )
+        .build()
 }

@@ -83,23 +83,28 @@ impl TelegramConfig {
         }
         Ok(chat_id)
     }
+
+    fn validate(&self) -> Result<()> {
+        if self.bot_token.trim().is_empty() || self.bot_token != self.bot_token.trim() {
+            anyhow::bail!("telegram.bot_token 不能为空或包含首尾空白");
+        }
+        self.parsed_chat_id()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct DeviceConfig {
     pub name: String,
     pub ip: String,
-    #[serde(default = "default_dry")]
+    /// 仅监控, 不执行任何重拨。
+    #[serde(default)]
     pub dry: bool,
     /// 该设备拨号时让 srun-auto-dial 读取的用户凭据 JSON 文件路径
     /// (例如电信线路用 `userinfo-dxdb.json`、联通用 `userinfo-ltdb.json`)。
     /// 省略时 srun-auto-dial 回落到自身配置或 `userinfo.json`。
     #[serde(default)]
     pub userinfo_path: Option<String>,
-}
-
-fn default_dry() -> bool {
-    false
 }
 
 fn default_disconnect_threshold() -> u32 {
@@ -147,22 +152,42 @@ impl Config {
         Ok(config)
     }
 
+    /// Devices the daemon may relogin, i.e. every device not marked `dry`.
+    pub fn relogin_devices(&self) -> impl Iterator<Item = &DeviceConfig> {
+        self.devices.iter().filter(|device| !device.dry)
+    }
+
     fn validate(&self) -> Result<()> {
         if self.devices.is_empty() {
             anyhow::bail!("配置文件中没有设备");
         }
-        if self.monitor.poll_interval_secs == 0 {
+        self.monitor.validate()?;
+        self.srun.validate()?;
+        validate_devices(&self.devices)?;
+        self.telegram.validate()?;
+        Ok(())
+    }
+}
+
+impl MonitorConfig {
+    fn validate(&self) -> Result<()> {
+        if self.poll_interval_secs == 0 {
             anyhow::bail!("monitor.poll_interval_secs 必须大于 0");
         }
-        if self.monitor.disconnect_threshold == 0 {
+        if self.disconnect_threshold == 0 {
             anyhow::bail!("monitor.disconnect_threshold 必须大于 0");
         }
-        if let Some(time) = self.monitor.daily_relogin_time.as_deref() {
+        if let Some(time) = self.daily_relogin_time.as_deref() {
             daily_relogin_cron(time)
                 .with_context(|| format!("monitor.daily_relogin_time 配置无效: {time}"))?;
         }
+        Ok(())
+    }
+}
 
-        let url = reqwest::Url::parse(&self.srun.url)
+impl SrunConfig {
+    fn validate(&self) -> Result<()> {
+        let url = reqwest::Url::parse(&self.url)
             .with_context(|| "srun.url 必须是有效的绝对 URL".to_string())?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             anyhow::bail!("srun.url 必须是带主机名的 http 或 https URL");
@@ -171,7 +196,7 @@ impl Config {
             anyhow::bail!("srun.url 只能包含服务根地址，不能包含路径、查询参数或片段");
         }
 
-        let interface = &self.srun.parent_interface;
+        let interface = &self.parent_interface;
         if interface.is_empty()
             || interface != interface.trim()
             || interface.len() > 15
@@ -179,48 +204,44 @@ impl Config {
         {
             anyhow::bail!("srun.parent_interface 不是有效的 Linux 接口名");
         }
-        if let Some(api_key) = self.srun.api_key.as_deref() {
+        if let Some(api_key) = self.api_key.as_deref() {
             if api_key.trim().is_empty() {
                 anyhow::bail!("srun.api_key 配置后不能为空");
             }
             reqwest::header::HeaderValue::from_str(api_key)
                 .with_context(|| "srun.api_key 包含不能用于 HTTP 请求头的字符".to_string())?;
         }
-        if self.devices.iter().any(|device| {
-            device
-                .userinfo_path
-                .as_deref()
-                .is_some_and(|path| path.trim().is_empty())
-        }) {
-            anyhow::bail!("devices[].userinfo_path 配置后不能为空");
-        }
-
-        let mut device_names = HashSet::with_capacity(self.devices.len());
-        let mut device_ips = HashSet::with_capacity(self.devices.len());
-        for (index, device) in self.devices.iter().enumerate() {
-            if device.name.trim().is_empty() || device.name != device.name.trim() {
-                anyhow::bail!("devices[{index}].name 不能为空或包含首尾空白");
-            }
-            if device.ip.parse::<Ipv4Addr>().is_err() {
-                anyhow::bail!("devices[{index}].ip 必须是合法的 IPv4 地址");
-            }
-            if !device_names.insert(device.name.as_str()) {
-                anyhow::bail!("devices[].name 不能重复: {}", device.name);
-            }
-            if !device_ips.insert(device.ip.as_str()) {
-                anyhow::bail!("devices[].ip 不能重复: {}", device.ip);
-            }
-        }
-
-        if self.telegram.bot_token.trim().is_empty()
-            || self.telegram.bot_token != self.telegram.bot_token.trim()
-        {
-            anyhow::bail!("telegram.bot_token 不能为空或包含首尾空白");
-        }
-        self.telegram.parsed_chat_id()?;
-
         Ok(())
     }
+}
+
+fn validate_devices(devices: &[DeviceConfig]) -> Result<()> {
+    if devices.iter().any(|device| {
+        device
+            .userinfo_path
+            .as_deref()
+            .is_some_and(|path| path.trim().is_empty())
+    }) {
+        anyhow::bail!("devices[].userinfo_path 配置后不能为空");
+    }
+
+    let mut device_names = HashSet::with_capacity(devices.len());
+    let mut device_ips = HashSet::with_capacity(devices.len());
+    for (index, device) in devices.iter().enumerate() {
+        if device.name.trim().is_empty() || device.name != device.name.trim() {
+            anyhow::bail!("devices[{index}].name 不能为空或包含首尾空白");
+        }
+        if device.ip.parse::<Ipv4Addr>().is_err() {
+            anyhow::bail!("devices[{index}].ip 必须是合法的 IPv4 地址");
+        }
+        if !device_names.insert(device.name.as_str()) {
+            anyhow::bail!("devices[].name 不能重复: {}", device.name);
+        }
+        if !device_ips.insert(device.ip.as_str()) {
+            anyhow::bail!("devices[].ip 不能重复: {}", device.ip);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -394,6 +415,25 @@ mod tests {
                 .to_string()
                 .contains("bot_token")
         );
+    }
+
+    #[test]
+    fn relogin_devices_exclude_dry_devices() {
+        let mut config = valid_config();
+        config.devices[0].dry = true;
+        config.devices.push(DeviceConfig {
+            name: "second-device".to_string(),
+            ip: "192.0.2.2".to_string(),
+            dry: false,
+            userinfo_path: None,
+        });
+
+        let names: Vec<_> = config
+            .relogin_devices()
+            .map(|device| device.name.as_str())
+            .collect();
+        assert_eq!(names, ["second-device"]);
+        assert!(!valid_config().devices[0].dry, "dry defaults to false");
     }
 
     #[test]

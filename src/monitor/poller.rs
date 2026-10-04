@@ -1,252 +1,206 @@
-use crate::api::device::DeviceClient;
-use crate::api::srun::SrunClient;
-use crate::config::{Config, DeviceConfig};
-use crate::db::models::{DialStatusDoc, HardwareStatusDoc, PppoeStatusDoc};
-use crate::db::mongo::MongoStore;
-use crate::monitor::relogin;
-use crate::notify::events::NotifyMessage;
-use bson::DateTime;
+use crate::api::types::DialStatus;
+use crate::config::DeviceConfig;
+use crate::context::AppContext;
+use crate::db::models::{HardwareStatusDoc, PppoeStatusDoc};
+use crate::error::OtMonError;
+use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
+use crate::notify::events::{DisconnectedLine, Notifier, NotifyMessage};
+use crate::notify::messages::format_duration;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
-use tokio::sync::mpsc;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-/// Key: (device_ip, line_tag)
-type DisconnectCounters = HashMap<(String, String), u32>;
-
-/// Per-device reachability state used to make device-unreachable notifications
-/// edge-triggered instead of level-triggered.
-enum DeviceAlertState {
-    Ok,
-    Unreachable { since: Instant },
+/// What the poller remembers about one device between rounds.
+#[derive(Default)]
+struct DeviceState {
+    /// Set while the device is unreachable, so the alert fires once per outage
+    /// instead of every round.
+    unreachable_since: Option<Instant>,
+    /// Consecutive polls each line has been seen disconnected, by line key.
+    disconnect_streaks: HashMap<String, u32>,
 }
 
-/// Key: device_ip
-type AlertStates = HashMap<String, DeviceAlertState>;
+impl DeviceState {
+    /// Records a successful poll. Returns the outage length when this ends one.
+    fn mark_reachable(&mut self) -> Option<Duration> {
+        self.unreachable_since.take().map(|since| since.elapsed())
+    }
 
-/// Immutable dependencies and config needed for a single poll round.
-struct PollDeps<'a> {
-    device_client: &'a DeviceClient,
-    srun: &'a SrunClient,
-    mongo: &'a MongoStore,
-    notify_tx: &'a mpsc::Sender<NotifyMessage>,
-    threshold: u32,
-}
-
-/// Mutable state threaded through successive poll rounds.
-struct PollState {
-    counters: DisconnectCounters,
-    alert_states: AlertStates,
-}
-
-impl PollState {
-    fn new() -> Self {
-        Self {
-            counters: HashMap::new(),
-            alert_states: HashMap::new(),
+    /// Records a failed poll. Returns `true` only when this starts an outage.
+    fn mark_unreachable(&mut self) -> bool {
+        // A failed poll interrupts a sequence of observed disconnections.
+        self.disconnect_streaks.clear();
+        if self.unreachable_since.is_some() {
+            return false;
         }
+        self.unreachable_since = Some(Instant::now());
+        true
     }
 
-    fn reset_device_counters(&mut self, device_ip: &str) {
-        self.counters.retain(|(ip, _), _| ip != device_ip);
-    }
-
-    fn update_disconnect_counters(
-        &mut self,
-        device_ip: &str,
-        lines: &[crate::api::types::DialStatus],
-    ) {
+    /// Updates the streaks from one status snapshot and returns the keys of the
+    /// lines whose streak reached `threshold`.
+    fn record_lines(&mut self, lines: &[DialStatus], threshold: u32) -> HashSet<String> {
         let observed: HashMap<_, _> = lines
             .iter()
-            .map(|line| {
-                (
-                    line.line_key(),
-                    !line.is_connected() && !line.macaddr.is_empty(),
-                )
-            })
+            .map(|line| (line.line_key(), line.needs_relogin()))
             .collect();
 
         // Missing lines break the consecutive sequence and should not leave
         // stale counters behind when the device configuration changes.
-        self.counters
-            .retain(|(ip, line), _| ip != device_ip || observed.contains_key(line));
-
+        self.disconnect_streaks
+            .retain(|line, _| observed.contains_key(line));
         for (line, disconnected) in observed {
-            let key = (device_ip.to_string(), line);
             if disconnected {
-                self.counters
-                    .entry(key)
-                    .and_modify(|counter| *counter = counter.saturating_add(1))
-                    .or_insert(1);
+                let streak = self.disconnect_streaks.entry(line).or_insert(0);
+                *streak = streak.saturating_add(1);
             } else {
-                self.counters.remove(&key);
+                self.disconnect_streaks.remove(&line);
             }
+        }
+
+        self.disconnect_streaks
+            .iter()
+            .filter(|&(_, &streak)| streak >= threshold)
+            .map(|(line, _)| line.clone())
+            .collect()
+    }
+
+    fn streak(&self, line: &str) -> u32 {
+        self.disconnect_streaks.get(line).copied().unwrap_or(0)
+    }
+
+    /// Starts the streaks of freshly relogged lines over.
+    fn reset_streaks(&mut self, lines: &HashSet<String>) {
+        self.disconnect_streaks
+            .retain(|line, _| !lines.contains(line));
+    }
+}
+
+pub async fn run(app: Arc<AppContext>, notifier: Notifier, cancel: CancellationToken) {
+    let monitor = &app.config.monitor;
+    let interval = Duration::from_secs(monitor.poll_interval_secs);
+    tracing::info!(
+        interval_secs = monitor.poll_interval_secs,
+        disconnect_threshold = monitor.disconnect_threshold,
+        "ℹ️ 状态轮询启动"
+    );
+
+    let mut states: Vec<DeviceState> = std::iter::repeat_with(DeviceState::default)
+        .take(app.config.devices.len())
+        .collect();
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                tracing::info!("ℹ️ 状态轮询已停止");
+                break;
+            }
+            _ = tokio::time::sleep(interval) => {}
+        }
+
+        for (device, state) in app.config.devices.iter().zip(&mut states) {
+            poll_network_status(&app, device, state, &notifier).await;
+            poll_hardware_status(&app, device).await;
         }
     }
 }
 
-async fn poll_network_status(device: &DeviceConfig, deps: &PollDeps<'_>, state: &mut PollState) {
-    let status = match deps.device_client.get_pppoe_status(&device.ip).await {
+async fn poll_network_status(
+    app: &AppContext,
+    device: &DeviceConfig,
+    state: &mut DeviceState,
+    notifier: &Notifier,
+) {
+    let status = match app.device_client.get_pppoe_status(&device.ip).await {
         Ok(status) => status,
-        Err(e) => {
-            handle_poll_failure(device, e.to_string(), state, deps.notify_tx).await;
+        Err(error) => {
+            report_unreachable(device, error, state, notifier).await;
             return;
         }
     };
 
-    // Poll succeeded: if we were previously unreachable, emit a recovery notification.
-    if let Some(DeviceAlertState::Unreachable { since }) = state.alert_states.get(&device.ip) {
-        let outage = since.elapsed();
+    if let Some(outage) = state.mark_reachable() {
         tracing::info!(
             device = %device.name,
-            outage_secs = outage.as_secs(),
-            "设备已恢复可达"
+            outage = %format_duration(outage),
+            "🟢 设备已恢复"
         );
-        let _ = deps
-            .notify_tx
+        notifier
             .send(NotifyMessage::DeviceRecovered {
                 device_name: device.name.clone(),
                 outage,
             })
             .await;
     }
-    state
-        .alert_states
-        .insert(device.ip.clone(), DeviceAlertState::Ok);
 
-    let doc = PppoeStatusDoc {
-        device_ip: device.ip.clone(),
-        device_name: device.name.clone(),
-        timestamp: DateTime::now(),
-        connectedline: status.connectedline,
-        totalline: status.totalline,
-        multidial: status
-            .multidial
-            .iter()
-            .map(|d| DialStatusDoc {
-                tag: d.line_key(),
-                status: d.status.clone(),
-                username: d.username.clone(),
-                ipaddr: d.ipaddr.clone(),
-                macaddr: d.macaddr.clone(),
-                nic: d.nic.clone(),
-                lineid: d.lineid,
-                downspeed: d.downspeed,
-                upspeed: d.upspeed,
-                errcode: d.errcode,
-                errmsg: d.errmsg.clone(),
-                proto: d.proto.clone(),
-            })
-            .collect(),
-    };
-    if let Err(e) = deps.mongo.insert_status(doc).await {
-        tracing::error!(device = %device.name, error = %e, "保存状态到 MongoDB 失败");
+    if let Err(error) = app
+        .mongo
+        .insert_status(PppoeStatusDoc::new(device, &status))
+        .await
+    {
+        tracing::error!(device = %device.name, %error, "❌ 保存状态到 MongoDB 失败");
     }
 
-    state.update_disconnect_counters(&device.ip, &status.multidial);
-
-    let lines_over_threshold: HashSet<_> = status
-        .multidial
-        .iter()
-        .filter(|d| {
-            let key = (device.ip.clone(), d.line_key());
-            state.counters.get(&key).copied().unwrap_or(0) >= deps.threshold
-        })
-        .map(|line| line.line_key())
-        .collect();
-
-    if !lines_over_threshold.is_empty() && !device.dry {
-        tracing::warn!(
-            device = %device.name,
-            count = lines_over_threshold.len(),
-            threshold = deps.threshold,
-            "断线次数达到阈值，开始批量重拨"
-        );
-
-        let detail = status
-            .multidial
-            .iter()
-            .filter(|line| lines_over_threshold.contains(&line.line_key()))
-            .map(|d| {
-                let key = (device.ip.clone(), d.line_key());
-                let cnt = state.counters.get(&key).copied().unwrap_or(0);
-                format!(
-                    "  {} ({}) [{}]: {} (连续断线 {}次)",
-                    d.line_key(),
-                    d.macaddr,
-                    d.ipaddr,
-                    d.status,
-                    cnt
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let _ = deps
-            .notify_tx
-            .send(NotifyMessage::LineDisconnected {
-                device_name: device.name.clone(),
-                line_count: lines_over_threshold.len(),
-                details: detail,
-            })
-            .await;
-
-        let summary = relogin::relogin_selected_disconnected(
-            device,
-            Some(&lines_over_threshold),
-            deps.device_client,
-            deps.srun,
-            deps.mongo,
-            relogin::ReloginTrigger::AutoDisconnect,
-        )
-        .await;
-
-        state.counters.retain(|(device_ip, line), _| {
-            device_ip != &device.ip || !lines_over_threshold.contains(line)
-        });
-
-        let _ = deps
-            .notify_tx
-            .send(NotifyMessage::ReloginComplete { summary })
-            .await;
-    }
-}
-
-/// Handles a failed `get_pppoe_status` call. Sends a `DeviceUnreachable`
-/// notification only on the first failure after a reachable state — subsequent
-/// consecutive failures are logged but suppressed to avoid spam.
-async fn handle_poll_failure(
-    device: &DeviceConfig,
-    error: String,
-    state: &mut PollState,
-    notify_tx: &mpsc::Sender<NotifyMessage>,
-) {
-    // A failed poll interrupts a sequence of observed disconnections.
-    state.reset_device_counters(&device.ip);
-
-    let already_down = matches!(
-        state.alert_states.get(&device.ip),
-        Some(DeviceAlertState::Unreachable { .. })
-    );
-
-    if already_down {
-        tracing::warn!(
-            device = %device.name,
-            error = %error,
-            "获取设备状态失败 (持续不可达)"
-        );
+    let threshold = app.config.monitor.disconnect_threshold;
+    let over_threshold = state.record_lines(&status.multidial, threshold);
+    if over_threshold.is_empty() || device.dry {
         return;
     }
 
-    tracing::error!(device = %device.name, error = %error, "获取设备状态失败");
-    state.alert_states.insert(
-        device.ip.clone(),
-        DeviceAlertState::Unreachable {
-            since: Instant::now(),
-        },
+    tracing::warn!(
+        device = %device.name,
+        lines = over_threshold.len(),
+        threshold,
+        "🔴 检测到线路断线"
     );
-    let _ = notify_tx
+    let lines = status
+        .multidial
+        .iter()
+        .filter(|line| over_threshold.contains(&line.line_key()))
+        .map(|line| DisconnectedLine {
+            key: line.line_key(),
+            macaddr: line.macaddr.clone(),
+            ipaddr: line.ipaddr.clone(),
+            status: line.status.clone(),
+            consecutive_disconnects: state.streak(&line.line_key()),
+        })
+        .collect();
+    notifier
+        .send(NotifyMessage::LineDisconnected {
+            device_name: device.name.clone(),
+            lines,
+        })
+        .await;
+
+    let summary = relogin::relogin_device(
+        app,
+        device,
+        ReloginScope::Selected(&over_threshold),
+        ReloginTrigger::AutoDisconnect,
+    )
+    .await;
+    state.reset_streaks(&over_threshold);
+    notifier
+        .send(NotifyMessage::ReloginComplete { summary })
+        .await;
+}
+
+/// Handles a failed status poll. Only the first failure of an outage notifies;
+/// repeated failures are logged without spamming the chat.
+async fn report_unreachable(
+    device: &DeviceConfig,
+    error: OtMonError,
+    state: &mut DeviceState,
+    notifier: &Notifier,
+) {
+    if !state.mark_unreachable() {
+        tracing::warn!(device = %device.name, %error, "🔴 设备持续不可达");
+        return;
+    }
+
+    tracing::error!(device = %device.name, %error, "🔴 设备不可达");
+    notifier
         .send(NotifyMessage::DeviceUnreachable {
             device_name: device.name.clone(),
             error,
@@ -254,77 +208,26 @@ async fn handle_poll_failure(
         .await;
 }
 
-async fn poll_hardware_status(
-    device: &DeviceConfig,
-    device_client: &DeviceClient,
-    mongo: &MongoStore,
-) {
-    match device_client.get_hardware_status(&device.ip).await {
-        Ok(hw) => {
-            let hw_doc = HardwareStatusDoc {
-                device_ip: device.ip.clone(),
-                device_name: device.name.clone(),
-                timestamp: DateTime::now(),
-                nowtime: hw.nowtime,
-                cpu: hw.cpu,
-                mem: hw.mem,
-                disk: hw.disk,
-                io: hw.io,
-            };
-            if let Err(e) = mongo.insert_hw_status(hw_doc).await {
-                tracing::error!(device = %device.name, error = %e, "保存硬件状态到 MongoDB 失败");
+async fn poll_hardware_status(app: &AppContext, device: &DeviceConfig) {
+    match app.device_client.get_hardware_status(&device.ip).await {
+        Ok(hardware) => {
+            if let Err(error) = app
+                .mongo
+                .insert_hw_status(HardwareStatusDoc::new(device, hardware))
+                .await
+            {
+                tracing::error!(device = %device.name, %error, "❌ 保存硬件状态到 MongoDB 失败");
             }
         }
-        Err(e) => {
-            tracing::warn!(device = %device.name, error = %e, "获取硬件状态失败");
-        }
-    }
-}
-
-pub async fn run_poller(
-    config: Arc<Config>,
-    device_client: Arc<DeviceClient>,
-    srun: Arc<SrunClient>,
-    mongo: Arc<MongoStore>,
-    notify_tx: mpsc::Sender<NotifyMessage>,
-    cancel: CancellationToken,
-) {
-    let interval = std::time::Duration::from_secs(config.monitor.poll_interval_secs);
-    let deps = PollDeps {
-        device_client: &device_client,
-        srun: &srun,
-        mongo: &mongo,
-        notify_tx: &notify_tx,
-        threshold: config.monitor.disconnect_threshold,
-    };
-    tracing::info!(
-        interval_secs = config.monitor.poll_interval_secs,
-        disconnect_threshold = deps.threshold,
-        "状态轮询启动"
-    );
-
-    let mut state = PollState::new();
-
-    loop {
-        tokio::select! {
-            _ = cancel.cancelled() => {
-                tracing::info!("状态轮询已停止");
-                break;
-            }
-            _ = tokio::time::sleep(interval) => {}
-        }
-
-        for device in &config.devices {
-            poll_network_status(device, &deps, &mut state).await;
-            poll_hardware_status(device, &device_client, &mongo).await;
-        }
+        Err(error) => tracing::warn!(device = %device.name, %error, "⚠️ 获取硬件状态失败"),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::PollState;
+    use super::DeviceState;
     use crate::api::types::DialStatus;
+    use std::collections::HashSet;
 
     fn line(tag: &str, status: &str, macaddr: &str) -> DialStatus {
         DialStatus {
@@ -336,35 +239,199 @@ mod tests {
     }
 
     #[test]
-    fn missing_lines_clear_disconnect_history() {
-        let mut state = PollState::new();
-        let key = ("192.0.2.1".to_string(), "wan1".to_string());
-        state.update_disconnect_counters(
-            "192.0.2.1",
-            &[line("wan1", "disconnected", "00:00:00:00:00:01")],
-        );
-        assert_eq!(state.counters.get(&key), Some(&1));
+    fn streaks_count_consecutive_disconnects_until_the_threshold() {
+        let mut state = DeviceState::default();
+        let lines = [
+            line("wan1", "disconnected", "00:00:00:00:00:01"),
+            line("wan2", "disconnected", ""),
+            line("wan3", "connected", "00:00:00:00:00:03"),
+        ];
 
-        state.update_disconnect_counters("192.0.2.1", &[]);
-        assert!(!state.counters.contains_key(&key));
+        assert!(state.record_lines(&lines, 2).is_empty());
+        assert_eq!(
+            state.record_lines(&lines, 2),
+            HashSet::from(["wan1".to_string()])
+        );
+        // Lines without a MAC are never relogin candidates.
+        assert_eq!(state.streak("wan2"), 0);
+
+        state.record_lines(&[line("wan1", "connected", "00:00:00:00:00:01")], 2);
+        assert_eq!(state.streak("wan1"), 0);
     }
 
     #[test]
-    fn counters_saturate_and_reset_one_device_at_a_time() {
-        let mut state = PollState::new();
-        let first = ("192.0.2.1".to_string(), "wan1".to_string());
-        let second = ("192.0.2.2".to_string(), "wan1".to_string());
-        state.counters.insert(first.clone(), u32::MAX);
-        state.counters.insert(second.clone(), 1);
+    fn missing_lines_clear_disconnect_history() {
+        let mut state = DeviceState::default();
+        state.record_lines(&[line("wan1", "disconnected", "00:00:00:00:00:01")], 1);
+        assert_eq!(state.streak("wan1"), 1);
 
-        state.update_disconnect_counters(
-            "192.0.2.1",
-            &[line("wan1", "disconnected", "00:00:00:00:00:01")],
+        state.record_lines(&[], 1);
+        assert!(state.disconnect_streaks.is_empty());
+    }
+
+    #[test]
+    fn streaks_saturate_and_reset_after_relogin_or_failed_polls() {
+        let mut state = DeviceState::default();
+        state
+            .disconnect_streaks
+            .insert("wan1".to_string(), u32::MAX);
+        state.record_lines(&[line("wan1", "disconnected", "00:00:00:00:00:01")], 1);
+        assert_eq!(state.streak("wan1"), u32::MAX);
+
+        state.reset_streaks(&HashSet::from(["wan1".to_string()]));
+        assert_eq!(state.streak("wan1"), 0);
+
+        state.record_lines(&[line("wan1", "disconnected", "00:00:00:00:00:01")], 1);
+        state.mark_unreachable();
+        assert!(state.disconnect_streaks.is_empty());
+    }
+
+    #[test]
+    fn reachability_changes_are_reported_once() {
+        let mut state = DeviceState::default();
+        assert_eq!(state.mark_reachable(), None);
+
+        assert!(state.mark_unreachable());
+        assert!(!state.mark_unreachable());
+
+        assert!(state.mark_reachable().is_some());
+        assert_eq!(state.mark_reachable(), None);
+    }
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::{DeviceState, poll_network_status};
+    use crate::config::DeviceConfig;
+    use crate::context::AppContext;
+    use crate::notify::events::{Notifier, NotifyMessage};
+    use crate::notify::messages;
+    use crate::test_support::{
+        LOGIN_INFO_PATH, RANDOM_LOGIN_PATH, TestServer, app_context, fake_device, fake_srun, ok,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::mpsc;
+
+    fn device(dry: bool) -> DeviceConfig {
+        DeviceConfig {
+            name: "test-device".to_string(),
+            ip: "127.0.0.1".to_string(),
+            dry,
+            userinfo_path: None,
+        }
+    }
+
+    struct Harness {
+        _device_api: TestServer,
+        srun_api: TestServer,
+        app: AppContext,
+        state: DeviceState,
+        notifier: Notifier,
+        notify_rx: mpsc::Receiver<NotifyMessage>,
+    }
+
+    impl Harness {
+        async fn new(device_api: TestServer, device: DeviceConfig, threshold: u32) -> Self {
+            let srun_api = fake_srun().await;
+            let mut app = app_context(&device_api, &srun_api, vec![device]).await;
+            app.config.monitor.disconnect_threshold = threshold;
+            let (notifier, notify_rx) = Notifier::channel(16);
+            Self {
+                _device_api: device_api,
+                srun_api,
+                app,
+                state: DeviceState::default(),
+                notifier,
+                notify_rx,
+            }
+        }
+
+        /// Runs one network-status poll and returns the notifications it sent.
+        async fn poll(&mut self) -> Vec<String> {
+            let device = &self.app.config.devices[0];
+            poll_network_status(&self.app, device, &mut self.state, &self.notifier).await;
+
+            let mut sent = Vec::new();
+            while let Ok(message) = self.notify_rx.try_recv() {
+                sent.push(messages::render(&message));
+            }
+            sent
+        }
+    }
+
+    #[tokio::test]
+    async fn relogins_a_line_once_it_reaches_the_threshold() {
+        let device_api = fake_device(
+            json!([
+                {"tag": "wan1", "status": "disconnected", "macaddr": "00:00:00:00:00:01",
+                 "ipaddr": "10.0.0.2", "nic": "eth0"},
+                {"tag": "wan2", "status": "connected", "macaddr": "00:00:00:00:00:02", "nic": "eth1"},
+            ]),
+            ok(r#"{"code":0}"#),
+        )
+        .await;
+        let mut harness = Harness::new(device_api, device(false), 2).await;
+
+        assert!(harness.poll().await.is_empty());
+        assert_eq!(
+            harness.poll().await,
+            [
+                "🔴 <b>test-device</b>: 检测到 1 条线路断线\n  wan1 (00:00:00:00:00:01) [10.0.0.2]: disconnected (连续断线 2次)",
+                "✅ <b>test-device</b>: 重拨完成\n替换: 1/2 条线路\n配置上传: 成功\n新MAC:\n  <code>02:00:00:00:00:00</code>",
+            ]
         );
-        assert_eq!(state.counters.get(&first), Some(&u32::MAX));
+        // The relogin restarts the streak, so the still-offline line has to
+        // reach the threshold again.
+        assert!(harness.poll().await.is_empty());
+        assert_eq!(harness.srun_api.requests_to(RANDOM_LOGIN_PATH).len(), 1);
+    }
 
-        state.reset_device_counters("192.0.2.1");
-        assert!(!state.counters.contains_key(&first));
-        assert_eq!(state.counters.get(&second), Some(&1));
+    #[tokio::test]
+    async fn alerts_once_per_outage_and_reports_the_recovery() {
+        let healthy = Arc::new(AtomicBool::new(false));
+        let device_api = {
+            let healthy = healthy.clone();
+            TestServer::start(move |request| {
+                if !healthy.load(Ordering::SeqCst) {
+                    return ("503 Service Unavailable", "{}".to_string());
+                }
+                match request.path.as_str() {
+                    LOGIN_INFO_PATH => ok(r#"{"code":0,"result":{"sn":"SN-0001"}}"#),
+                    _ => ok(r#"{"totalline":1,"connectedline":1,"multidial":[
+                        {"tag":"wan1","status":"connected","macaddr":"00:00:00:00:00:01"}]}"#),
+                }
+            })
+            .await
+        };
+        let mut harness = Harness::new(device_api, device(false), 1).await;
+
+        assert_eq!(
+            harness.poll().await,
+            ["🔴 <b>test-device</b>: 设备不可达\n原因: 设备返回 HTTP 503"]
+        );
+        assert!(harness.poll().await.is_empty());
+
+        healthy.store(true, Ordering::SeqCst);
+        assert_eq!(
+            harness.poll().await,
+            ["🟢 <b>test-device</b>: 设备已恢复 (断连 1s)"]
+        );
+        assert!(harness.poll().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dry_devices_are_monitored_without_relogin() {
+        let device_api = fake_device(
+            json!([{"tag": "wan1", "status": "disconnected", "macaddr": "00:00:00:00:00:01"}]),
+            ok(r#"{"code":0}"#),
+        )
+        .await;
+        let mut harness = Harness::new(device_api, device(true), 1).await;
+
+        assert!(harness.poll().await.is_empty());
+        assert!(harness.poll().await.is_empty());
+        assert!(harness.srun_api.requests().is_empty());
     }
 }

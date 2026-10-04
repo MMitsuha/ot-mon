@@ -1,6 +1,6 @@
 use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use md5::{Digest as Md5Digest, Md5};
+use md5::{Digest as _, Md5};
 use rand::Rng;
 use rsa::{Oaep, RsaPublicKey, pkcs8::DecodePublicKey};
 use sha1::Sha1;
@@ -17,8 +17,37 @@ LdNEOC+bK2+C9bzz8QIDAQAB
 
 const SIGNING_KEY: &str = "GZdfQTVtx7xib71FqIyWrUhwzqZ55KJo";
 const RANDOM_CHARSET: &[u8] = b"ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678";
+const PASSPHRASE_LEN: usize = 16;
+const OPENSSL_SALT_MAGIC: &[u8] = b"Salted__";
 
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
+
+/// 加密完整的 API 请求
+pub fn encrypt_request(entries: &[NetworkLineEntry]) -> Result<EncryptedRequest> {
+    let passphrase = random_passphrase();
+
+    // JSON 序列化（紧凑格式，与 Python separators=(",",":") 一致）
+    let plaintext = serde_json::to_string(entries)?;
+    let account_info = aes_encrypt_cryptojs(&plaintext, &passphrase);
+    let key = rsa_encrypt(&passphrase)?;
+
+    let nonastr = uuid::Uuid::new_v4().to_string();
+    let timestamp = chrono::Utc::now().timestamp();
+    let sign = generate_sign(&[
+        ("nonastr", &nonastr),
+        ("timestamp", &timestamp.to_string()),
+        ("account_info", &account_info),
+        ("key", &key),
+    ]);
+
+    Ok(EncryptedRequest {
+        nonastr,
+        timestamp,
+        account_info,
+        key,
+        sign,
+    })
+}
 
 /// OpenSSL EVP_BytesToKey (MD5, 1 iteration) — CryptoJS 默认密钥派生
 fn evp_bytes_to_key(password: &[u8], salt: &[u8]) -> ([u8; 32], [u8; 16]) {
@@ -26,11 +55,12 @@ fn evp_bytes_to_key(password: &[u8], salt: &[u8]) -> ([u8; 32], [u8; 16]) {
     let mut block = Vec::new();
 
     while derived.len() < 48 {
-        let mut hasher = Md5::new();
-        hasher.update(&block);
-        hasher.update(password);
-        hasher.update(salt);
-        block = hasher.finalize().to_vec();
+        block = Md5::new()
+            .chain_update(&block)
+            .chain_update(password)
+            .chain_update(salt)
+            .finalize()
+            .to_vec();
         derived.extend_from_slice(&block);
     }
 
@@ -44,104 +74,134 @@ fn evp_bytes_to_key(password: &[u8], salt: &[u8]) -> ([u8; 32], [u8; 16]) {
 /// AES-256-CBC 加密 (CryptoJS OpenSSL 格式: Base64("Salted__" + salt + ciphertext))
 fn aes_encrypt_cryptojs(plaintext: &str, passphrase: &str) -> String {
     let salt: [u8; 8] = rand::rng().random();
-    let (key, iv) = evp_bytes_to_key(passphrase.as_bytes(), &salt);
+    aes_encrypt_cryptojs_with_salt(plaintext, passphrase, &salt)
+}
 
-    let plaintext_bytes = plaintext.as_bytes();
-    // PKCS7 padding: 需要分配足够空间
-    let padded_len = (plaintext_bytes.len() / 16 + 1) * 16;
-    let mut buf = vec![0u8; padded_len];
-    buf[..plaintext_bytes.len()].copy_from_slice(plaintext_bytes);
-
+fn aes_encrypt_cryptojs_with_salt(plaintext: &str, passphrase: &str, salt: &[u8; 8]) -> String {
+    let (key, iv) = evp_bytes_to_key(passphrase.as_bytes(), salt);
     let ciphertext = Aes256CbcEnc::new(&key.into(), &iv.into())
-        .encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext_bytes.len())
-        .expect("AES 加密失败");
+        .encrypt_padded_vec_mut::<Pkcs7>(plaintext.as_bytes());
 
-    // "Salted__" + salt + ciphertext
-    let mut result = Vec::with_capacity(8 + 8 + ciphertext.len());
-    result.extend_from_slice(b"Salted__");
-    result.extend_from_slice(&salt);
-    result.extend_from_slice(ciphertext);
-
-    BASE64.encode(&result)
+    BASE64.encode([OPENSSL_SALT_MAGIC, &salt[..], &ciphertext].concat())
 }
 
 /// RSA-OAEP (SHA-1) 加密
 fn rsa_encrypt(plaintext: &str) -> Result<String> {
     let public_key = RsaPublicKey::from_public_key_pem(RSA_PUBLIC_KEY_PEM)
-        .map_err(|e| OtMonError::Config(format!("RSA 公钥解析失败: {e}")))?;
+        .map_err(|e| OtMonError::Crypto(format!("RSA 公钥解析失败: {e}")))?;
 
     // rsa crate 用 rand_core 0.6，需要用它自己的 OsRng
-    let mut rng = rsa::rand_core::OsRng;
-    let padding = Oaep::new::<Sha1>();
     let encrypted = public_key
-        .encrypt(&mut rng, padding, plaintext.as_bytes())
-        .map_err(|e| OtMonError::Config(format!("RSA 加密失败: {e}")))?;
+        .encrypt(
+            &mut rsa::rand_core::OsRng,
+            Oaep::new::<Sha1>(),
+            plaintext.as_bytes(),
+        )
+        .map_err(|e| OtMonError::Crypto(format!("RSA 加密失败: {e}")))?;
 
-    Ok(BASE64.encode(&encrypted))
+    Ok(BASE64.encode(encrypted))
 }
 
-/// 生成 16 字符随机口令
+/// 生成随机口令 (字符集与设备前端一致)
 fn random_passphrase() -> String {
     let mut rng = rand::rng();
-    (0..16)
-        .map(|_| {
-            let idx = rng.random_range(0..RANDOM_CHARSET.len());
-            RANDOM_CHARSET[idx] as char
-        })
+    (0..PASSPHRASE_LEN)
+        .map(|_| RANDOM_CHARSET[rng.random_range(0..RANDOM_CHARSET.len())] as char)
         .collect()
 }
 
 /// MD5 签名: 参数按 key 排序 → "k1=v1&k2=v2&key=SIGNING_KEY" → MD5
 fn generate_sign(params: &[(&str, &str)]) -> String {
-    let mut sorted: Vec<_> = params.to_vec();
-    sorted.sort_by_key(|&(k, _)| k);
+    let mut sorted = params.to_vec();
+    sorted.sort_by_key(|&(name, _)| name);
 
-    let mut parts: Vec<String> = sorted
+    let mut sign_str: String = sorted
         .iter()
-        .filter(|&&(k, _)| k != "sign")
-        .map(|&(k, v)| format!("{k}={v}"))
+        .filter(|&&(name, _)| name != "sign")
+        .map(|(name, value)| format!("{name}={value}&"))
         .collect();
-    parts.push(format!("key={SIGNING_KEY}"));
+    sign_str.push_str("key=");
+    sign_str.push_str(SIGNING_KEY);
 
-    let sign_str = parts.join("&");
-    let digest = Md5::digest(sign_str.as_bytes());
-    format!("{:x}", digest)
+    format!("{:x}", Md5::digest(sign_str.as_bytes()))
 }
 
-/// 加密完整的 API 请求
-pub fn encrypt_request(entries: &[NetworkLineEntry]) -> Result<EncryptedRequest> {
-    let passphrase = random_passphrase();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::types::NetworkLineMinimal;
 
-    // JSON 序列化（紧凑格式，与 Python separators=(",",":") 一致）
-    let plaintext = serde_json::to_string(entries)?;
+    // Vectors produced independently with OpenSSL 3:
+    //   openssl enc -aes-256-cbc -md md5 -S 0001020304050607 -pass pass:ABCDEFGHJKMNPQRS -P
+    const PASSPHRASE: &str = "ABCDEFGHJKMNPQRS";
+    const SALT: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+    const PLAINTEXT: &str =
+        r#"[{"vlanid":0,"nic":"eth1","macaddr":"02:11:22:33:44:55","qinq":""}]"#;
 
-    // AES 加密
-    let account_info = aes_encrypt_cryptojs(&plaintext, &passphrase);
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
 
-    // RSA 加密口令
-    let encrypted_key = rsa_encrypt(&passphrase)?;
+    #[test]
+    fn derives_the_openssl_md5_key_and_iv() {
+        let (key, iv) = evp_bytes_to_key(PASSPHRASE.as_bytes(), &SALT);
+        assert_eq!(
+            hex(&key),
+            "4d7466b4e44942eec5bf04b28de228eb25608a7ead69cb89b996c447d191982c"
+        );
+        assert_eq!(hex(&iv), "5469227d4d143b9c103b84f0d45107cd");
+    }
 
-    // nonce + timestamp
-    let nonastr = uuid::Uuid::new_v4().to_string();
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    #[test]
+    fn produces_the_cryptojs_salted_envelope() {
+        assert_eq!(
+            aes_encrypt_cryptojs_with_salt(PLAINTEXT, PASSPHRASE, &SALT),
+            "U2FsdGVkX18AAQIDBAUGB5m4mvs0q9UpWrSGoc5HfUdhl+JFAKOLsHnaTeD2xd3e1EE/\
+             l+/PG+HBsCi9EjHMz/Svcr8m87zWaQftLw8RxdziI58s47rk2p1OtKehM0F9"
+        );
+    }
 
-    // MD5 签名
-    let ts_str = timestamp.to_string();
-    let sign = generate_sign(&[
-        ("nonastr", &nonastr),
-        ("timestamp", &ts_str),
-        ("account_info", &account_info),
-        ("key", &encrypted_key),
-    ]);
+    #[test]
+    fn signs_sorted_parameters_with_the_static_key() {
+        // md5("account_info=A&key=K&nonastr=N&timestamp=1700000000&key=<SIGNING_KEY>")
+        let sign = generate_sign(&[
+            ("nonastr", "N"),
+            ("timestamp", "1700000000"),
+            ("account_info", "A"),
+            ("key", "K"),
+        ]);
+        assert_eq!(sign, "d8db3d49b3a0e62c0be6d0be7ea50fdd");
+    }
 
-    Ok(EncryptedRequest {
-        nonastr,
-        timestamp,
-        account_info,
-        key: encrypted_key,
-        sign,
-    })
+    #[test]
+    fn passphrases_use_the_device_charset() {
+        let passphrase = random_passphrase();
+        assert_eq!(passphrase.len(), 16);
+        assert!(
+            passphrase
+                .bytes()
+                .all(|byte| RANDOM_CHARSET.contains(&byte))
+        );
+    }
+
+    #[test]
+    fn encrypted_request_is_signed_over_its_own_fields() {
+        let entries = [NetworkLineMinimal::new("eth1", "02:11:22:33:44:55").into()];
+        let request = encrypt_request(&entries).unwrap();
+
+        let timestamp = request.timestamp.to_string();
+        assert_eq!(
+            request.sign,
+            generate_sign(&[
+                ("nonastr", &request.nonastr),
+                ("timestamp", &timestamp),
+                ("account_info", &request.account_info),
+                ("key", &request.key),
+            ])
+        );
+        assert!(request.account_info.starts_with("U2FsdGVkX1"));
+        // RSA-1024 OAEP output is always one 128-byte block.
+        assert_eq!(BASE64.decode(&request.key).unwrap().len(), 128);
+        assert!(uuid::Uuid::parse_str(&request.nonastr).is_ok());
+    }
 }

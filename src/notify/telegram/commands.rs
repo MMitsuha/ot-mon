@@ -1,9 +1,10 @@
-use crate::monitor::relogin;
+use super::{send_html, send_text};
+use crate::context::AppContext;
+use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
 use crate::notify::messages;
 use crate::notify::telegram::state::BotState;
 use std::sync::Arc;
 use teloxide::prelude::*;
-use teloxide::types::ParseMode;
 use teloxide::utils::command::BotCommands;
 
 #[derive(BotCommands, Clone)]
@@ -30,7 +31,7 @@ pub async fn dispatch(
         tracing::warn!(
             chat_id = chat.0,
             allowed_chat_id = state.allowed_chat_id.0,
-            "忽略来自未授权会话的 Telegram 命令"
+            "⚠️ 忽略来自未授权会话的 Telegram 命令"
         );
         return Ok(());
     }
@@ -40,9 +41,13 @@ pub async fn dispatch(
             bot.send_message(chat, Command::descriptions().to_string())
                 .await?;
         }
-        Command::Status => handle_status(&bot, chat, &state).await,
-        Command::Relogin(name) => handle_relogin(&bot, chat, &state, &name).await,
-        Command::ReloginAll(name) => handle_relogin_all(&bot, chat, &state, &name).await,
+        Command::Status => handle_status(&bot, chat, &state.app).await,
+        Command::Relogin(name) => {
+            handle_relogin(&bot, chat, &state.app, ReloginScope::Disconnected, &name).await
+        }
+        Command::ReloginAll(name) => {
+            handle_relogin(&bot, chat, &state.app, ReloginScope::All, &name).await
+        }
     }
     Ok(())
 }
@@ -51,187 +56,100 @@ fn chat_is_authorized(chat: ChatId, allowed_chat: ChatId) -> bool {
     chat == allowed_chat
 }
 
-async fn handle_status(bot: &Bot, chat: ChatId, state: &BotState) {
+async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
     let mut statuses = Vec::new();
-    for device in &state.config.devices {
-        match state.device_client.get_pppoe_status(&device.ip).await {
+    for device in &app.config.devices {
+        match app.device_client.get_pppoe_status(&device.ip).await {
             Ok(status) => statuses.push((device.name.clone(), status)),
-            Err(e) => {
-                let _ = bot
-                    .send_message(chat, format!("⚠️ 获取 {} 状态失败: {e}", device.name))
-                    .await;
+            Err(error) => {
+                send_html(
+                    bot,
+                    chat,
+                    messages::format_status_failure(&device.name, &error),
+                )
+                .await
             }
         }
     }
     if !statuses.is_empty() {
-        let reports = messages::format_status_report(&statuses);
-        for report in reports {
-            let _ = bot
-                .send_message(chat, report)
-                .parse_mode(ParseMode::Html)
-                .await;
+        for report in messages::format_status_report(&statuses) {
+            send_html(bot, chat, report).await;
         }
     }
 }
 
-async fn handle_relogin(bot: &Bot, chat: ChatId, state: &BotState, device_name: &str) {
+/// Relogins one named device, or every non-dry device when no name is given.
+async fn handle_relogin(
+    bot: &Bot,
+    chat: ChatId,
+    app: &AppContext,
+    scope: ReloginScope<'_>,
+    device_name: &str,
+) {
     let device_name = device_name.trim();
 
-    // 指定了设备名: 只重拨该设备的断线
-    if !device_name.is_empty() {
-        let device = state
-            .config
-            .devices
-            .iter()
-            .find(|d| d.name == device_name && !d.dry);
-        let Some(device) = device else {
-            let names: Vec<_> = state
-                .config
-                .devices
-                .iter()
-                .filter(|d| !d.dry)
-                .map(|d| d.name.as_str())
-                .collect();
-            let _ = bot
-                .send_message(
-                    chat,
-                    format!("未找到设备 \"{device_name}\"，可用: {}", names.join(", ")),
-                )
-                .await;
-            return;
-        };
-
-        let _ = bot
-            .send_message(chat, format!("🔄 开始重拨 {} 的断线...", device.name))
-            .await;
-
-        let summary = relogin::relogin_disconnected(
-            device,
-            &state.device_client,
-            &state.srun,
-            &state.mongo,
-            relogin::ReloginTrigger::Manual,
-        )
-        .await;
-
-        let text = messages::format_relogin_summary(&summary);
-        let _ = bot
-            .send_message(chat, text)
-            .parse_mode(ParseMode::Html)
-            .await;
+    if device_name.is_empty() {
+        send_text(bot, chat, start_message(scope, None)).await;
+        let summaries = relogin::relogin_fleet(app, scope, ReloginTrigger::Manual).await;
+        send_html(bot, chat, messages::format_manual_complete(&summaries)).await;
         return;
     }
 
-    // 未指定设备名: 扫描所有非 dry 设备并重拨断线
-    let _ = bot.send_message(chat, "🔄 开始扫描所有设备的断线...").await;
+    let Some(device) = app
+        .config
+        .relogin_devices()
+        .find(|device| device.name == device_name)
+    else {
+        let names: Vec<_> = app
+            .config
+            .relogin_devices()
+            .map(|device| device.name.as_str())
+            .collect();
+        let reply = format!("未找到设备 \"{device_name}\"，可用: {}", names.join(", "));
+        send_text(bot, chat, reply).await;
+        return;
+    };
 
-    let mut summaries = Vec::new();
-    for device in &state.config.devices {
-        if device.dry {
-            continue;
-        }
-        let summary = relogin::relogin_disconnected(
-            device,
-            &state.device_client,
-            &state.srun,
-            &state.mongo,
-            relogin::ReloginTrigger::Manual,
-        )
-        .await;
-        summaries.push(summary);
-    }
-
-    if !summaries.is_empty() {
-        let text = messages::format_manual_complete(&summaries);
-        let _ = bot
-            .send_message(chat, text)
-            .parse_mode(ParseMode::Html)
-            .await;
-    }
+    send_text(bot, chat, start_message(scope, Some(&device.name))).await;
+    let summary = relogin::relogin_device(app, device, scope, ReloginTrigger::Manual).await;
+    send_html(bot, chat, messages::format_relogin_summary(&summary)).await;
 }
 
-async fn handle_relogin_all(bot: &Bot, chat: ChatId, state: &BotState, device_name: &str) {
-    let device_name = device_name.trim();
-
-    // 指定了设备名: 只对该设备做全量重拨
-    if !device_name.is_empty() {
-        let device = state
-            .config
-            .devices
-            .iter()
-            .find(|d| d.name == device_name && !d.dry);
-        let Some(device) = device else {
-            let names: Vec<_> = state
-                .config
-                .devices
-                .iter()
-                .filter(|d| !d.dry)
-                .map(|d| d.name.as_str())
-                .collect();
-            let _ = bot
-                .send_message(
-                    chat,
-                    format!("未找到设备 \"{device_name}\"，可用: {}", names.join(", ")),
-                )
-                .await;
-            return;
-        };
-
-        let _ = bot
-            .send_message(chat, format!("🔄 开始全量重拨 {}...", device.name))
-            .await;
-
-        let summary = relogin::relogin_all(
-            device,
-            &state.device_client,
-            &state.srun,
-            &state.mongo,
-            relogin::ReloginTrigger::Manual,
-        )
-        .await;
-
-        let text = messages::format_relogin_summary(&summary);
-        let _ = bot
-            .send_message(chat, text)
-            .parse_mode(ParseMode::Html)
-            .await;
-        return;
+fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
+    match (scope, device_name) {
+        (ReloginScope::All, Some(name)) => format!("🔄 开始全量重拨 {name}..."),
+        (ReloginScope::All, None) => "🔄 开始全量重拨...".to_string(),
+        (_, Some(name)) => format!("🔄 开始重拨 {name} 的断线..."),
+        (_, None) => "🔄 开始扫描所有设备的断线...".to_string(),
     }
-
-    // 未指定设备名: 对所有非 dry 设备做全量重拨
-    let _ = bot.send_message(chat, "🔄 开始全量重拨...").await;
-
-    let mut summaries = Vec::new();
-    for device in &state.config.devices {
-        if device.dry {
-            continue;
-        }
-        let summary = relogin::relogin_all(
-            device,
-            &state.device_client,
-            &state.srun,
-            &state.mongo,
-            relogin::ReloginTrigger::Manual,
-        )
-        .await;
-        summaries.push(summary);
-    }
-
-    let text = messages::format_manual_complete(&summaries);
-    let _ = bot
-        .send_message(chat, text)
-        .parse_mode(ParseMode::Html)
-        .await;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::chat_is_authorized;
+    use super::{chat_is_authorized, start_message};
+    use crate::monitor::relogin::ReloginScope;
     use teloxide::types::ChatId;
 
     #[test]
     fn only_the_configured_chat_can_issue_commands() {
         assert!(chat_is_authorized(ChatId(-100123), ChatId(-100123)));
         assert!(!chat_is_authorized(ChatId(123), ChatId(-100123)));
+    }
+
+    #[test]
+    fn start_messages_name_the_relogin_kind_and_target() {
+        assert_eq!(
+            start_message(ReloginScope::Disconnected, Some("设备1")),
+            "🔄 开始重拨 设备1 的断线..."
+        );
+        assert_eq!(
+            start_message(ReloginScope::Disconnected, None),
+            "🔄 开始扫描所有设备的断线..."
+        );
+        assert_eq!(
+            start_message(ReloginScope::All, Some("设备1")),
+            "🔄 开始全量重拨 设备1..."
+        );
+        assert_eq!(start_message(ReloginScope::All, None), "🔄 开始全量重拨...");
     }
 }
