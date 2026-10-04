@@ -24,6 +24,7 @@
   --chart-axis: #555;
   --chart-tick: #888;
   --chart-gap: #333;
+  --chart-gap-border: #2a2a2a;
   --chart-tooltip-bg: #111;
   --chart-tooltip-border: #333;
 
@@ -38,6 +39,7 @@
   --color-disk-wawait: #ef4444;
   --color-disk-svctm: #10b981;
   --color-disk-util: #06b6d4;
+  --color-disk-space: #ec4899;
 }
 
 body {

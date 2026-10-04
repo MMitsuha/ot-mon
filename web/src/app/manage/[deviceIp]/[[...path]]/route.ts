@@ -3,6 +3,7 @@ import { DeviceAccessError, getDeviceProxyContext } from "@/lib/device-auth";
 import {
   buildManageBasePath,
   buildProxyResponseHeaders,
+  buildUpstreamHeaders,
   buildUpstreamUrl,
   isRewritableContentType,
   rewriteTextResponse,
@@ -20,38 +21,13 @@ type RouteContext = {
   }>;
 };
 
-const FORWARDED_REQUEST_HEADERS = [
-  "accept",
-  "accept-language",
-  "cache-control",
-  "content-type",
-  "pragma",
-  "user-agent",
-  "x-requested-with",
-] as const;
-
-function buildUpstreamHeaders(
-  request: NextRequest,
-  deviceOrigin: string,
-  siteCookie: string,
-): Headers {
-  const headers = new Headers();
-
-  for (const name of FORWARDED_REQUEST_HEADERS) {
-    const value = request.headers.get(name);
-    if (value) {
-      headers.set(name, value);
-    }
-  }
-
-  headers.set("cookie", `site_cookie=${siteCookie}`);
-  // Avoid compression where possible. Fetch transparently decodes encoded
-  // responses, so preserving the upstream representation headers is unsafe.
-  headers.set("accept-encoding", "identity");
-  headers.set("origin", deviceOrigin);
-  headers.set("referer", `${deviceOrigin}/`);
-
-  return headers;
+function plainTextResponse(message: string, status: number): NextResponse {
+  return new NextResponse(message, {
+    status,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+    },
+  });
 }
 
 async function proxyToDevice(
@@ -67,12 +43,7 @@ async function proxyToDevice(
     const status = error instanceof DeviceAccessError ? error.status : 500;
     const message =
       error instanceof Error ? error.message : "设备反代初始化失败";
-    return new NextResponse(message, {
-      status,
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-      },
-    });
+    return plainTextResponse(message, status);
   }
   const manageBasePath = buildManageBasePath(proxyContext.deviceIp);
 
@@ -87,7 +58,7 @@ async function proxyToDevice(
     upstreamResponse = await fetch(upstreamUrl, {
       method: request.method,
       headers: buildUpstreamHeaders(
-        request,
+        request.headers,
         proxyContext.deviceOrigin,
         proxyContext.siteCookie,
       ),
@@ -100,14 +71,9 @@ async function proxyToDevice(
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch (error) {
-    return new NextResponse(
+    return plainTextResponse(
       `访问设备 ${proxyContext.deviceIp} 失败: ${String(error)}`,
-      {
-        status: 502,
-        headers: {
-          "content-type": "text/plain; charset=utf-8",
-        },
-      },
+      502,
     );
   }
 

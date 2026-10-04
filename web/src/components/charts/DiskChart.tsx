@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useId, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   Area,
   CartesianGrid,
@@ -15,18 +15,21 @@ import {
   YAxis,
 } from "recharts";
 import {
+  AVERAGE_LINE_PROPS,
   buildTimeSeries,
+  CHART_GRID_PROPS,
   CHART_MARGIN,
   CHART_RIGHT_GUTTER_WIDTH,
   CHART_Y_AXIS_WIDTH,
-  formatTickTime,
-  formatTooltipTime,
-  GAP_PATTERN_PROPS,
-  TOOLTIP_STYLE,
+  chartAxisProps,
+  GAP_AREA_PROPS,
+  timeAxisProps,
+  TOOLTIP_PROPS,
 } from "@/lib/chart";
 import { formatKbps, formatMs, formatPercent } from "@/lib/format";
 import { averageBy, usagePercent } from "@/lib/metrics";
 import type { DiskDataPoint } from "@/lib/types";
+import { AreaGradient, GapPattern, useChartId } from "./ChartDefs";
 import EmptyChart from "./EmptyChart";
 
 interface DiskChartProps {
@@ -49,7 +52,7 @@ const SERIES = [
   {
     key: "rkbs",
     label: "Read",
-    color: "#0ea5e9",
+    color: "var(--color-disk-read)",
     axis: "left",
     type: "area",
     defaultOn: true,
@@ -60,7 +63,7 @@ const SERIES = [
   {
     key: "wkbs",
     label: "Write",
-    color: "#8b5cf6",
+    color: "var(--color-disk-write)",
     axis: "left",
     type: "area",
     defaultOn: true,
@@ -71,7 +74,7 @@ const SERIES = [
   {
     key: "rAwait",
     label: "R Await",
-    color: "#f59e0b",
+    color: "var(--color-disk-rawait)",
     axis: "right",
     type: "line",
     defaultOn: false,
@@ -82,7 +85,7 @@ const SERIES = [
   {
     key: "wAwait",
     label: "W Await",
-    color: "#ef4444",
+    color: "var(--color-disk-wawait)",
     axis: "right",
     type: "line",
     defaultOn: false,
@@ -93,7 +96,7 @@ const SERIES = [
   {
     key: "svctm",
     label: "Svctm",
-    color: "#10b981",
+    color: "var(--color-disk-svctm)",
     axis: "right",
     type: "line",
     defaultOn: false,
@@ -104,7 +107,7 @@ const SERIES = [
   {
     key: "util",
     label: "Util %",
-    color: "#06b6d4",
+    color: "var(--color-disk-util)",
     axis: "right2",
     type: "line",
     defaultOn: false,
@@ -115,7 +118,7 @@ const SERIES = [
   {
     key: "usedPct",
     label: "Space %",
-    color: "#ec4899",
+    color: "var(--color-disk-space)",
     axis: "right2",
     type: "line",
     defaultOn: false,
@@ -138,7 +141,7 @@ export default function DiskChart({ data, hours }: DiskChartProps) {
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(
     () => new Set(SERIES.filter((s) => !s.defaultOn).map((s) => s.key)),
   );
-  const chartId = useId().replace(/:/g, "");
+  const chartId = useChartId();
 
   const toggleSeries = useCallback((key: string) => {
     setHiddenSeries((prev) => {
@@ -149,13 +152,7 @@ export default function DiskChart({ data, hours }: DiskChartProps) {
     });
   }, []);
 
-  const {
-    points: chartData,
-    gaps,
-    domainMin,
-    domainMax,
-    ticks,
-  } = useMemo(
+  const timeSeries = useMemo(
     () =>
       buildTimeSeries<DiskDataPoint, ChartPoint>(
         data,
@@ -200,59 +197,42 @@ export default function DiskChart({ data, hours }: DiskChartProps) {
     [data],
   );
 
-  if (chartData.length === 0) return <EmptyChart />;
+  if (timeSeries.points.length === 0) return <EmptyChart />;
+
+  const gapPatternId = `dgap-${chartId}`;
 
   return (
     <ResponsiveContainer width="100%" height={220}>
-      <ComposedChart data={chartData} margin={CHART_MARGIN}>
+      <ComposedChart data={timeSeries.points} margin={CHART_MARGIN}>
         <defs>
           {SERIES.filter((series) => series.type === "area").map((series) => (
-            <linearGradient
+            <AreaGradient
               key={series.key}
               id={`dg-${series.key}-${chartId}`}
-              x1="0"
-              y1="0"
-              x2="0"
-              y2="1"
-            >
-              <stop offset="0%" stopColor={series.color} stopOpacity={0.25} />
-              <stop offset="100%" stopColor={series.color} stopOpacity={0} />
-            </linearGradient>
+              color={series.color}
+              opacity={0.25}
+            />
           ))}
-          <pattern id={`dgap-${chartId}`} {...GAP_PATTERN_PROPS}>
-            <line x1="0" y1="0" x2="0" y2="6" stroke="#333" strokeWidth="1.5" />
-          </pattern>
+          <GapPattern id={gapPatternId} />
         </defs>
-        <CartesianGrid strokeDasharray="3 3" stroke="#222" vertical={false} />
-        <XAxis
-          dataKey="ts"
-          type="number"
-          scale="time"
-          domain={[domainMin, domainMax]}
-          ticks={ticks}
-          tickFormatter={(timestamp) => formatTickTime(timestamp, hours)}
-          stroke="#555"
-          tick={{ fill: "#888", fontSize: 11 }}
-        />
+        <CartesianGrid {...CHART_GRID_PROPS} />
+        <XAxis {...timeAxisProps(timeSeries, hours)} {...chartAxisProps(11)} />
         <YAxis
           yAxisId="left"
           tickFormatter={formatKbps}
-          stroke="#555"
-          tick={{ fill: "#888", fontSize: 11 }}
+          {...chartAxisProps(11)}
           width={CHART_Y_AXIS_WIDTH}
         />
         <YAxis
           yAxisId="right"
           orientation="right"
           tickFormatter={formatMs}
-          stroke="#555"
-          tick={{ fill: "#888", fontSize: 11 }}
+          {...chartAxisProps(11)}
           width={CHART_RIGHT_GUTTER_WIDTH}
         />
         <YAxis yAxisId="right2" hide domain={[0, 100]} />
         <Tooltip
-          contentStyle={TOOLTIP_STYLE}
-          labelFormatter={(l) => formatTooltipTime(Number(l))}
+          {...TOOLTIP_PROPS}
           formatter={(value, name) =>
             tooltipFormatter(Number(value), String(name))
           }
@@ -308,7 +288,7 @@ export default function DiskChart({ data, hours }: DiskChartProps) {
                       />
                       <span
                         style={{
-                          color: isHidden ? "#555" : s.color,
+                          color: isHidden ? "var(--text-dim)" : s.color,
                           textDecoration: isHidden ? "line-through" : "none",
                         }}
                       >
@@ -322,16 +302,14 @@ export default function DiskChart({ data, hours }: DiskChartProps) {
           )}
         />
         {/* Gap areas */}
-        {gaps.map((gap) => (
+        {timeSeries.gaps.map((gap) => (
           <ReferenceArea
             key={`gap-${gap.x1}-${gap.x2}`}
             x1={gap.x1}
             x2={gap.x2}
             yAxisId="right2"
-            fill={`url(#dgap-${chartId})`}
-            fillOpacity={1}
-            stroke="#2a2a2a"
-            strokeDasharray="4 2"
+            fill={`url(#${gapPatternId})`}
+            {...GAP_AREA_PROPS}
           />
         ))}
         {/* Average reference lines */}
@@ -343,8 +321,7 @@ export default function DiskChart({ data, hours }: DiskChartProps) {
               yAxisId={series.axis}
               y={average}
               stroke={series.color}
-              strokeDasharray="6 4"
-              strokeOpacity={0.5}
+              {...AVERAGE_LINE_PROPS}
               label={{
                 value: `Avg ${series.formatter(average)}`,
                 fill: series.color,

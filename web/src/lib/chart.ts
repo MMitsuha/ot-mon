@@ -1,3 +1,6 @@
+import type { XAxisProps } from "recharts";
+import { getBucketMinutes } from "@/lib/time-range";
+
 export interface Gap {
   x1: number;
   x2: number;
@@ -68,12 +71,9 @@ export function getTickCount(hours: number): number {
   return 7;
 }
 
+/** Spacing between consecutive points, matching the API's aggregation bucket. */
 export function getExpectedIntervalMs(hours: number): number {
-  if (hours <= 1) return 1 * 60_000;
-  if (hours <= 6) return 2 * 60_000;
-  if (hours <= 24) return 5 * 60_000;
-  if (hours <= 168) return 30 * 60_000;
-  return 60 * 60_000;
+  return getBucketMinutes(hours) * 60_000;
 }
 
 /**
@@ -170,16 +170,52 @@ export function computeDomain(
   };
 }
 
-export const TOOLTIP_STYLE = {
-  backgroundColor: "var(--chart-tooltip-bg)",
-  border: "1px solid var(--chart-tooltip-border)",
-  borderRadius: 8,
-  color: "var(--text-primary)",
+// Shared Recharts configuration. Spread these onto the Recharts elements
+// themselves; the elements must stay direct children of their chart.
+
+export const CHART_GRID_PROPS = {
+  strokeDasharray: "3 3",
+  stroke: "var(--chart-grid)",
+  vertical: false,
 } as const;
 
-export const GAP_PATTERN_PROPS = {
-  width: 6,
-  height: 6,
-  patternUnits: "userSpaceOnUse" as const,
-  patternTransform: "rotate(45)",
-};
+export function chartAxisProps(fontSize: number) {
+  return {
+    stroke: "var(--chart-axis)",
+    tick: { fill: "var(--chart-tick)", fontSize },
+  };
+}
+
+/** A time X axis spanning a series' domain, labelled for the selected range. */
+export function timeAxisProps(domain: ChartDomain, hours: number): XAxisProps {
+  return {
+    dataKey: "ts",
+    type: "number",
+    scale: "time",
+    domain: [domain.domainMin, domain.domainMax],
+    ticks: domain.ticks,
+    tickFormatter: (timestamp: number) => formatTickTime(timestamp, hours),
+  };
+}
+
+export const TOOLTIP_PROPS = {
+  contentStyle: {
+    backgroundColor: "var(--chart-tooltip-bg)",
+    border: "1px solid var(--chart-tooltip-border)",
+    borderRadius: 8,
+    color: "var(--text-primary)",
+  },
+  labelFormatter: (label: unknown) => formatTooltipTime(Number(label)),
+} as const;
+
+/** Hatched band drawn over a sampling gap; `fill` references a GapPattern. */
+export const GAP_AREA_PROPS = {
+  fillOpacity: 1,
+  stroke: "var(--chart-gap-border)",
+  strokeDasharray: "4 2",
+} as const;
+
+export const AVERAGE_LINE_PROPS = {
+  strokeDasharray: "6 4",
+  strokeOpacity: 0.5,
+} as const;

@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  buildApiUrl,
-  getInterval,
-  parseHistoryQuery,
-  parseYesterdayQuery,
-} from "@/lib/api";
+import { parseHistoryQuery, parseYesterdayQuery } from "@/lib/api";
 
 describe("dashboard API query parsing", () => {
   test("parses a valid history query", () => {
@@ -80,27 +75,5 @@ describe("dashboard API query parsing", () => {
     "start=2026-07-13T00%3A00%3A00Z&end=2026-07-14T00%3A00%3A00Z",
   ])("rejects an invalid yesterday query", (query) => {
     expect(parseYesterdayQuery(new URLSearchParams(query)).ok).toBeFalse();
-  });
-});
-
-describe("dashboard API utilities", () => {
-  test.each([
-    [1, 1],
-    [6, 2],
-    [24, 5],
-    [168, 30],
-    [169, 60],
-    [720, 60],
-  ])("maps %i hours to a %i minute bucket", (hours, interval) => {
-    expect(getInterval(hours)).toBe(interval);
-  });
-
-  test("encodes query values", () => {
-    expect(
-      buildApiUrl("/api/speed", {
-        device: "router&lab:8080",
-        hours: 24,
-      }),
-    ).toBe("/api/speed?device=router%26lab%3A8080&hours=24");
   });
 });

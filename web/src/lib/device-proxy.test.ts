@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildManageBasePath,
   buildProxyResponseHeaders,
+  buildUpstreamHeaders,
   buildUpstreamUrl,
   isRewritableContentType,
   rewriteLocationHeader,
@@ -70,6 +71,40 @@ describe("device proxy paths", () => {
     expect(headers.get("x-upstream-private")).toBeNull();
     expect(headers.get("location")).toBe(`${BASE}/login`);
     expect(headers.get("x-device")).toBe("router");
+  });
+
+  test("forwards only allowlisted browser headers upstream", () => {
+    const headers = buildUpstreamHeaders(
+      new Headers({
+        accept: "text/html",
+        "accept-language": "zh-CN",
+        "user-agent": "browser",
+        "x-requested-with": "XMLHttpRequest",
+        authorization: "Basic secret",
+        cookie: "ot_mon_session=token",
+        "x-forwarded-for": "192.168.1.20",
+        "accept-encoding": "gzip, br",
+      }),
+      ORIGIN,
+      "device-jwt",
+    );
+
+    expect(headers.get("accept")).toBe("text/html");
+    expect(headers.get("accept-language")).toBe("zh-CN");
+    expect(headers.get("user-agent")).toBe("browser");
+    expect(headers.get("x-requested-with")).toBe("XMLHttpRequest");
+    expect(headers.get("authorization")).toBeNull();
+    expect(headers.get("x-forwarded-for")).toBeNull();
+    // Dashboard credentials never reach the device; it gets its own cookie.
+    expect(headers.get("cookie")).toBe("site_cookie=device-jwt");
+  });
+
+  test("presents upstream requests as same-origin and uncompressed", () => {
+    const headers = buildUpstreamHeaders(new Headers(), ORIGIN, "device-jwt");
+
+    expect(headers.get("accept-encoding")).toBe("identity");
+    expect(headers.get("origin")).toBe(ORIGIN);
+    expect(headers.get("referer")).toBe(`${ORIGIN}/`);
   });
 
   test("removes stale representation headers after Fetch decoding", () => {

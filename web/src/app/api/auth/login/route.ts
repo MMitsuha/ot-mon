@@ -1,10 +1,10 @@
 import { type NextRequest, NextResponse } from "next/server";
 import {
-  AUTH_COOKIE_NAME,
-  connectionUsesHttps,
   createSessionToken,
   credentialsAreValid,
+  NO_STORE_HEADERS,
   readWebAuthConfig,
+  sessionCookie,
   WebAuthConfigurationError,
 } from "@/lib/web-auth";
 
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 function jsonError(message: string, status: number): NextResponse {
   return NextResponse.json(
     { error: message },
-    { status, headers: { "cache-control": "no-store" } },
+    { status, headers: NO_STORE_HEADERS },
   );
 }
 
@@ -57,19 +57,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const response = NextResponse.json(
     { ok: true },
-    { headers: { "cache-control": "no-store" } },
+    { headers: NO_STORE_HEADERS },
   );
   response.cookies.set({
-    name: AUTH_COOKIE_NAME,
-    value: createSessionToken(config),
-    httpOnly: true,
-    secure: connectionUsesHttps(
-      request.nextUrl.protocol,
-      request.headers.get("x-forwarded-proto"),
+    ...sessionCookie(
+      request,
+      createSessionToken(config),
+      config.sessionTtlSeconds,
     ),
-    sameSite: "lax",
-    path: "/",
-    maxAge: config.sessionTtlSeconds,
     priority: "high",
   });
   return response;

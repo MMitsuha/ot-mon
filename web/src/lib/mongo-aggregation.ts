@@ -18,3 +18,60 @@ export function objectToArrayOrEmpty(input: unknown) {
     },
   } as const;
 }
+
+/** Truncates `date` to the start of its `binSize`-minute bucket. */
+export function minuteBucket(binSize: number, date: unknown = "$timestamp") {
+  return {
+    $dateTrunc: {
+      date,
+      unit: "minute",
+      binSize,
+    },
+  } as const;
+}
+
+/** Renders a date as the ISO-8601 UTC string carried by the dashboard DTOs. */
+export function isoTimestamp(date: unknown) {
+  return {
+    $dateToString: {
+      format: "%Y-%m-%dT%H:%M:%S.000Z",
+      date,
+    },
+  } as const;
+}
+
+/** Reads `field` from each `{ k, v }` pair of an objectToArrayOrEmpty result. */
+function entryValues(entries: string, field: string) {
+  return {
+    $map: {
+      input: entries,
+      as: "d",
+      in: toDoubleOrZero(`$$d.v.${field}`),
+    },
+  } as const;
+}
+
+export function sumOfEntries(entries: string, field: string) {
+  return { $sum: entryValues(entries, field) } as const;
+}
+
+export function maxOfEntries(entries: string, field: string) {
+  return { $max: entryValues(entries, field) } as const;
+}
+
+/** `part / total` in percent with one decimal; a total below one counts as one. */
+export function roundedPercent(part: unknown, total: unknown) {
+  return {
+    $round: [
+      {
+        $multiply: [{ $divide: [part, { $max: [total, 1] }] }, 100],
+      },
+      1,
+    ],
+  } as const;
+}
+
+/** Rounds `input` to `places` decimals, treating a missing value as zero. */
+export function roundOrZero(input: unknown, places: number) {
+  return { $round: [{ $ifNull: [input, 0] }, places] } as const;
+}

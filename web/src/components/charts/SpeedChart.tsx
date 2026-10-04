@@ -13,17 +13,23 @@ import {
   YAxis,
 } from "recharts";
 import {
+  AVERAGE_LINE_PROPS,
   buildTimeSeries,
+  CHART_GRID_PROPS,
   CHART_MARGIN_WITH_RIGHT_GUTTER,
   CHART_Y_AXIS_WIDTH,
-  formatTickTime,
-  formatTooltipTime,
-  GAP_PATTERN_PROPS,
-  TOOLTIP_STYLE,
+  chartAxisProps,
+  GAP_AREA_PROPS,
+  timeAxisProps,
+  TOOLTIP_PROPS,
 } from "@/lib/chart";
 import { formatSpeed } from "@/lib/format";
 import type { SpeedDataPoint } from "@/lib/types";
+import { AreaGradient, GapPattern, useChartId } from "./ChartDefs";
 import EmptyChart from "./EmptyChart";
+
+const DOWNLOAD_COLOR = "var(--color-download)";
+const UPLOAD_COLOR = "var(--color-upload)";
 
 interface SpeedChartProps {
   data: SpeedDataPoint[];
@@ -46,13 +52,8 @@ export default function SpeedChart({
   hours,
   fullscreen,
 }: SpeedChartProps) {
-  const {
-    points: chartData,
-    gaps,
-    domainMin,
-    domainMax,
-    ticks,
-  } = useMemo(
+  const chartId = useChartId();
+  const timeSeries = useMemo(
     () =>
       buildTimeSeries<SpeedDataPoint, ChartPoint>(
         data,
@@ -71,69 +72,51 @@ export default function SpeedChart({
     [data, hours],
   );
 
-  if (chartData.length === 0) return <EmptyChart large />;
+  if (timeSeries.points.length === 0) return <EmptyChart large />;
+
+  const downFillId = `speed-down-${chartId}`;
+  const upFillId = `speed-up-${chartId}`;
+  const gapPatternId = `speed-gap-${chartId}`;
 
   return (
     <ResponsiveContainer width="100%" height={fullscreen ? "100%" : 320}>
-      <AreaChart data={chartData} margin={CHART_MARGIN_WITH_RIGHT_GUTTER}>
+      <AreaChart data={timeSeries.points} margin={CHART_MARGIN_WITH_RIGHT_GUTTER}>
         <defs>
-          <linearGradient id="downGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#0ea5e9" stopOpacity={0.3} />
-            <stop offset="100%" stopColor="#0ea5e9" stopOpacity={0} />
-          </linearGradient>
-          <linearGradient id="upGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.3} />
-            <stop offset="100%" stopColor="#8b5cf6" stopOpacity={0} />
-          </linearGradient>
-          <pattern id="gapPattern" {...GAP_PATTERN_PROPS}>
-            <line x1="0" y1="0" x2="0" y2="6" stroke="#333" strokeWidth="1.5" />
-          </pattern>
+          <AreaGradient id={downFillId} color={DOWNLOAD_COLOR} opacity={0.3} />
+          <AreaGradient id={upFillId} color={UPLOAD_COLOR} opacity={0.3} />
+          <GapPattern id={gapPatternId} />
         </defs>
-        <CartesianGrid strokeDasharray="3 3" stroke="#222" vertical={false} />
-        <XAxis
-          dataKey="ts"
-          type="number"
-          scale="time"
-          domain={[domainMin, domainMax]}
-          ticks={ticks}
-          tickFormatter={(timestamp) => formatTickTime(timestamp, hours)}
-          stroke="#555"
-          tick={{ fill: "#888", fontSize: 12 }}
-        />
+        <CartesianGrid {...CHART_GRID_PROPS} />
+        <XAxis {...timeAxisProps(timeSeries, hours)} {...chartAxisProps(12)} />
         <YAxis
           tickFormatter={formatSpeed}
-          stroke="#555"
-          tick={{ fill: "#888", fontSize: 12 }}
+          {...chartAxisProps(12)}
           width={CHART_Y_AXIS_WIDTH}
         />
         <Tooltip
-          contentStyle={TOOLTIP_STYLE}
-          labelFormatter={(label) => formatTooltipTime(Number(label))}
+          {...TOOLTIP_PROPS}
           formatter={(value, name) => [
             formatSpeed(Number(value)),
             name === "totalDownSpeed" ? "Download" : "Upload",
           ]}
         />
-        {gaps.map((gap) => (
+        {timeSeries.gaps.map((gap) => (
           <ReferenceArea
             key={`gap-${gap.x1}-${gap.x2}`}
             x1={gap.x1}
             x2={gap.x2}
-            fill="url(#gapPattern)"
-            fillOpacity={1}
-            stroke="#2a2a2a"
-            strokeDasharray="4 2"
+            fill={`url(#${gapPatternId})`}
+            {...GAP_AREA_PROPS}
           />
         ))}
         {avgDown > 0 && (
           <ReferenceLine
             y={avgDown}
-            stroke="#0ea5e9"
-            strokeDasharray="6 4"
-            strokeOpacity={0.5}
+            stroke={DOWNLOAD_COLOR}
+            {...AVERAGE_LINE_PROPS}
             label={{
               value: `Avg ↓ ${formatSpeed(avgDown)}`,
-              fill: "#0ea5e9",
+              fill: DOWNLOAD_COLOR,
               fontSize: 11,
               position: "insideTopRight",
             }}
@@ -142,12 +125,11 @@ export default function SpeedChart({
         {avgUp > 0 && (
           <ReferenceLine
             y={avgUp}
-            stroke="#8b5cf6"
-            strokeDasharray="6 4"
-            strokeOpacity={0.5}
+            stroke={UPLOAD_COLOR}
+            {...AVERAGE_LINE_PROPS}
             label={{
               value: `Avg ↑ ${formatSpeed(avgUp)}`,
-              fill: "#8b5cf6",
+              fill: UPLOAD_COLOR,
               fontSize: 11,
               position: "insideBottomRight",
             }}
@@ -156,8 +138,8 @@ export default function SpeedChart({
         <Area
           type="monotone"
           dataKey="totalDownSpeed"
-          stroke="#0ea5e9"
-          fill="url(#downGrad)"
+          stroke={DOWNLOAD_COLOR}
+          fill={`url(#${downFillId})`}
           strokeWidth={2}
           dot={false}
           name="totalDownSpeed"
@@ -165,8 +147,8 @@ export default function SpeedChart({
         <Area
           type="monotone"
           dataKey="totalUpSpeed"
-          stroke="#8b5cf6"
-          fill="url(#upGrad)"
+          stroke={UPLOAD_COLOR}
+          fill={`url(#${upFillId})`}
           strokeWidth={2}
           dot={false}
           name="totalUpSpeed"

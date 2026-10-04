@@ -3,6 +3,17 @@ export function buildManageBasePath(deviceIp: string): string {
   return `/manage/${encodeURIComponent(deviceIp).replace(/%3A/gi, ":")}`;
 }
 
+/** Browser request headers the device UI needs; everything else is dropped. */
+const FORWARDED_REQUEST_HEADERS = [
+  "accept",
+  "accept-language",
+  "cache-control",
+  "content-type",
+  "pragma",
+  "user-agent",
+  "x-requested-with",
+] as const;
+
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
   "keep-alive",
@@ -28,6 +39,30 @@ export function buildUpstreamUrl(
   const url = new URL(`${deviceOrigin}/${encodedPath}`);
   url.search = search;
   return url;
+}
+
+export function buildUpstreamHeaders(
+  requestHeaders: Headers,
+  deviceOrigin: string,
+  siteCookie: string,
+): Headers {
+  const headers = new Headers();
+
+  for (const name of FORWARDED_REQUEST_HEADERS) {
+    const value = requestHeaders.get(name);
+    if (value) {
+      headers.set(name, value);
+    }
+  }
+
+  headers.set("cookie", `site_cookie=${siteCookie}`);
+  // Avoid compression where possible. Fetch transparently decodes encoded
+  // responses, so preserving the upstream representation headers is unsafe.
+  headers.set("accept-encoding", "identity");
+  headers.set("origin", deviceOrigin);
+  headers.set("referer", `${deviceOrigin}/`);
+
+  return headers;
 }
 
 function escapeRegExp(value: string): string {

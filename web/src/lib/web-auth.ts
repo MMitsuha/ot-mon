@@ -3,9 +3,12 @@ import {
   createHmac,
   timingSafeEqual,
 } from "node:crypto";
+import type { NextRequest } from "next/server";
 
 export const AUTH_COOKIE_NAME = "ot_mon_session";
 export const BASIC_AUTH_CHALLENGE = 'Basic realm="ot-mon", charset="UTF-8"';
+/** Authentication responses must never be served from a cache. */
+export const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
 
 const SESSION_VERSION = "v1";
 const DEFAULT_SESSION_TTL_SECONDS = 12 * 60 * 60;
@@ -228,6 +231,30 @@ export function connectionUsesHttps(
 ): boolean {
   const forwarded = forwardedProtocol?.split(",", 1)[0].trim().toLowerCase();
   return requestProtocol.toLowerCase() === "https:" || forwarded === "https";
+}
+
+/**
+ * The session cookie with the attributes that issuing and clearing it share.
+ * Keeping them in one place stops the two from drifting apart; a clearing
+ * cookie with a different path, for example, would leave the session behind.
+ */
+export function sessionCookie(
+  request: Pick<NextRequest, "nextUrl" | "headers">,
+  value: string,
+  maxAge: number,
+) {
+  return {
+    name: AUTH_COOKIE_NAME,
+    value,
+    httpOnly: true,
+    secure: connectionUsesHttps(
+      request.nextUrl.protocol,
+      request.headers.get("x-forwarded-proto"),
+    ),
+    sameSite: "lax",
+    path: "/",
+    maxAge,
+  } as const;
 }
 
 function sessionPayload(expiresAt: number): string {

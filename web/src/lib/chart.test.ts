@@ -7,9 +7,22 @@ import {
   CHART_Y_AXIS_WIDTH,
   detectGaps,
   formatTickTime,
+  getExpectedIntervalMs,
 } from "@/lib/chart";
 
 const MINUTE = 60_000;
+
+describe("getExpectedIntervalMs", () => {
+  test.each([
+    [1, MINUTE],
+    [6, 2 * MINUTE],
+    [24, 5 * MINUTE],
+    [168, 30 * MINUTE],
+    [720, 60 * MINUTE],
+  ])("spaces points of a %i hour range %i ms apart", (hours, interval) => {
+    expect(getExpectedIntervalMs(hours)).toBe(interval);
+  });
+});
 
 describe("chart layout", () => {
   test("aligns single- and dual-axis plot boundaries", () => {

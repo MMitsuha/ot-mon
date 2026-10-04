@@ -44,3 +44,14 @@ export async function fetchJson<T>(
 
   return (await response.json()) as T;
 }
+
+export function buildApiUrl(
+  path: string,
+  query: Record<string, string | number>,
+): string {
+  const searchParams = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    searchParams.set(key, String(value));
+  }
+  return `${path}?${searchParams.toString()}`;
+}

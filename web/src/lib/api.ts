@@ -1,14 +1,5 @@
 import { DeviceTargetError, parseDeviceTarget } from "@/lib/device-target";
-
-export const DASHBOARD_TIME_RANGES = [
-  { label: "1H", hours: 1 },
-  { label: "6H", hours: 6 },
-  { label: "24H", hours: 24 },
-  { label: "7D", hours: 168 },
-  { label: "30D", hours: 720 },
-] as const;
-
-export type DashboardHours = (typeof DASHBOARD_TIME_RANGES)[number]["hours"];
+import { DASHBOARD_TIME_RANGES, getBucketMinutes } from "@/lib/time-range";
 
 const ALLOWED_HISTORY_HOURS = new Set<number>(
   DASHBOARD_TIME_RANGES.map(({ hours }) => hours),
@@ -29,15 +20,6 @@ export interface YesterdayQuery {
   deviceIp: string;
   start: Date;
   end: Date;
-}
-
-/** Time bucket interval in minutes, matching chart's getExpectedIntervalMs */
-export function getInterval(hours: number): number {
-  if (hours <= 1) return 1;
-  if (hours <= 6) return 2;
-  if (hours <= 24) return 5;
-  if (hours <= 168) return 30;
-  return 60;
 }
 
 function parseDevice(
@@ -76,7 +58,7 @@ export function parseHistoryQuery(
     value: {
       deviceIp: device.value,
       hours,
-      intervalMinutes: getInterval(hours),
+      intervalMinutes: getBucketMinutes(hours),
       startDate: new Date(now - hours * 3_600_000),
     },
   };
@@ -103,15 +85,4 @@ export function parseYesterdayQuery(
   }
 
   return { ok: true, value: { deviceIp: device.value, start, end } };
-}
-
-export function buildApiUrl(
-  path: string,
-  query: Record<string, string | number>,
-): string {
-  const searchParams = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    searchParams.set(key, String(value));
-  }
-  return `${path}?${searchParams.toString()}`;
 }

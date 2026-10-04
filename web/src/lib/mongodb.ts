@@ -1,9 +1,13 @@
 import "server-only";
 
-import { MongoClient } from "mongodb";
+import { type Document, MongoClient } from "mongodb";
 
 const uri = process.env.MONGODB_URI || "mongodb://localhost:27017";
 const dbName = process.env.MONGODB_DATABASE || "ot_mon";
+
+// Collections written by the daemon's poller.
+export const PPPOE_STATUS_COLLECTION = "pppoe_status";
+export const HARDWARE_STATUS_COLLECTION = "hardware_status";
 
 let clientPromise: Promise<MongoClient> | undefined;
 
@@ -39,4 +43,12 @@ export async function getDb() {
     }
     throw error;
   }
+}
+
+export async function aggregate<T extends Document>(
+  collection: string,
+  pipeline: Document[],
+): Promise<T[]> {
+  const db = await getDb();
+  return db.collection(collection).aggregate<T>(pipeline).toArray();
 }

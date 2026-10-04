@@ -7,6 +7,7 @@ import {
   AUTH_COOKIE_NAME,
   BASIC_AUTH_CHALLENGE,
   basicAuthorizationIsValid,
+  NO_STORE_HEADERS,
   readWebAuthConfig,
   sessionTokenIsValid,
   WebAuthConfigurationError,
@@ -27,7 +28,7 @@ function isPublicAsset(pathname: string): boolean {
 
 function authenticationRequired(request: NextRequest): NextResponse {
   const commonHeaders = {
-    "cache-control": "no-store",
+    ...NO_STORE_HEADERS,
     vary: "Authorization, Cookie",
   };
   const acceptsHtml = request.headers.get("accept")?.includes("text/html");
@@ -56,17 +57,16 @@ function authenticationRequired(request: NextRequest): NextResponse {
 }
 
 function authenticationMisconfigured(request: NextRequest): NextResponse {
-  const headers = { "cache-control": "no-store" };
   if (request.nextUrl.pathname.startsWith("/api/")) {
     return NextResponse.json(
       { error: "web authentication is misconfigured" },
-      { status: 503, headers },
+      { status: 503, headers: NO_STORE_HEADERS },
     );
   }
   return new NextResponse("Web authentication is misconfigured", {
     status: 503,
     headers: {
-      ...headers,
+      ...NO_STORE_HEADERS,
       "content-type": "text/plain; charset=utf-8",
     },
   });

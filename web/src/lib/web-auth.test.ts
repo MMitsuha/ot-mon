@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { NextRequest } from "next/server";
 import {
+  AUTH_COOKIE_NAME,
   basicAuthorizationIsValid,
   connectionUsesHttps,
   createSessionToken,
@@ -7,6 +9,7 @@ import {
   parseBasicAuthorization,
   readWebAuthConfig,
   sanitizeNextPath,
+  sessionCookie,
   sessionTokenIsValid,
   WebAuthConfigurationError,
   type WebAuthConfig,
@@ -130,6 +133,33 @@ describe("session cookie transport", () => {
     expect(connectionUsesHttps("http:", null)).toBe(false);
     expect(connectionUsesHttps("http:", "http")).toBe(false);
     expect(connectionUsesHttps("http:", "http, https")).toBe(false);
+  });
+
+  test("builds the session cookie with its shared security attributes", () => {
+    expect(
+      sessionCookie(
+        new NextRequest("https://monitor.example/api/auth/login"),
+        "token",
+        3600,
+      ),
+    ).toEqual({
+      name: AUTH_COOKIE_NAME,
+      value: "token",
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 3600,
+    });
+  });
+
+  test("marks the session cookie Secure only when TLS reached the client", () => {
+    const plain = new NextRequest("http://192.168.1.17:3001/api/auth/logout");
+    const proxied = new NextRequest("http://localhost:3000/api/auth/logout", {
+      headers: { "x-forwarded-proto": "https" },
+    });
+    expect(sessionCookie(plain, "", 0).secure).toBe(false);
+    expect(sessionCookie(proxied, "", 0).secure).toBe(true);
   });
 });
 

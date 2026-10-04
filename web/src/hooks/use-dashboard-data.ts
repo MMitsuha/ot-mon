@@ -10,18 +10,24 @@ import type {
   YesterdayTotal,
 } from "@/lib/types";
 import {
-  buildApiUrl,
-  DASHBOARD_TIME_RANGES,
-  type DashboardHours,
-} from "@/lib/api";
-import {
   getYesterdayRange,
   resolveDeviceSelection,
   sortDevices,
 } from "@/lib/dashboard";
-import { fetchJson } from "@/lib/http";
+import { buildApiUrl, fetchJson } from "@/lib/http";
+import type { DashboardHours } from "@/lib/time-range";
 
-export { DASHBOARD_TIME_RANGES as TIME_RANGES };
+const HISTORY_REFRESH_INTERVAL_MS = 60_000;
+const YESTERDAY_REFRESH_INTERVAL_MS = 5 * 60_000;
+
+/** Polls one per-device history endpoint; idle until a device is selected. */
+function useHistory<T>(path: string, device: string, hours: DashboardHours) {
+  return useSWR<T>(
+    device ? buildApiUrl(path, { device, hours }) : null,
+    fetchJson,
+    { refreshInterval: HISTORY_REFRESH_INTERVAL_MS },
+  );
+}
 
 export function useDashboardData() {
   const [deviceSelection, setSelectedDevice] = useState("");
@@ -47,28 +53,20 @@ export function useDashboardData() {
 
   const enabled = !!selectedDevice;
 
-  const speedRequest = useSWR<SpeedDataPoint[]>(
-    enabled
-      ? buildApiUrl("/api/speed", { device: selectedDevice, hours })
-      : null,
-    fetchJson,
-    { refreshInterval: 60_000 },
+  const speedRequest = useHistory<SpeedDataPoint[]>(
+    "/api/speed",
+    selectedDevice,
+    hours,
   );
-
-  const hardwareRequest = useSWR<HardwareDataPoint[]>(
-    enabled
-      ? buildApiUrl("/api/hardware", { device: selectedDevice, hours })
-      : null,
-    fetchJson,
-    { refreshInterval: 60_000 },
+  const hardwareRequest = useHistory<HardwareDataPoint[]>(
+    "/api/hardware",
+    selectedDevice,
+    hours,
   );
-
-  const disksRequest = useSWR<PerDiskSeries[]>(
-    enabled
-      ? buildApiUrl("/api/disks", { device: selectedDevice, hours })
-      : null,
-    fetchJson,
-    { refreshInterval: 60_000 },
+  const disksRequest = useHistory<PerDiskSeries[]>(
+    "/api/disks",
+    selectedDevice,
+    hours,
   );
 
   // Compute yesterday's [start, end) in browser-local time so the boundary
@@ -85,7 +83,7 @@ export function useDashboardData() {
         })
       : null,
     fetchJson,
-    { refreshInterval: 5 * 60_000 },
+    { refreshInterval: YESTERDAY_REFRESH_INTERVAL_MS },
   );
 
   const retry = async () => {

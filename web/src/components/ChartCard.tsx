@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { FullscreenEnterIcon, FullscreenExitIcon } from "./icons";
 
 interface ChartCardProps {
   title: ReactNode;
@@ -82,39 +83,7 @@ export default function ChartCard({
                 className="rounded-lg p-1.5 text-[var(--text-dim)] transition-colors duration-200 hover:bg-[#1a1a1a] hover:text-[var(--text-primary)]"
                 aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
               >
-                {isFullscreen ? (
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <polyline points="6 1 6 6 1 6" />
-                    <polyline points="10 15 10 10 15 10" />
-                    <line x1="1" y1="6" x2="6" y2="1" />
-                    <line x1="15" y1="10" x2="10" y2="15" />
-                  </svg>
-                ) : (
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <polyline points="10 1 15 1 15 6" />
-                    <polyline points="6 15 1 15 1 10" />
-                    <line x1="15" y1="1" x2="10" y2="6" />
-                    <line x1="1" y1="15" x2="6" y2="10" />
-                  </svg>
-                )}
+                {isFullscreen ? <FullscreenExitIcon /> : <FullscreenEnterIcon />}
               </button>
             )}
           </div>

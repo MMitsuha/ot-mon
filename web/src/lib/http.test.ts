@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { ApiRequestError, fetchJson } from "@/lib/http";
+import { ApiRequestError, buildApiUrl, fetchJson } from "@/lib/http";
+
+describe("buildApiUrl", () => {
+  test("encodes query values", () => {
+    expect(
+      buildApiUrl("/api/speed", {
+        device: "router&lab:8080",
+        hours: 24,
+      }),
+    ).toBe("/api/speed?device=router%26lab%3A8080&hours=24");
+  });
+});
 
 describe("fetchJson", () => {
   test("returns a successful JSON payload", async () => {
