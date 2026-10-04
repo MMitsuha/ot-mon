@@ -37,7 +37,7 @@ ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. Th
 
 1. **Poller** (`src/monitor/poller.rs`) polls each device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`.
 2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_fleet` with `ReloginScope::All` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` are skipped.
-3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`.
+3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`. On startup it publishes those commands as the configured chat's command menu (`setMyCommands` scoped to `telegram.chat_id`), retrying in the background until Telegram accepts it.
 
 ### Relogin Flow (`src/monitor/relogin.rs`)
 

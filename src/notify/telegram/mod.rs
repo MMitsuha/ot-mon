@@ -13,6 +13,9 @@ use teloxide::types::ParseMode;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// Wait before retrying after Telegram could not be reached.
+const RECONNECT_DELAY: Duration = Duration::from_secs(30);
+
 pub async fn run(
     app: Arc<AppContext>,
     notify_rx: mpsc::Receiver<NotifyMessage>,
@@ -40,11 +43,17 @@ pub async fn run(
     // 因此 Telegram 不可达时它会持续重试后续通知。
     let notify_handle = tokio::spawn(sender::run(bot.clone(), chat_id, notify_rx, cancel.clone()));
 
+    // 命令菜单 (客户端输入框旁的 "/" 列表): 在后台发布, Telegram 不可达时退避重试。
+    let menu_handle = tokio::spawn(commands::register_menu(
+        bot.clone(),
+        chat_id,
+        RECONNECT_DELAY,
+    ));
+
     // 命令处理: 用重试循环兜底。teloxide 内部对轮询网络错误会自行重试,
     // 万一 dispatch() 整体退出 (连接彻底中断、token 暂时无效等), 这里等待退避后
     // 重建 dispatcher 继续在后台尝试重连, 永不放弃, 直到收到取消信号。
     // 这样"连不上 Telegram"绝不会让本任务返回, 也就不会拖垮整个守护进程。
-    const RECONNECT_DELAY: Duration = Duration::from_secs(30);
     while !cancel.is_cancelled() {
         let handler = Update::filter_message()
             .filter_command::<Command>()
@@ -80,6 +89,7 @@ pub async fn run(
     }
 
     notify_handle.abort();
+    menu_handle.abort();
     tracing::info!("ℹ️ Telegram bot 已停止");
 }
 

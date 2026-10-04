@@ -4,8 +4,13 @@ use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
 use crate::notify::messages;
 use crate::notify::telegram::state::BotState;
 use std::sync::Arc;
+use std::time::Duration;
 use teloxide::prelude::*;
+use teloxide::types::{BotCommand, BotCommandScope, Recipient};
 use teloxide::utils::command::BotCommands;
+
+/// Longest wait between attempts to publish the command menu.
+const MENU_RETRY_MAX_DELAY: Duration = Duration::from_secs(10 * 60);
 
 #[derive(BotCommands, Clone)]
 #[command(rename_rule = "lowercase", description = "可用命令:")]
@@ -18,6 +23,46 @@ pub enum Command {
     Relogin(String),
     #[command(description = "手动触发全量重拨, 用法: /reloginall [设备名](省略=全部设备)")]
     ReloginAll(String),
+}
+
+/// Publishes the commands as the allowed chat's command menu, the "/" list
+/// Telegram clients show beside the message box. Other chats get no menu
+/// because the bot ignores their commands. Telegram keeps the menu once it is
+/// set, so this only has to succeed once; it backs off while Telegram is
+/// unreachable.
+pub async fn register_menu(bot: Bot, chat: ChatId, retry_delay: Duration) {
+    let mut delay = retry_delay;
+    loop {
+        let result = bot
+            .set_my_commands(menu_commands())
+            .scope(BotCommandScope::Chat {
+                chat_id: Recipient::Id(chat),
+            })
+            .await;
+        match result {
+            Ok(_) => {
+                tracing::info!("✅ Telegram 命令菜单已更新");
+                return;
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                retry_in_secs = delay.as_secs(),
+                "⚠️ 更新 Telegram 命令菜单失败，稍后重试"
+            ),
+        }
+
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(MENU_RETRY_MAX_DELAY);
+    }
+}
+
+/// The commands in Bot API form. teloxide's `bot_commands()` keeps the "/"
+/// prefix, but the API only allows lowercase letters, digits and underscores.
+fn menu_commands() -> Vec<BotCommand> {
+    Command::bot_commands()
+        .into_iter()
+        .map(|item| BotCommand::new(item.command.trim_start_matches('/'), item.description))
+        .collect()
 }
 
 pub async fn dispatch(
@@ -126,9 +171,59 @@ fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chat_is_authorized, start_message};
+    use super::{chat_is_authorized, register_menu, start_message};
     use crate::monitor::relogin::ReloginScope;
+    use crate::test_support::TestServer;
+    use serde_json::json;
+    use std::time::Duration;
+    use teloxide::Bot;
     use teloxide::types::ChatId;
+    use tokio::time::timeout;
+
+    const ACCEPTED: &str = r#"{"ok":true,"result":true}"#;
+
+    fn bot(telegram_api: &TestServer) -> Bot {
+        Bot::new("test-token").set_api_url(telegram_api.url.parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn publishes_the_menu_for_the_allowed_chat_only() {
+        let telegram_api = TestServer::sequence(vec![("200 OK", ACCEPTED.to_string())]).await;
+
+        let registration = register_menu(bot(&telegram_api), ChatId(-100123), Duration::ZERO);
+        timeout(Duration::from_secs(5), registration).await.unwrap();
+
+        let request = telegram_api.requests().remove(0);
+        assert_eq!(request.path, "/bottest-token/SetMyCommands");
+        let body = request.json();
+        assert_eq!(body["scope"], json!({"type": "chat", "chat_id": -100123}));
+        assert_eq!(
+            body["commands"],
+            json!([
+                {"command": "help", "description": "显示帮助信息"},
+                {"command": "status", "description": "查看所有设备当前 PPPoE 状态"},
+                {"command": "relogin",
+                 "description": "手动重拨断线, 用法: /relogin [设备名](省略=全部设备)"},
+                {"command": "reloginall",
+                 "description": "手动触发全量重拨, 用法: /reloginall [设备名](省略=全部设备)"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_until_telegram_accepts_the_menu() {
+        let telegram_api = TestServer::sequence(vec![
+            ("200 OK", "<html>proxy error</html>".to_string()),
+            ("200 OK", ACCEPTED.to_string()),
+        ])
+        .await;
+
+        let registration = register_menu(bot(&telegram_api), ChatId(1), Duration::from_millis(10));
+        timeout(Duration::from_secs(5), registration)
+            .await
+            .expect("registration should finish once Telegram accepts the menu");
+        assert_eq!(telegram_api.requests().len(), 2);
+    }
 
     #[test]
     fn only_the_configured_chat_can_issue_commands() {
