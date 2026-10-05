@@ -45,9 +45,11 @@ default:
 
 "rust:verify":
   extends: .verify-job
-  image: rust:1.89-bookworm
+  image: rust:${RUST_VERSION}-bookworm
   timeout: 30m
   variables:
+    # Same toolchain as the Dockerfile builder image and the GitHub workflow.
+    RUST_VERSION: "1.89"
     CARGO_HOME: "$CI_PROJECT_DIR/.cache/cargo"
     CARGO_INCREMENTAL: "0"
     CARGO_TERM_COLOR: always
@@ -55,21 +57,23 @@ default:
     key:
       files:
         - Cargo.lock
-      prefix: rust-1.89
+      prefix: rust-${RUST_VERSION}
     paths:
       - .cache/cargo/registry/
       - .cache/cargo/git/db/
       - target/
     policy: pull-push
   before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends pkg-config libssl-dev
+    # teloxide's HTTP client links OpenSSL through native-tls.
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends pkg-config libssl-dev
     - rustup component add rustfmt clippy
   script:
+    # Cheapest first. Clippy over all targets also catches compile errors, so
+    # a separate `cargo check` would only repeat its work.
     - cargo fmt --all -- --check
-    - cargo check --all-targets --locked
-    - cargo test --all-targets --locked
     - cargo clippy --all-targets --locked -- -D warnings
+    - cargo test --all-targets --locked
 
 "web:verify":
   extends: .verify-job

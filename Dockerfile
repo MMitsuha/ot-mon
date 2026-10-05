@@ -1,3 +1,4 @@
+# Same toolchain as RUST_VERSION in .gitlab-ci.yml and .github/workflows/ci.yml.
 FROM rust:1.89-bookworm AS builder
 
 RUN apt-get update \
@@ -7,11 +8,11 @@ RUN apt-get update \
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs \
-    && cargo build --release \
+    && cargo build --release --locked \
     && rm -rf src target/release/ot-mon target/release/ot-mon.d target/release/deps/ot_mon*
 
 COPY src/ src/
-RUN cargo build --release
+RUN cargo build --release --locked
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \

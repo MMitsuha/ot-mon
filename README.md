@@ -17,7 +17,7 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 
 ## 依赖
 
-- Rust toolchain：支持 edition 2024；CI 使用 nightly 或 Rust 1.89 镜像。
+- Rust toolchain：支持 edition 2024；CI 与 Docker 镜像均使用 Rust 1.89。
 - Bun：用于 `web/` 仪表盘开发和构建。
 - MongoDB 5.0+：daemon 写入状态，Web 使用聚合查询读取图表数据；推荐 MongoDB 7。
 - [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial)：随机 MAC 登录/登出服务。
@@ -281,7 +281,7 @@ daemon 启动后会把这些命令注册到 Telegram 客户端的命令菜单（
 
 ## CI/CD
 
-GitHub Actions 执行 Rust check/lint/format、daemon Docker 构建、Web test/lint/typecheck/build、Web Docker 构建。GitLab CI 会对分支、Merge Request 和 tag 执行完整的 Rust/Web 验证；默认分支和 tag 验证通过后，将 daemon/web 镜像发布到项目 registry。默认分支会自动部署到 production，受保护的 tag 也可触发自动部署；部署使用提交短 SHA 对应的提交专用镜像，并通过 GitLab resource group 串行执行。
+GitHub Actions 与 GitLab CI 使用同一套检查和同一 Rust 版本（1.89，与 Dockerfile 一致）：Rust 格式检查、clippy 与测试，Web 测试、lint、类型检查与构建；两项检查都通过后才构建镜像。GitHub Actions 在 PR 中只验证镜像能否构建，推送到默认分支后发布到 ghcr.io。GitLab CI 会对分支、Merge Request 和 tag 执行完整的 Rust/Web 验证；默认分支和 tag 验证通过后，将 daemon/web 镜像发布到项目 registry。默认分支会自动部署到 production，受保护的 tag 也可触发自动部署；部署使用提交短 SHA 对应的提交专用镜像，并通过 GitLab resource group 串行执行。
 
 GitLab 部署需要配置以下 CI/CD 变量：
 

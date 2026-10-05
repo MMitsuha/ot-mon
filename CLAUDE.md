@@ -137,9 +137,11 @@ Use `web/.env.local.example` for local dashboard configuration.
 
 ## CI/CD
 
-GitHub Actions runs Rust check/lint/format, daemon Docker build, web lint/typecheck/build, and web Docker build. GitHub image names are `ghcr.io/<owner>/<repo>` for the daemon and `ghcr.io/<owner>/<repo>-web` for the dashboard.
+GitHub Actions and GitLab CI run the same gates on the same Rust toolchain. The daemon gate runs `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --all-targets --locked`; the dashboard gate runs `bun run test`, `bun run lint`, `bunx tsc --noEmit`, and `bun run build`. Images are built only after both gates pass. The toolchain is Rust 1.89, set by `RUST_VERSION` in both CI files and by the Dockerfile's `FROM` line; change all three together.
 
-GitLab CI runs Rust and web quality gates, builds `CI_REGISTRY_IMAGE/daemon` and `CI_REGISTRY_IMAGE/web`, and has a manual deploy job that writes `config.toml` from `OT_MON_CONFIG_FILE` and `.env` from Mongo/Web variables before running Docker Compose.
+GitHub Actions builds both images on pull requests without pushing them, and on pushes to the default branch publishes `ghcr.io/<owner>/<repo>` (daemon) and `ghcr.io/<owner>/<repo>-web` (dashboard), tagged with the commit SHA and `latest`.
+
+GitLab CI publishes `CI_REGISTRY_IMAGE/daemon` and `CI_REGISTRY_IMAGE/web` from the default branch and tags, then deploys automatically: the production job writes `config.toml` from `OT_MON_CONFIG_FILE` and `.env` from Mongo/Web variables before running Docker Compose.
 
 Required GitLab deployment variables:
 
@@ -150,4 +152,4 @@ Required GitLab deployment variables:
 
 ## Rust Edition
 
-The crate uses Rust edition 2024. Use a recent stable or nightly toolchain; the Dockerfile currently builds with `rust:1.89-bookworm`.
+The crate uses Rust edition 2024. CI and the Docker image build with Rust 1.89 (`rust:1.89-bookworm`); newer stable toolchains work locally, but the code must keep building on 1.89.

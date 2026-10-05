@@ -8,7 +8,7 @@
 CI exists in both `.github/workflows/ci.yml` and `.gitlab-ci.yml`. Keep both in mind when changing build, lint, Docker, or deployment behavior. Use `config.example.toml` as the daemon template; the real `config.toml` is gitignored. Use `web/.env.local.example` as the dashboard environment template.
 
 ## Build, Test, and Development Commands
-Use a current Rust toolchain that supports edition 2024; CI currently uses Rust nightly on GitHub and `rust:1.89-bookworm` on GitLab/Docker.
+Use a current Rust toolchain that supports edition 2024. Both CI pipelines and the Docker image build with Rust 1.89, so keep the code compiling there; the version is `RUST_VERSION` in `.gitlab-ci.yml` and `.github/workflows/ci.yml` plus the Dockerfile `FROM` line.
 
 - `cargo check --all-targets` validates the daemon quickly without producing a release binary.
 - `cargo test --all-targets` runs module tests.
