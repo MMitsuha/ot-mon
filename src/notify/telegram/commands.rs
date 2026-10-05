@@ -3,6 +3,7 @@ use crate::context::AppContext;
 use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
 use crate::notify::messages;
 use crate::notify::telegram::state::BotState;
+use futures::future::join_all;
 use std::sync::Arc;
 use std::time::Duration;
 use teloxide::prelude::*;
@@ -101,26 +102,22 @@ fn chat_is_authorized(chat: ChatId, allowed_chat: ChatId) -> bool {
     chat == allowed_chat
 }
 
+/// Replies with one message covering every device. All devices are queried at
+/// once, so an unreachable one delays the reply by its timeout only once.
 async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
-    let mut statuses = Vec::new();
-    for device in &app.config.devices {
-        match app.device_client.get_pppoe_status(&device.ip).await {
-            Ok(status) => statuses.push((device.name.clone(), status)),
-            Err(error) => {
-                send_html(
-                    bot,
-                    chat,
-                    messages::format_status_failure(&device.name, &error),
-                )
-                .await
-            }
-        }
-    }
-    if !statuses.is_empty() {
-        for report in messages::format_status_report(&statuses) {
-            send_html(bot, chat, report).await;
-        }
-    }
+    let devices = &app.config.devices;
+    let statuses = join_all(
+        devices
+            .iter()
+            .map(|device| app.device_client.get_pppoe_status(&device.ip)),
+    )
+    .await;
+    let report: Vec<_> = devices
+        .iter()
+        .map(|device| device.name.as_str())
+        .zip(statuses)
+        .collect();
+    send_html(bot, chat, messages::format_status_report(&report)).await;
 }
 
 /// Relogins one named device, or every non-dry device when no name is given.
@@ -171,9 +168,10 @@ fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chat_is_authorized, register_menu, start_message};
+    use super::{chat_is_authorized, handle_status, register_menu, start_message};
+    use crate::config::DeviceConfig;
     use crate::monitor::relogin::ReloginScope;
-    use crate::test_support::TestServer;
+    use crate::test_support::{TestServer, app_context, fake_device, fake_srun, ok};
     use serde_json::json;
     use std::time::Duration;
     use teloxide::Bot;
@@ -207,6 +205,48 @@ mod tests {
                 {"command": "reloginall",
                  "description": "手动触发全量重拨, 用法: /reloginall [设备名](省略=全部设备)"},
             ])
+        );
+    }
+
+    #[tokio::test]
+    async fn status_replies_with_one_message_for_the_whole_fleet() {
+        let device_api = fake_device(
+            json!([{"tag": "wan1", "status": "connected", "macaddr": "02:00:00:00:00:01",
+                    "downspeed": 1_048_576}]),
+            ok("{}"),
+        )
+        .await;
+        let srun_api = fake_srun().await;
+        let device = |name: &str, ip: &str| DeviceConfig {
+            name: name.to_string(),
+            ip: ip.to_string(),
+            dry: false,
+            userinfo_path: None,
+        };
+        // Nothing listens on 127.0.0.2, so the second device is unreachable.
+        let devices = vec![device("设备1", "127.0.0.1"), device("设备2", "127.0.0.2")];
+        let app = app_context(&device_api, &srun_api, devices).await;
+        let sent = r#"{"ok":true,"result":{"message_id":1,"date":0,
+            "chat":{"id":42,"type":"private","first_name":"ops"},"text":"ok"}}"#;
+        let telegram_api = TestServer::start(move |_| ok(sent)).await;
+
+        handle_status(&bot(&telegram_api), ChatId(42), &app).await;
+
+        let requests = telegram_api.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "/status must answer with a single message"
+        );
+        assert_eq!(requests[0].path, "/bottest-token/SendMessage");
+        let body = requests[0].json();
+        assert_eq!(body["chat_id"], 42);
+        assert_eq!(body["parse_mode"], "HTML");
+        assert_eq!(
+            body["text"],
+            "📊 <b>PPPoE 状态总览</b>\n1/2 台设备可达 · 1/1 条线路在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s\n\n\
+             🟢 <b>设备1</b> · 1/1 在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s\n\
+             🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备连接失败 (连接被拒绝)"
         );
     }
 

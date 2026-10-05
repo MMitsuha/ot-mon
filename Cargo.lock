@@ -1734,6 +1734,7 @@ dependencies = [
  "bson",
  "cbc",
  "chrono",
+ "futures",
  "jsonwebtoken",
  "md-5",
  "mongodb",

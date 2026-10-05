@@ -19,6 +19,7 @@ bson = { version = "2", features = ["chrono-0_4"] }
 teloxide = { version = "0.13", features = ["macros"] }
 tokio-cron-scheduler = "0.13"
 tokio-util = "0.7"
+futures = "0.3"
 rsa = "0.9"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }

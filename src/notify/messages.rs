@@ -1,4 +1,4 @@
-use crate::api::types::{PppoeStatusResponse, SrunApiError};
+use crate::api::types::{DialStatus, PppoeStatusResponse, SrunApiError};
 use crate::error::OtMonError;
 use crate::monitor::relogin::{ReloginError, ReloginSummary};
 use crate::notify::events::{DisconnectedLine, NotifyMessage};
@@ -55,15 +55,6 @@ fn format_disconnect(device_name: &str, lines: &[DisconnectedLine]) -> String {
 fn format_device_unreachable(device_name: &str, error: &OtMonError) -> String {
     format!(
         "🔴 <b>{}</b>: 设备不可达\n原因: {}",
-        escape_html(device_name),
-        describe_error(error)
-    )
-}
-
-/// Reply to `/status` for a device whose status could not be read.
-pub fn format_status_failure(device_name: &str, error: &OtMonError) -> String {
-    format!(
-        "⚠️ <b>{}</b>: 获取状态失败\n原因: {}",
         escape_html(device_name),
         describe_error(error)
     )
@@ -307,63 +298,165 @@ fn format_batch_relogin_complete(title: &str, summaries: &[ReloginSummary]) -> S
     msg
 }
 
-fn mib_per_sec(bytes_per_sec: i64) -> f64 {
-    bytes_per_sec as f64 / 1_048_576.0
+/// Telegram rejects longer messages; it counts UTF-16 code units.
+const TELEGRAM_TEXT_LIMIT: usize = 4096;
+/// Down lines listed per device in `/status`; any others are only counted.
+const STATUS_DOWN_LINES_SHOWN: usize = 5;
+
+/// The `/status` reply as one message: a fleet summary, then one row per
+/// device with the lines that are down. Healthy lines are only counted, which
+/// keeps a large fleet within Telegram's message limit.
+pub fn format_status_report(devices: &[(&str, Result<PppoeStatusResponse, OtMonError>)]) -> String {
+    let reachable: Vec<&PppoeStatusResponse> = devices
+        .iter()
+        .filter_map(|(_, status)| status.as_ref().ok())
+        .collect();
+    let fleet = LineTotals::of(reachable.iter().flat_map(|status| &status.multidial));
+    let device_count = if reachable.len() == devices.len() {
+        format!("{} 台设备", devices.len())
+    } else {
+        format!("{}/{} 台设备可达", reachable.len(), devices.len())
+    };
+
+    let mut msg = format!(
+        "📊 <b>PPPoE 状态总览</b>\n{device_count} · {}/{} 条线路在线 · {}\n",
+        fleet.online,
+        fleet.total,
+        fleet.speeds()
+    );
+    for (name, status) in devices {
+        msg.push('\n');
+        match status {
+            Ok(status) => push_device_status(&mut msg, name, status),
+            Err(error) => msg.push_str(&format!(
+                "🔴 <b>{}</b> · 无法获取状态\n  原因: {}",
+                escape_html(name),
+                describe_error(error)
+            )),
+        }
+    }
+    fit_telegram_limit(msg)
 }
 
-pub fn format_status_report(statuses: &[(String, PppoeStatusResponse)]) -> Vec<String> {
-    let mut reports = Vec::new();
-    reports.push("📊 <b>PPPoE 状态总览</b>".to_string());
-
-    for (device_name, status) in statuses {
-        let device_name = escape_html(device_name);
-        let mut msg = format!(
-            "\n📡 <b>{device_name}</b> (在线: {}/{})\n",
-            status.connectedline, status.totalline
-        );
-        let mut total_upspeed = 0;
-        let mut total_downspeed = 0;
-        for line in &status.multidial {
-            let line_key = escape_html(&line.line_key());
-            let icon = if line.is_connected() { "🟢" } else { "🔴" };
-            if line.is_connected() {
-                total_upspeed += line.upspeed;
-                total_downspeed += line.downspeed;
-                msg.push_str(&format!(
-                    "  {icon} {}: {} @ {} (↓{:.1}MB/s ↑{:.1}MB/s)\n",
-                    line_key,
-                    escape_html(&line.username),
-                    escape_html(&line.ipaddr),
-                    mib_per_sec(line.downspeed),
-                    mib_per_sec(line.upspeed),
-                ));
-            } else {
-                msg.push_str(&format!(
-                    "  {icon} {}: 断线 ({}) mac={}\n",
-                    line_key,
-                    escape_html(&line.status),
-                    escape_html(&line.macaddr),
-                ));
-            }
-        }
-        msg.push_str(&format!(
-            "\n📊 总速度: ↓{:.1}MB/s ↑{:.1}MB/s",
-            mib_per_sec(total_downspeed),
-            mib_per_sec(total_upspeed),
-        ));
-        reports.push(msg);
+fn push_device_status(msg: &mut String, name: &str, status: &PppoeStatusResponse) {
+    let name = escape_html(name);
+    let lines = LineTotals::of(&status.multidial);
+    if lines.total == 0 {
+        msg.push_str(&format!("ℹ️ <b>{name}</b> · 没有线路"));
+        return;
     }
 
-    reports
+    let icon = if lines.online == lines.total {
+        "🟢"
+    } else if lines.online == 0 {
+        "🔴"
+    } else {
+        "⚠️"
+    };
+    msg.push_str(&format!(
+        "{icon} <b>{name}</b> · {}/{} 在线",
+        lines.online, lines.total
+    ));
+    if lines.online > 0 {
+        msg.push_str(&format!(" · {}", lines.speeds()));
+    }
+
+    let down: Vec<&DialStatus> = status
+        .multidial
+        .iter()
+        .filter(|line| !line.is_connected())
+        .collect();
+    for line in down.iter().take(STATUS_DOWN_LINES_SHOWN) {
+        msg.push_str(&format!("\n  🔴 {} 断线", escape_html(&line.line_key())));
+        // "disconnected" is what 断线 already says; other states add detail.
+        if !line.status.is_empty() && line.status != "disconnected" {
+            msg.push_str(&format!(" ({})", escape_html(&line.status)));
+        }
+        if !line.macaddr.is_empty() {
+            msg.push_str(&format!(" <code>{}</code>", escape_html(&line.macaddr)));
+        }
+    }
+    if down.len() > STATUS_DOWN_LINES_SHOWN {
+        msg.push_str(&format!(
+            "\n  … 另有 {} 条断线",
+            down.len() - STATUS_DOWN_LINES_SHOWN
+        ));
+    }
+}
+
+/// Online and total line counts, plus the summed speed of the online lines.
+#[derive(Default)]
+struct LineTotals {
+    online: usize,
+    total: usize,
+    download: i64,
+    upload: i64,
+}
+
+impl LineTotals {
+    fn of<'a>(lines: impl IntoIterator<Item = &'a DialStatus>) -> Self {
+        let mut totals = Self::default();
+        for line in lines {
+            totals.total += 1;
+            if line.is_connected() {
+                totals.online += 1;
+                totals.download += line.downspeed;
+                totals.upload += line.upspeed;
+            }
+        }
+        totals
+    }
+
+    fn speeds(&self) -> String {
+        format!(
+            "↓ {} ↑ {}",
+            format_speed(self.download),
+            format_speed(self.upload)
+        )
+    }
+}
+
+/// A byte rate in the dashboard's units: KB/s, MB/s, or GB/s.
+fn format_speed(bytes_per_sec: i64) -> String {
+    let bytes = bytes_per_sec.max(0) as f64;
+    let mib = bytes / 1_048_576.0;
+    if mib >= 1000.0 {
+        format!("{:.1} GB/s", mib / 1024.0)
+    } else if mib >= 1.0 {
+        format!("{mib:.1} MB/s")
+    } else {
+        format!("{:.1} KB/s", bytes / 1024.0)
+    }
+}
+
+/// Cuts an over-long message at a line break so Telegram accepts it. No tag
+/// in these messages spans lines, so the markup stays balanced.
+fn fit_telegram_limit(text: String) -> String {
+    const NOTE: &str = "…（消息过长，其余内容已省略）";
+    let length = |text: &str| text.encode_utf16().count();
+    if length(&text) <= TELEGRAM_TEXT_LIMIT {
+        return text;
+    }
+
+    let budget = TELEGRAM_TEXT_LIMIT - length(NOTE);
+    let mut kept = String::new();
+    for line in text.lines() {
+        if length(&kept) + length(line) + 1 > budget {
+            break;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    kept + NOTE
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        describe_error, escape_html, format_duration, format_manual_complete,
-        format_relogin_summary, format_status_failure, render,
+        TELEGRAM_TEXT_LIMIT, describe_error, escape_html, format_duration, format_manual_complete,
+        format_relogin_summary, format_speed, format_status_report, render,
     };
-    use crate::api::types::SrunApiError;
+    use crate::api::types::{PppoeStatusResponse, SrunApiError};
     use crate::error::OtMonError;
     use crate::monitor::relogin::{ReloginError, ReloginSummary};
     use crate::notify::events::{DisconnectedLine, NotifyMessage};
@@ -644,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn alerts_explain_why_a_device_could_not_be_read() {
+    fn unreachable_alert_explains_the_cause() {
         assert_eq!(
             render(&NotifyMessage::DeviceUnreachable {
                 device_name: "设备1".to_string(),
@@ -652,10 +745,128 @@ mod tests {
             }),
             "🔴 <b>设备1</b>: 设备不可达\n原因: 设备返回错误 <code>10016</code>: 登录过期，请重新登录"
         );
+    }
+
+    fn pppoe_status(lines: serde_json::Value) -> PppoeStatusResponse {
+        serde_json::from_value(serde_json::json!({ "multidial": lines })).unwrap()
+    }
+
+    fn line(tag: &str, status: &str, mac: &str, down: i64, up: i64) -> serde_json::Value {
+        serde_json::json!({
+            "tag": tag, "status": status, "macaddr": mac, "downspeed": down, "upspeed": up,
+        })
+    }
+
+    #[test]
+    fn status_report_summarises_every_device_in_one_message() {
+        const MIB: i64 = 1_048_576;
+        let healthy = pppoe_status(serde_json::json!([
+            line("wan1", "connected", "02:00:00:00:00:01", MIB, MIB / 4),
+            line("wan2", "connected", "02:00:00:00:00:02", MIB, MIB / 4),
+        ]));
+        let degraded = pppoe_status(serde_json::json!([
+            line("wan1", "connected", "02:00:00:00:00:11", MIB, 0),
+            line("wan2", "disconnected", "02:00:00:00:00:12", 0, 0),
+            line("wan3", "connecting", "02:00:00:00:00:13", 0, 0),
+            line("wan<4>", "", "02:00:00:00:00:14", 0, 0),
+            line("wan5", "disconnected", "", 0, 0),
+            line("wan6", "disconnected", "02:00:00:00:00:16", 0, 0),
+            line("wan7", "disconnected", "02:00:00:00:00:17", 0, 0),
+        ]));
+        let report = format_status_report(&[
+            ("设备1", Ok(healthy)),
+            ("设备2", Ok(degraded)),
+            ("设备3", Err(device_rejected(10016, "登录过期"))),
+            ("设备4", Ok(pppoe_status(serde_json::json!([])))),
+        ]);
+
         assert_eq!(
-            format_status_failure("设备 <1>", &device_rejected(10016, "登录过期")),
-            "⚠️ <b>设备 &lt;1&gt;</b>: 获取状态失败\n原因: 设备返回错误 <code>10016</code>: 登录过期"
+            report,
+            [
+                "📊 <b>PPPoE 状态总览</b>",
+                "3/4 台设备可达 · 3/9 条线路在线 · ↓ 3.0 MB/s ↑ 512.0 KB/s",
+                "",
+                "🟢 <b>设备1</b> · 2/2 在线 · ↓ 2.0 MB/s ↑ 512.0 KB/s",
+                "⚠️ <b>设备2</b> · 1/7 在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s",
+                "  🔴 wan2 断线 <code>02:00:00:00:00:12</code>",
+                "  🔴 wan3 断线 (connecting) <code>02:00:00:00:00:13</code>",
+                "  🔴 wan&lt;4&gt; 断线 <code>02:00:00:00:00:14</code>",
+                "  🔴 wan5 断线",
+                "  🔴 wan6 断线 <code>02:00:00:00:00:16</code>",
+                "  … 另有 1 条断线",
+                "🔴 <b>设备3</b> · 无法获取状态",
+                "  原因: 设备返回错误 <code>10016</code>: 登录过期",
+                "ℹ️ <b>设备4</b> · 没有线路",
+            ]
+            .join("\n")
         );
+    }
+
+    #[test]
+    fn status_report_of_a_fully_reachable_fleet_counts_devices_only() {
+        let report = format_status_report(&[(
+            "设备1",
+            Ok(pppoe_status(serde_json::json!([line(
+                "wan1",
+                "disconnected",
+                "02:00:00:00:00:01",
+                0,
+                0
+            ),]))),
+        )]);
+        assert_eq!(
+            report,
+            "📊 <b>PPPoE 状态总览</b>\n1 台设备 · 0/1 条线路在线 · ↓ 0.0 KB/s ↑ 0.0 KB/s\n\n\
+             🔴 <b>设备1</b> · 0/1 在线\n  🔴 wan1 断线 <code>02:00:00:00:00:01</code>"
+        );
+    }
+
+    #[test]
+    fn status_report_stays_within_the_telegram_limit() {
+        let down: Vec<_> = (0..7)
+            .map(|index| {
+                line(
+                    &format!("wan{index}"),
+                    "connecting",
+                    "02:00:00:00:00:01",
+                    0,
+                    0,
+                )
+            })
+            .collect();
+        let names: Vec<String> = (0..80).map(|index| format!("设备{index}")).collect();
+        let devices: Vec<_> = names
+            .iter()
+            .map(|name| {
+                (
+                    name.as_str(),
+                    Ok(pppoe_status(serde_json::Value::Array(down.clone()))),
+                )
+            })
+            .collect();
+
+        let report = format_status_report(&devices);
+
+        assert!(report.encode_utf16().count() <= TELEGRAM_TEXT_LIMIT);
+        assert!(report.starts_with("📊 <b>PPPoE 状态总览</b>\n80 台设备 · 0/560 条线路在线"));
+        assert!(report.ends_with("\n…（消息过长，其余内容已省略）"));
+        assert_eq!(
+            report.matches("<b>").count(),
+            report.matches("</b>").count()
+        );
+        assert_eq!(
+            report.matches("<code>").count(),
+            report.matches("</code>").count()
+        );
+    }
+
+    #[test]
+    fn speeds_use_the_dashboard_units() {
+        assert_eq!(format_speed(0), "0.0 KB/s");
+        assert_eq!(format_speed(-5), "0.0 KB/s");
+        assert_eq!(format_speed(1536), "1.5 KB/s");
+        assert_eq!(format_speed(1_048_576), "1.0 MB/s");
+        assert_eq!(format_speed(1000 * 1_048_576), "1.0 GB/s");
     }
 
     #[test]
