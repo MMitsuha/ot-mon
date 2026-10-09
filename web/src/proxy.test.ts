@@ -138,6 +138,14 @@ describe("Web authentication boundary", () => {
     expect(internalResponse.status).toBe(401);
   });
 
+  test("serves the site icon to the login page", () => {
+    enableAuth();
+    const response = proxy(new NextRequest("https://monitor.example/icon.svg"));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-next")).toBe("1");
+  });
+
   test("fails closed when auth configuration is incomplete", () => {
     process.env.WEB_AUTH_USERNAME = username;
     const response = proxy(

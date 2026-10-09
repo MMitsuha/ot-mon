@@ -1,131 +1,174 @@
 "use client";
 
+import { useEffect } from "react";
 import useSWR from "swr";
-import { useMemo, useState } from "react";
+import { getYesterdayRange, sortDevices } from "@/lib/dashboard";
+import { buildApiUrl, fetchJson, isUnauthorized } from "@/lib/http";
+import type { DashboardHours } from "@/lib/time-range";
 import type {
   DeviceInfo,
-  SpeedDataPoint,
   HardwareDataPoint,
   PerDiskSeries,
+  ReloginEventsResponse,
+  SpeedDataPoint,
   YesterdayTotal,
 } from "@/lib/types";
-import {
-  getYesterdayRange,
-  resolveDeviceSelection,
-  sortDevices,
-} from "@/lib/dashboard";
-import { buildApiUrl, fetchJson } from "@/lib/http";
-import type { DashboardHours } from "@/lib/time-range";
 
-const HISTORY_REFRESH_INTERVAL_MS = 60_000;
+export const REFRESH_INTERVAL_MS = 60_000;
 const YESTERDAY_REFRESH_INTERVAL_MS = 5 * 60_000;
 
-/** Polls one per-device history endpoint; idle until a device is selected. */
-function useHistory<T>(path: string, device: string, hours: DashboardHours) {
-  return useSWR<T>(
-    device ? buildApiUrl(path, { device, hours }) : null,
-    fetchJson,
-    { refreshInterval: HISTORY_REFRESH_INTERVAL_MS },
+type Query = Record<string, string | number>;
+type RangeQuery = { hours: DashboardHours };
+
+/** A response with the request it answers and the time it arrived. */
+export interface Snapshot<T, Q extends Query = RangeQuery> {
+  device: string;
+  query: Q;
+  payload: T;
+  fetchedAt: number;
+}
+
+export interface Resource<T, Q extends Query = RangeQuery> {
+  /**
+   * The newest response. While another device or range loads this is still
+   * the previous one, so the page can hold its frame instead of flashing.
+   */
+  snapshot: Snapshot<T, Q> | undefined;
+  /** The snapshot answers a different request than the current one. */
+  stale: boolean;
+  /** No response to the current request has arrived yet. */
+  loading: boolean;
+  error: unknown;
+  retry: () => Promise<unknown>;
+}
+
+type RequestKey<Q extends Query> = readonly [
+  path: string,
+  device: string,
+  query: Q,
+];
+
+async function fetchSnapshot<T, Q extends Query>([
+  path,
+  device,
+  query,
+]: RequestKey<Q>): Promise<Snapshot<T, Q>> {
+  const payload = await fetchJson<T>(buildApiUrl(path, { device, ...query }));
+  return { device, query, payload, fetchedAt: Date.now() };
+}
+
+function sameQuery(a: Query, b: Query): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => a[key] === b[key])
   );
 }
 
-export function useDashboardData() {
-  const [deviceSelection, setSelectedDevice] = useState("");
-  const [hours, setHours] = useState<DashboardHours>(24);
-
-  const devicesRequest = useSWR<DeviceInfo[]>("/api/devices", fetchJson, {
-    revalidateOnFocus: false,
-    onSuccess: (data) => {
-      const sortedDevices = sortDevices(data);
-      setSelectedDevice((current) =>
-        resolveDeviceSelection(sortedDevices, current),
-      );
-    },
-  });
-  const devices = useMemo(
-    () => sortDevices(devicesRequest.data ?? []),
-    [devicesRequest.data],
+function useResource<T, Q extends Query>(
+  path: string,
+  device: string,
+  query: Q,
+  refreshInterval: number,
+): Resource<T, Q> {
+  const { data, error, isLoading, mutate } = useSWR<Snapshot<T, Q>>(
+    device ? ([path, device, query] as const) : null,
+    fetchSnapshot<T, Q>,
+    { refreshInterval, keepPreviousData: true },
   );
-  const selectedDevice = useMemo(
-    () => resolveDeviceSelection(devices, deviceSelection),
-    [deviceSelection, devices],
-  );
-
-  const enabled = !!selectedDevice;
-
-  const speedRequest = useHistory<SpeedDataPoint[]>(
-    "/api/speed",
-    selectedDevice,
-    hours,
-  );
-  const hardwareRequest = useHistory<HardwareDataPoint[]>(
-    "/api/hardware",
-    selectedDevice,
-    hours,
-  );
-  const disksRequest = useHistory<PerDiskSeries[]>(
-    "/api/disks",
-    selectedDevice,
-    hours,
-  );
-
-  // Compute yesterday's [start, end) in browser-local time so the boundary
-  // matches the user's wall clock regardless of server timezone. The strings
-  // are stable until the next local midnight, so SWR keeps the same cache key.
-  const yesterday = getYesterdayRange();
-
-  const yesterdayRequest = useSWR<YesterdayTotal>(
-    enabled
-      ? buildApiUrl("/api/yesterday-total", {
-          device: selectedDevice,
-          start: yesterday.start,
-          end: yesterday.end,
-        })
-      : null,
-    fetchJson,
-    { refreshInterval: YESTERDAY_REFRESH_INTERVAL_MS },
-  );
-
-  const retry = async () => {
-    await Promise.allSettled([
-      devicesRequest.mutate(),
-      speedRequest.mutate(),
-      hardwareRequest.mutate(),
-      disksRequest.mutate(),
-      yesterdayRequest.mutate(),
-    ]);
-  };
-
-  const requestError =
-    devicesRequest.error ??
-    speedRequest.error ??
-    hardwareRequest.error ??
-    disksRequest.error ??
-    yesterdayRequest.error;
 
   return {
-    devices,
-    selectedDevice,
-    setSelectedDevice,
-    hours,
-    setHours,
-    speedData: speedRequest.data ?? [],
-    hwData: hardwareRequest.data ?? [],
-    diskData: disksRequest.data ?? [],
-    yesterdayTotal: yesterdayRequest.data,
-    isLoading:
-      devicesRequest.isLoading ||
-      (enabled &&
-        (speedRequest.isLoading ||
-          hardwareRequest.isLoading ||
-          disksRequest.isLoading ||
-          yesterdayRequest.isLoading)),
-    error:
-      requestError instanceof Error
-        ? requestError.message
-        : requestError
-          ? String(requestError)
-          : null,
-    retry,
+    snapshot: data,
+    stale:
+      data !== undefined &&
+      (data.device !== device || !sameQuery(data.query, query)),
+    loading: isLoading,
+    error,
+    retry: () => mutate(),
   };
+}
+
+export function useDevices() {
+  const { data, error, isLoading, mutate } = useSWR<DeviceInfo[]>(
+    "/api/devices",
+    fetchJson,
+    { revalidateOnFocus: false },
+  );
+
+  return {
+    /** Sorted by name; undefined until the first response. */
+    devices: data ? sortDevices(data) : undefined,
+    loading: isLoading,
+    error,
+    retry: () => mutate(),
+  };
+}
+
+export function useDeviceData(device: string, hours: DashboardHours) {
+  const history: RangeQuery = { hours };
+  const speed = useResource<SpeedDataPoint[], RangeQuery>(
+    "/api/speed",
+    device,
+    history,
+    REFRESH_INTERVAL_MS,
+  );
+  const hardware = useResource<HardwareDataPoint[], RangeQuery>(
+    "/api/hardware",
+    device,
+    history,
+    REFRESH_INTERVAL_MS,
+  );
+  const disks = useResource<PerDiskSeries[], RangeQuery>(
+    "/api/disks",
+    device,
+    history,
+    REFRESH_INTERVAL_MS,
+  );
+  const events = useResource<ReloginEventsResponse, RangeQuery>(
+    "/api/relogin-events",
+    device,
+    history,
+    REFRESH_INTERVAL_MS,
+  );
+  // Yesterday's [start, end) in browser-local time, so the boundary matches
+  // the user's wall clock. The strings stay the same until the next local
+  // midnight, so the request only changes then.
+  const yesterday = useResource<YesterdayTotal, { start: string; end: string }>(
+    "/api/yesterday-total",
+    device,
+    getYesterdayRange(),
+    YESTERDAY_REFRESH_INTERVAL_MS,
+  );
+
+  const all = [speed, hardware, disks, events, yesterday];
+  // The daily total refreshes on its own slower cadence, so it does not
+  // count towards how fresh the page is.
+  const fetchedAt = [speed, hardware, disks, events].map((resource) =>
+    resource.snapshot && !resource.stale ? resource.snapshot.fetchedAt : null,
+  );
+
+  return {
+    speed,
+    hardware,
+    disks,
+    events,
+    yesterday,
+    loading: all.some((resource) => resource.loading),
+    error: all.find((resource) => resource.error)?.error,
+    /** When the oldest figure on the page was fetched. */
+    updatedAt: fetchedAt.every((time) => time !== null)
+      ? Math.min(...(fetchedAt as number[]))
+      : undefined,
+    retry: () => Promise.allSettled(all.map((resource) => resource.retry())),
+  };
+}
+
+/** Sends the browser to the login page once the session has expired. */
+export function useLoginRedirect(errors: readonly unknown[]) {
+  const expired = errors.some(isUnauthorized);
+  useEffect(() => {
+    if (!expired) return;
+    const next = `${window.location.pathname}${window.location.search}`;
+    window.location.assign(`/auth?next=${encodeURIComponent(next)}`);
+  }, [expired]);
 }

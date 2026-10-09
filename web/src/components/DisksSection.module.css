@@ -1,0 +1,97 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.section .head {
+  align-items: baseline;
+  gap: 10px 20px;
+}
+
+.disk {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px 48px;
+  padding: 24px 0 28px;
+  border-bottom: 1px solid var(--color-divider);
+}
+
+.summary {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1 1 240px;
+  max-width: 320px;
+  min-width: 0;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.serial {
+  font-family: var(--font-heading);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.capacity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.capacityText {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 20px;
+  margin: 0;
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--color-divider);
+  padding-top: 6px;
+}
+
+.metric dt {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
+.metric dd {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart {
+  flex: 999 1 420px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .summary {
+    max-width: none;
+  }
+}

@@ -1,141 +1,221 @@
 import { describe, expect, test } from "bun:test";
-import {
-  buildTimeSeries,
-  CHART_MARGIN,
-  CHART_MARGIN_WITH_RIGHT_GUTTER,
-  CHART_RIGHT_GUTTER_WIDTH,
-  CHART_Y_AXIS_WIDTH,
-  detectGaps,
-  formatTickTime,
-  getExpectedIntervalMs,
-} from "@/lib/chart";
+import { buildChart, locate, niceMax, type SeriesSpec } from "@/lib/chart";
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const NOW = new Date(2026, 9, 9, 14, 20).getTime();
 
-describe("getExpectedIntervalMs", () => {
+interface Point {
+  ts: number;
+  down: number | null;
+  up?: number | null;
+}
+
+const SERIES: SeriesSpec<Point>[] = [
+  {
+    label: "Download",
+    tone: "accent",
+    fill: true,
+    value: (p) => p.down,
+    averagePrefix: "↓ ",
+  },
+  { label: "Upload", tone: "ink", value: (p) => p.up, averagePrefix: "↑ " },
+];
+
+/** One point per `stepMinutes` over the last `hours`, ending at NOW. */
+function series(
+  hours: number,
+  stepMinutes: number,
+  value: (index: number) => number,
+): Point[] {
+  const count = (hours * 60) / stepMinutes;
+  return Array.from({ length: count }, (_, index) => ({
+    ts: NOW - (count - 1 - index) * stepMinutes * MINUTE,
+    down: value(index),
+    up: value(index) / 10,
+  }));
+}
+
+function chart(points: Point[], hours = 1, extra: object = {}) {
+  return buildChart({
+    points,
+    time: (p) => p.ts,
+    series: SERIES,
+    hours,
+    now: NOW,
+    format: (v) => `${v.toFixed(1)}`,
+    ...extra,
+  });
+}
+
+describe("niceMax", () => {
   test.each([
-    [1, MINUTE],
-    [6, 2 * MINUTE],
-    [24, 5 * MINUTE],
-    [168, 30 * MINUTE],
-    [720, 60 * MINUTE],
-  ])("spaces points of a %i hour range %i ms apart", (hours, interval) => {
-    expect(getExpectedIntervalMs(hours)).toBe(interval);
+    [102.6, 1, 120],
+    [88.6, 1, 100],
+    [23.5, 1, 24],
+    [3, 1, 3.2],
+    [0.29, 1, 0.32],
+    [1050, 1, 1200],
+    [7.5, 1, 8],
+    [3 * 1024, 1024, 3.2 * 1024],
+  ])("rounds %d (unit %d) up to %d", (value, unit, expected) => {
+    expect(niceMax(value, unit)).toBeCloseTo(expected, 9);
+  });
+
+  test("falls back to one unit without a positive value", () => {
+    expect(niceMax(0, 1024)).toBe(1024);
+    expect(niceMax(Number.NaN)).toBe(1);
   });
 });
 
-describe("chart layout", () => {
-  test("aligns single- and dual-axis plot boundaries", () => {
-    const singleAxisLeft =
-      CHART_MARGIN_WITH_RIGHT_GUTTER.left + CHART_Y_AXIS_WIDTH;
-    const dualAxisLeft = CHART_MARGIN.left + CHART_Y_AXIS_WIDTH;
-    const singleAxisRight = CHART_MARGIN_WITH_RIGHT_GUTTER.right;
-    const dualAxisRight =
-      CHART_MARGIN.right + CHART_RIGHT_GUTTER_WIDTH;
-
-    expect(singleAxisLeft).toBe(dualAxisLeft);
-    expect(singleAxisRight).toBe(dualAxisRight);
-  });
-});
-
-describe("formatTickTime", () => {
-  const timestamp = Date.parse("2026-07-14T12:34:00.000Z");
-
-  test("shows time for ranges up to one day", () => {
-    expect(formatTickTime(timestamp, 24)).toBe(
-      new Date(timestamp).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-    );
+describe("buildChart", () => {
+  test("reports an empty chart without samples", () => {
+    const model = chart([]);
+    expect(model.empty).toBe(true);
+    expect(model.samples).toEqual([]);
+    expect(model.yTicks).toEqual([]);
   });
 
-  test("shows dates for multi-day ranges", () => {
-    expect(formatTickTime(timestamp, 720)).toBe(
-      new Date(timestamp).toLocaleDateString([], {
-        month: "short",
-        day: "numeric",
-      }),
-    );
-  });
-});
-
-describe("detectGaps", () => {
-  test("handles an empty series", () => {
-    expect(detectGaps([], 1, 10 * MINUTE)).toEqual({
-      gaps: [],
-      domainMax: 0,
-      nullInsertIndices: new Set(),
-    });
-  });
-
-  test("marks internal and trailing sampling gaps", () => {
-    const result = detectGaps([0, MINUTE, 4 * MINUTE], 1, 7 * MINUTE);
-    expect(result.gaps).toEqual([
-      { x1: MINUTE, x2: 4 * MINUTE },
-      { x1: 4 * MINUTE, x2: 7 * MINUTE },
+  test("spans the selected range, ending at the fetch time", () => {
+    const model = chart(series(1, 1, () => 5));
+    expect(model.empty).toBe(false);
+    expect(model.samples.at(-1)!.x).toBe(100);
+    expect(model.xTicks.map((tick) => tick.label)).toEqual([
+      "13:20",
+      "13:35",
+      "13:50",
+      "14:05",
+      "14:20",
     ]);
-    expect(result.nullInsertIndices).toEqual(new Set([2]));
-    expect(result.domainMax).toBe(7 * MINUTE);
+    expect(model.gaps).toEqual([]);
+  });
+
+  test("rounds the scale up in the unit that fits the peak", () => {
+    const MB = 1_048_576;
+    const fast = chart(
+      series(1, 1, () => 95 * MB),
+      1,
+      { units: [1024, MB] },
+    );
+    expect(fast.yTicks.map((tick) => tick.label)).toEqual(
+      [30, 60, 90, 120].map((mb) => (mb * MB).toFixed(1)),
+    );
+
+    const slow = chart(
+      series(1, 1, () => 300 * 1024),
+      1,
+      { units: [1024, MB] },
+    );
+    expect(slow.yTicks.at(-1)!.label).toBe((400 * 1024).toFixed(1));
+  });
+
+  test("keeps a readable scale for an idle series and honours a fixed top", () => {
+    const idle = chart(
+      series(1, 1, () => 0),
+      1,
+      { units: [1, 1024] },
+    );
+    expect(idle.yTicks.map((tick) => tick.label)).toEqual([
+      "1.0",
+      "2.0",
+      "3.0",
+      "4.0",
+    ]);
+
+    const percent = chart(
+      series(1, 1, () => 30),
+      1,
+      { max: 100 },
+    );
+    expect(percent.yTicks.map((tick) => tick.position)).toEqual([
+      75, 50, 25, 0,
+    ]);
+    expect(percent.samples[0].y[0]).toBe(70);
+  });
+
+  test("labels each series average on its own side and skips zero averages", () => {
+    const model = chart(series(1, 1, (index) => (index % 2 ? 4 : 6)));
+    expect(model.averages).toEqual([
+      {
+        tone: "accent",
+        position: expect.any(Number),
+        label: "Avg ↓ 5.0",
+        side: "right",
+      },
+      {
+        tone: "ink",
+        position: expect.any(Number),
+        label: "Avg ↑ 0.5",
+        side: "left",
+      },
+    ]);
+
+    const silent = chart(series(1, 1, () => 0));
+    expect(silent.averages).toEqual([]);
+  });
+
+  test("marks stretches without samples, including before and after the data", () => {
+    const points = series(6, 2, () => 5).filter((point) => {
+      const age = NOW - point.ts;
+      // Missing: the first hour, 3h–2h ago, and the last 20 minutes.
+      return (
+        age < 5 * HOUR &&
+        (age < 2 * HOUR || age > 3 * HOUR) &&
+        age > 20 * MINUTE
+      );
+    });
+    const model = chart(points, 6);
+    expect(model.gaps).toHaveLength(3);
+    const [leading, middle, trailing] = model.gaps;
+    expect(leading.left).toBe(0);
+    expect(middle.end - middle.start).toBeGreaterThan(HOUR - 5 * MINUTE);
+    expect(trailing.end).toBe(NOW);
+    expect(trailing.left + trailing.width).toBeCloseTo(100, 9);
+    // The line breaks at the middle gap: two subpaths.
+    expect(model.series[0].line.match(/M/g)).toHaveLength(2);
+  });
+
+  test("draws a lone sample across its bucket and breaks a series at missing values", () => {
+    const points: Point[] = [
+      { ts: NOW - 30 * MINUTE, down: 4, up: 1 },
+      { ts: NOW - 2 * MINUTE, down: 4, up: null },
+      { ts: NOW - MINUTE, down: 4, up: 1 },
+      { ts: NOW, down: 4, up: 1 },
+    ];
+    const model = chart(points);
+    // Download: the lone sample 30 minutes ago, then one run of three.
+    expect(model.series[0].line.match(/M/g)).toHaveLength(2);
+    // 30 minutes into the hour, one 1-minute bucket wide; 4 on a 4.8-high scale.
+    expect(model.series[0].line.startsWith("M500 50L516.7 50M")).toBe(true);
+    // Upload: the missing value splits the recent run as well.
+    expect(model.series[1].line.match(/M/g)).toHaveLength(2);
+    expect(model.samples[1].values).toEqual([4, null]);
+    expect(model.samples[1].y[1]).toBeNull();
   });
 });
 
-describe("buildTimeSeries", () => {
-  test("sorts points, drops invalid timestamps, and inserts a null break", () => {
-    const result = buildTimeSeries(
-      [
-        { timestamp: new Date(4 * MINUTE).toISOString(), value: 4 },
-        { timestamp: "invalid", value: 99 },
-        { timestamp: new Date(MINUTE).toISOString(), value: 1 },
-      ],
-      1,
-      (point) => ({
-        ts: new Date(point.timestamp).getTime(),
-        value: point.value as number | null,
-      }),
-      (ts) => ({ ts, value: null }),
-      4 * MINUTE,
-    );
+describe("locate", () => {
+  const points = series(1, 1, () => 5).filter(
+    (point) => NOW - point.ts < 20 * MINUTE || NOW - point.ts > 40 * MINUTE,
+  );
+  const model = chart(points);
 
-    expect(result.points).toEqual([
-      { ts: MINUTE, value: 1 },
-      { ts: MINUTE + 1, value: null },
-      { ts: 4 * MINUTE, value: 4 },
-    ]);
-    expect(result.gaps).toEqual([{ x1: MINUTE, x2: 4 * MINUTE }]);
-    expect(result.domainMin).toBe(MINUTE);
-    expect(result.domainMax).toBe(4 * MINUTE);
-  });
-
-  test("returns a stable empty domain when no point is usable", () => {
-    const result = buildTimeSeries(
-      [{ timestamp: "invalid" }],
-      24,
-      (point) => ({ ts: new Date(point.timestamp).getTime(), value: 1 }),
-      (ts) => ({ ts, value: null as number | null }),
-    );
-    expect(result).toEqual({
-      points: [],
-      gaps: [],
-      domainMin: 0,
-      domainMax: 1,
-      ticks: [],
+  test("snaps to the nearest sample", () => {
+    expect(locate(model, 100)).toEqual({
+      kind: "sample",
+      index: model.samples.length - 1,
     });
+    expect(locate(model, 0)).toEqual({ kind: "sample", index: 0 });
+    const target = model.samples[5];
+    expect(locate(model, target.x + 0.4)).toEqual({ kind: "sample", index: 5 });
   });
 
-  test("gives a single point a non-degenerate time domain", () => {
-    const result = buildTimeSeries(
-      [{ timestamp: new Date(MINUTE).toISOString(), value: 1 }],
-      1,
-      (point) => ({
-        ts: new Date(point.timestamp).getTime(),
-        value: point.value,
-      }),
-      (ts) => ({ ts, value: null as number | null }),
-      MINUTE,
-    );
-    expect(result.domainMin).toBe(MINUTE);
-    expect(result.domainMax).toBe(2 * MINUTE);
-    expect(new Set(result.ticks).size).toBeGreaterThan(1);
+  test("reports the gap under the pointer", () => {
+    expect(model.gaps).toHaveLength(1);
+    expect(locate(model, 50)).toEqual({ kind: "gap", index: 0 });
+  });
+
+  test("finds nothing on an empty chart", () => {
+    expect(locate(chart([]), 50)).toBeNull();
   });
 });

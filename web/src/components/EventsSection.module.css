@@ -1,0 +1,66 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: opacity 150ms ease;
+}
+
+.section[data-dimmed] {
+  opacity: 0.5;
+}
+
+.section .head {
+  gap: 10px 20px;
+}
+
+.scroller {
+  overflow-x: auto;
+}
+
+.table {
+  min-width: 640px;
+  font-variant-numeric: tabular-nums;
+}
+
+.time {
+  width: 130px;
+}
+
+.line {
+  width: 90px;
+}
+
+.trigger {
+  width: 130px;
+}
+
+.mac {
+  width: 190px;
+}
+
+/* Room for an error message on narrow screens, where the table scrolls. */
+.result {
+  min-width: 240px;
+}
+
+/* Short values never wrap; the result column takes what is left. */
+.nowrap {
+  white-space: nowrap;
+}
+
+.macValue {
+  letter-spacing: 0.02em;
+}
+
+.success {
+  color: var(--color-muted);
+}
+
+.failure {
+  color: var(--color-accent-700);
+  font-weight: 600;
+}
+
+.more {
+  align-self: flex-start;
+}

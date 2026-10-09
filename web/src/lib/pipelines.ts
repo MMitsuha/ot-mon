@@ -49,7 +49,7 @@ function sumDiskInfo(field: string) {
   };
 }
 
-/** Latest name of every device that has written PPPoE status. */
+/** Latest name and dry setting of every device that has written PPPoE status. */
 export function devicesPipeline(): Document[] {
   return [
     {
@@ -64,6 +64,7 @@ export function devicesPipeline(): Document[] {
       $group: {
         _id: "$device_ip",
         device_name: { $first: "$device_name" },
+        dry: { $first: "$dry" },
       },
     },
     {
@@ -82,6 +83,8 @@ export function devicesPipeline(): Document[] {
             "$_id",
           ],
         },
+        // Samples written before the daemon recorded `dry` count as not dry.
+        dry: { $eq: ["$dry", true] },
       },
     },
     { $sort: { device_name: 1, device_ip: 1 } },
@@ -314,7 +317,8 @@ export function disksPipeline(query: HistoryQuery): Document[] {
           bucket: minuteBucket(query.intervalMinutes),
           sn: "$_diskSn",
         },
-        diskType: { $last: "$disk.disk_info.disk_type" },
+        // The daemon stores DiskInfo::disk_type under its serde name, "type".
+        diskType: { $last: "$disk.disk_info.type" },
         total: { $last: "$disk.disk_info.total" },
         used: { $last: "$disk.disk_info.used" },
         rkbs: io("rkbs"),
@@ -359,6 +363,35 @@ export function disksPipeline(query: HistoryQuery): Document[] {
         diskType: 1,
         total: 1,
         data: 1,
+      },
+    },
+  ];
+}
+
+/** Events past this count are left out of one relogin events response. */
+export const RELOGIN_EVENTS_LIMIT = 1000;
+
+/**
+ * A device's relogin events in the range, newest first. Fetches one event
+ * past `limit` so the caller can tell the response was truncated.
+ */
+export function reloginEventsPipeline(
+  query: HistoryQuery,
+  limit = RELOGIN_EVENTS_LIMIT,
+): Document[] {
+  return [
+    matchHistory(query),
+    { $sort: { timestamp: -1 } },
+    { $limit: limit + 1 },
+    {
+      $project: {
+        _id: 0,
+        timestamp: isoTimestamp("$timestamp"),
+        tag: { $ifNull: ["$tag", ""] },
+        trigger: { $ifNull: ["$trigger", ""] },
+        success: { $eq: ["$success", true] },
+        macaddr: { $ifNull: ["$macaddr", ""] },
+        error: { $ifNull: ["$error_msg", null] },
       },
     },
   ];

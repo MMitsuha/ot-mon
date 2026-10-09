@@ -92,21 +92,24 @@ Next.js dashboard          -> MongoDB read APIs + /manage/:deviceIp device rever
 
 ### Web Dashboard (`web/`)
 
-The dashboard uses Bun, Next.js App Router, TypeScript, Tailwind CSS, SWR, and Recharts. `next.config.ts` enables standalone output for the Docker image.
+The dashboard uses Bun, Next.js App Router, TypeScript, SWR, and plain CSS, with no CSS framework or chart library. It follows the "Classical" design system: its tokens (light and dark), base styles, and shared component classes (`.btn`, `.input`, `.seg`, `.tag`, `.table`) live in `web/src/app/globals.css`, and each component styles its own layout in a CSS Module. `next.config.ts` enables standalone output for the Docker image.
 
-- `web/src/app/api/devices/route.ts` - latest distinct devices from `pppoe_status`.
+- `web/src/app/api/devices/route.ts` - latest name and `dry` flag of each device in `pppoe_status`.
 - `web/src/app/api/speed/route.ts` - time-bucketed upload/download speed aggregation.
 - `web/src/app/api/yesterday-total/route.ts` - yesterday traffic estimate from sampled speeds.
 - `web/src/app/api/hardware/route.ts` - CPU, memory, aggregate disk, and IO aggregation.
 - `web/src/app/api/disks/route.ts` - per-disk capacity and IO series.
+- `web/src/app/api/relogin-events/route.ts` - a device's `relogin_events` in the selected range, newest first, capped at 1000 with a `truncated` flag.
 - `web/src/lib/pipelines.ts` - the MongoDB aggregation pipelines behind those routes, built from `mongo-aggregation.ts` expression helpers; route handlers only parse the query and run them.
-- `web/src/lib/time-range.ts` - dashboard time ranges and the hours-to-bucket mapping shared by the API and the charts.
+- `web/src/lib/time-range.ts` - dashboard time ranges, their `?range=` values, and the hours-to-bucket mapping shared by the API and the charts.
 - `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - reverse proxy to any device UI; the target only has to be a routable IPv4 address plus port, not a monitored device.
 - `web/src/proxy.ts` - enforces web authentication, exempts internal-network clients, and rewrites relative assets back into the managed device route.
-- `web/src/hooks/use-dashboard-data.ts` - SWR data loading and refresh cadence.
-- `web/src/components/Dashboard.tsx` - composes the dashboard from `DashboardControls` (device, range, manage link), `DashboardStats`, chart cards, and `DiskCard`.
-- `web/src/components/charts/` - speed, usage, and disk chart components; `ChartDefs.tsx` holds the shared SVG gradient and gap pattern. Shared Recharts props live in `web/src/lib/chart.ts`.
-- `web/src/lib/mongodb.ts` - HMR-safe MongoDB client singleton, collection names, and a typed `aggregate` helper.
+- `web/src/app/layout.tsx` - loads Cormorant Garamond and Lora through `next/font` and runs `web/src/lib/theme.ts`'s inline script, which applies the stored or system light/dark theme before the first paint.
+- `web/src/app/page.tsx` - passes `?device=`, `?range=`, and whether a session cookie exists to `Dashboard`, which keeps the URL in sync with `history.replaceState`.
+- `web/src/hooks/use-dashboard-data.ts` - SWR loading and refresh cadence. Every response is a snapshot of the query it answers and its fetch time: while another device or range loads, sections hold the previous snapshot dimmed, and charts end at the fetch time. A 401 sends the browser to `/auth`.
+- `web/src/components/Dashboard.tsx` - derives the figures and chart models and composes `TopNav`, `DeviceHeader`, `StatFigures`, `SpeedSection` (its fullscreen view is a native modal `<dialog>`), `UsageSections`, `DisksSection`, and `EventsSection`.
+- `web/src/components/TimeChart.tsx` - the SVG time chart with average lines, hatched sampling gaps, a crosshair tooltip, and arrow-key reading. Its model comes from `web/src/lib/chart.ts`: pure, tested code that positions samples by time, finds gaps, and rounds the scale.
+- `web/src/lib/mongodb.ts` - HMR-safe MongoDB client singleton, the collection names (`pppoe_status`, `hardware_status`, `relogin_events`), and a typed `aggregate` helper.
 - `web/src/lib/device-auth.ts` - server-only device target validation and `site_cookie` generation.
 - `web/src/lib/device-target.ts` - IPv4 and port validation for `/manage/:deviceIp` and the `device` query parameter.
 - `web/src/lib/ipv4.ts` - IPv4 address and CIDR parsing shared by the target and network checks.

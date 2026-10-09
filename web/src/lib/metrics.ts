@@ -22,11 +22,3 @@ export function usagePercent(used: number, total: number): number {
 
   return Math.min(100, Math.max(0, (used / total) * 100));
 }
-
-export function maximum(values: readonly number[], fallback = 0): number {
-  let result = fallback;
-  for (const value of values) {
-    if (Number.isFinite(value) && value > result) result = value;
-  }
-  return result;
-}

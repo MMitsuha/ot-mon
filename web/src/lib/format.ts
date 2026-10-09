@@ -46,11 +46,39 @@ export function formatPercent(value: number): string {
   return `${value.toFixed(1)}%`;
 }
 
-export function formatTime(isoString: string): string {
-  const date = new Date(isoString);
+/** Splits a formatted metric such as "12.3 MB/s" or "41.5%" into number and unit. */
+export function splitMetric(text: string): { value: string; unit: string } {
+  if (text.endsWith("%")) return { value: text.slice(0, -1), unit: "%" };
+  const space = text.lastIndexOf(" ");
+  return space < 0
+    ? { value: text, unit: "" }
+    : { value: text.slice(0, space), unit: text.slice(space + 1) };
+}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/** Local time of day, e.g. "14:20". */
+export function formatClock(timestamp: number): string {
+  const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return "-";
-  return date.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Local month and day, e.g. "10/09". */
+export function formatMonthDay(timestamp: number): string {
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return "-";
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+}
+
+/** Local date and time of a sample or event, e.g. "10/09 14:20". */
+export function formatDateTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return "-";
+  return `${formatMonthDay(timestamp)} ${formatClock(timestamp)}`;
+}
+
+/** Time axis label: the time of day for ranges up to a day, otherwise the date. */
+export function formatAxisTime(timestamp: number, hours: number): string {
+  return hours <= 24 ? formatClock(timestamp) : formatMonthDay(timestamp);
 }

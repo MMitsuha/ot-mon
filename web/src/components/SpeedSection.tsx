@@ -1,0 +1,149 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { ChartModel } from "@/lib/chart";
+import type { DashboardHours } from "@/lib/time-range";
+import { RangeControl } from "./DeviceHeader";
+import { CollapseIcon, ExpandIcon } from "./icons";
+import Legend from "./Legend";
+import TimeChart from "./TimeChart";
+import section from "./Section.module.css";
+import styles from "./SpeedSection.module.css";
+
+const LEGEND = [
+  { label: "Download", kind: "ink" },
+  { label: "Upload", kind: "accent" },
+  { label: "Range average", kind: "average" },
+] as const;
+
+interface SpeedSectionProps {
+  model: ChartModel;
+  loading: boolean;
+  dimmed: boolean;
+  /** "设备2 · 192.168.1.102 · 24H", shown in fullscreen. */
+  context: string;
+  /** The newest download and upload speeds, formatted. */
+  download: string;
+  upload: string;
+  hours: DashboardHours;
+  onHoursChange: (hours: DashboardHours) => void;
+}
+
+export default function SpeedSection(props: SpeedSectionProps) {
+  const [fullscreen, setFullscreen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  return (
+    <section className={styles.section} aria-labelledby="speed-title">
+      <div className={section.head}>
+        <h2 id="speed-title" className={section.title}>
+          Speed
+        </h2>
+        <Legend items={LEGEND} />
+        <button
+          ref={trigger}
+          type="button"
+          className={`btn btn-ghost btn-icon ${section.end}`}
+          aria-label="Fullscreen"
+          title="Fullscreen"
+          onClick={() => setFullscreen(true)}
+        >
+          <ExpandIcon />
+        </button>
+      </div>
+      <TimeChart
+        model={props.model}
+        title="Speed"
+        height="320px"
+        loading={props.loading}
+        dimmed={props.dimmed}
+      />
+      {fullscreen ? (
+        <SpeedFullscreen
+          {...props}
+          onClose={() => {
+            setFullscreen(false);
+            trigger.current?.focus();
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function SpeedFullscreen({
+  model,
+  loading,
+  dimmed,
+  context,
+  download,
+  upload,
+  hours,
+  onHoursChange,
+  onClose,
+}: SpeedSectionProps & { onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const exit = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    // Unmounting removes the dialog, which also takes it out of the modal
+    // layer, so there is nothing to undo here.
+    if (!dialog.current?.open) dialog.current?.showModal();
+    exit.current?.focus();
+  }, []);
+
+  return (
+    // Exit and Escape both close the dialog natively, which fires onClose.
+    <dialog
+      ref={dialog}
+      className={styles.dialog}
+      aria-labelledby="speed-fullscreen-title"
+      onClose={(event) => {
+        // A close event can arrive after the dialog was opened again.
+        if (!event.currentTarget.open) onClose();
+      }}
+    >
+      <div className={styles.head}>
+        <div className={styles.title}>
+          <h2 id="speed-fullscreen-title">Speed</h2>
+          <span className={section.note}>{context}</span>
+        </div>
+        <div className={styles.readings}>
+          <span className={styles.reading}>
+            <Legend items={[{ label: "Download", kind: "ink" }]} />
+            <span className={styles.readingValue}>{download}</span>
+          </span>
+          <span className={styles.reading}>
+            <Legend items={[{ label: "Upload", kind: "accent" }]} />
+            <span className={styles.readingValue}>{upload}</span>
+          </span>
+        </div>
+        <div className={styles.controls}>
+          <RangeControl
+            name="range-fullscreen"
+            hours={hours}
+            onChange={onHoursChange}
+          />
+          <button
+            ref={exit}
+            type="button"
+            className="btn btn-secondary"
+            aria-label="Exit fullscreen"
+            onClick={() => dialog.current?.close()}
+          >
+            <CollapseIcon />
+            Exit
+          </button>
+        </div>
+      </div>
+      <div className={styles.chart}>
+        <TimeChart
+          model={model}
+          title="Speed"
+          loading={loading}
+          dimmed={dimmed}
+        />
+      </div>
+    </dialog>
+  );
+}

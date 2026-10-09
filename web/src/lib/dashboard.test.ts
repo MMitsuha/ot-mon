@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  dashboardSearch,
   getYesterdayRange,
   resolveDeviceSelection,
   sortDevices,
@@ -8,9 +9,9 @@ import {
 describe("sortDevices", () => {
   test("sorts deterministically without mutating SWR data", () => {
     const devices = [
-      { device_ip: "10.0.0.2", device_name: "Beta" },
-      { device_ip: "10.0.0.3", device_name: "Alpha" },
-      { device_ip: "10.0.0.1", device_name: "Alpha" },
+      { device_ip: "10.0.0.2", device_name: "Beta", dry: false },
+      { device_ip: "10.0.0.3", device_name: "Alpha", dry: false },
+      { device_ip: "10.0.0.1", device_name: "Alpha", dry: true },
     ];
     const snapshot = structuredClone(devices);
 
@@ -25,8 +26,8 @@ describe("sortDevices", () => {
 
 describe("resolveDeviceSelection", () => {
   const devices = [
-    { device_ip: "10.0.0.1", device_name: "One" },
-    { device_ip: "10.0.0.2", device_name: "Two" },
+    { device_ip: "10.0.0.1", device_name: "One", dry: false },
+    { device_ip: "10.0.0.2", device_name: "Two", dry: false },
   ];
 
   test("keeps a selection that still exists", () => {
@@ -46,5 +47,14 @@ describe("getYesterdayRange", () => {
       start: new Date(2026, 6, 13).toISOString(),
       end: new Date(2026, 6, 14).toISOString(),
     });
+  });
+});
+
+describe("dashboardSearch", () => {
+  test("encodes the device and range", () => {
+    expect(dashboardSearch("192.168.1.102", 168)).toBe(
+      "?device=192.168.1.102&range=7d",
+    );
+    expect(dashboardSearch("", 24)).toBe("?range=24h");
   });
 });

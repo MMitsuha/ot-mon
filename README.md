@@ -11,7 +11,7 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 - **Telegram Bot**：发送断线、重拨、每日任务和恢复通知，支持 `/status`、`/relogin`、`/reloginall`。
 - **MongoDB 持久化**：写入 `pppoe_status`、`hardware_status`、`relogin_events`；状态集合有 30 天 TTL 索引。
 - **Dry 模式**：可按设备配置为仅监控，不执行实际重拨。
-- **Web 仪表盘**：查看下载/上传速度、昨日流量估算、在线线路数、CPU、内存、磁盘容量和磁盘 IO；支持设备切换、时间范围、图表全屏和 60 秒自动刷新。
+- **Web 仪表盘**：查看下载/上传速度、昨日流量估算、在线线路数、CPU、内存、磁盘容量和磁盘 IO，以及重拨事件记录；支持设备切换、时间范围、速度图全屏、浅色/深色主题和 60 秒自动刷新，所选设备与时间范围会写入链接，便于收藏和分享。
 - **设备管理反代**：Web 端 `/manage/:deviceIp` 会为目标设备生成 `site_cookie` 并反代到设备管理页面；目标不必出现在配置文件或监控数据中，只需是合法的 IPv4 地址和端口（默认 `8080`）。
 - **Web 身份认证**：可用同一组凭据通过标准 HTTP Basic Auth 或简洁的网页登录框访问；签名会话覆盖仪表盘、API 和设备管理反代；来自四个内网网段的客户端可免登录直接访问。
 
@@ -275,7 +275,7 @@ daemon 启动后会把这些命令注册到 Telegram 客户端的命令菜单（
 |------|--------|------|
 | `pppoe_status` | daemon poller | PPPoE 线路状态、速度、在线线路数和设备的 dry 设置；Web 速度图和设备列表读取该集合 |
 | `hardware_status` | daemon poller | CPU、内存、磁盘、IO；Web 硬件和磁盘图读取该集合 |
-| `relogin_events` | relogin workflow | 自动、每日和手动重拨事件 |
+| `relogin_events` | relogin workflow | 自动、每日和手动重拨事件；Web 重拨事件表读取该集合 |
 
 `pppoe_status` 和 `hardware_status` 当前创建 30 天 TTL 索引。修改保留策略或 schema 时，请同步更新代码、配置说明和部署说明。
 

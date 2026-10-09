@@ -5,9 +5,10 @@ import { type Document, MongoClient } from "mongodb";
 const uri = process.env.MONGODB_URI || "mongodb://localhost:27017";
 const dbName = process.env.MONGODB_DATABASE || "ot_mon";
 
-// Collections written by the daemon's poller.
+// Collections written by the daemon's poller and relogin workflow.
 export const PPPOE_STATUS_COLLECTION = "pppoe_status";
 export const HARDWARE_STATUS_COLLECTION = "hardware_status";
+export const RELOGIN_EVENTS_COLLECTION = "relogin_events";
 
 let clientPromise: Promise<MongoClient> | undefined;
 

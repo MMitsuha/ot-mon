@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { averageBy, maximum, usagePercent } from "@/lib/metrics";
+import { averageBy, usagePercent } from "@/lib/metrics";
 
 describe("averageBy", () => {
   test("averages finite values only", () => {
@@ -25,15 +25,5 @@ describe("usagePercent", () => {
     [Number.NaN, 100, 0],
   ])("maps %p of %p to %p percent", (used, total, expected) => {
     expect(usagePercent(used, total)).toBe(expected);
-  });
-});
-
-describe("maximum", () => {
-  test("ignores non-finite values", () => {
-    expect(maximum([2, Number.NaN, 5, Number.POSITIVE_INFINITY])).toBe(5);
-  });
-
-  test("uses the fallback for an empty series", () => {
-    expect(maximum([], 1)).toBe(1);
   });
 });

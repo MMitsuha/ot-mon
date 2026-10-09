@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { ApiRequestError, buildApiUrl, fetchJson } from "@/lib/http";
+import {
+  ApiRequestError,
+  buildApiUrl,
+  describeRequestError,
+  fetchJson,
+  isUnauthorized,
+} from "@/lib/http";
 
 describe("buildApiUrl", () => {
   test("encodes query values", () => {
@@ -55,5 +61,49 @@ describe("fetchJson", () => {
       status: 503,
       message: "503 Service Unavailable",
     });
+  });
+
+  test("reports a request that got no response", async () => {
+    expect(
+      fetchJson("/api/devices", async () => {
+        throw new TypeError("Failed to fetch");
+      }),
+    ).rejects.toMatchObject({
+      url: "/api/devices",
+      status: 0,
+      message: "Failed to fetch",
+    });
+  });
+});
+
+describe("describeRequestError", () => {
+  test("names the failed path and its status", () => {
+    expect(
+      describeRequestError(
+        new ApiRequestError(
+          "/api/speed?device=10.0.0.1&hours=24",
+          502,
+          "502 Bad Gateway",
+        ),
+      ),
+    ).toBe("/api/speed responded 502 Bad Gateway.");
+    expect(
+      describeRequestError(
+        new ApiRequestError("/api/devices", 0, "Failed to fetch"),
+      ),
+    ).toBe("/api/devices could not be reached.");
+    expect(describeRequestError(new Error("boom"))).toBe(
+      "The dashboard API could not be reached.",
+    );
+  });
+
+  test("recognizes an expired session", () => {
+    expect(isUnauthorized(new ApiRequestError("/api/speed", 401, "401"))).toBe(
+      true,
+    );
+    expect(isUnauthorized(new ApiRequestError("/api/speed", 403, "403"))).toBe(
+      false,
+    );
+    expect(isUnauthorized(new Error("401"))).toBe(false);
   });
 });

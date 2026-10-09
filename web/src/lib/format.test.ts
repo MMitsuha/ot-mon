@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  formatAxisTime,
   formatBytes,
+  formatClock,
+  formatDateTime,
   formatKbps,
   formatMs,
   formatPercent,
   formatSpeed,
-  formatTime,
+  splitMetric,
 } from "@/lib/format";
 
 describe("format helpers", () => {
@@ -23,8 +26,31 @@ describe("format helpers", () => {
     () => formatKbps(Number.NaN),
     () => formatMs(Number.NaN),
     () => formatPercent(Number.NaN),
-    () => formatTime("invalid"),
+    () => formatClock(Number.NaN),
+    () => formatDateTime(Number.NaN),
   ])("does not render a non-finite metric", (format) => {
     expect(format()).toBe("-");
+  });
+});
+
+describe("splitMetric", () => {
+  test("separates the number from its unit", () => {
+    expect(splitMetric("12.3 MB/s")).toEqual({ value: "12.3", unit: "MB/s" });
+    expect(splitMetric("41.5%")).toEqual({ value: "41.5", unit: "%" });
+    expect(splitMetric("-")).toEqual({ value: "-", unit: "" });
+  });
+});
+
+describe("time labels", () => {
+  const timestamp = new Date(2026, 9, 9, 4, 5).getTime();
+
+  test("use local, zero-padded wall-clock time", () => {
+    expect(formatClock(timestamp)).toBe("04:05");
+    expect(formatDateTime(timestamp)).toBe("10/09 04:05");
+  });
+
+  test("label the axis by time of day up to a day, then by date", () => {
+    expect(formatAxisTime(timestamp, 24)).toBe("04:05");
+    expect(formatAxisTime(timestamp, 168)).toBe("10/09");
   });
 });

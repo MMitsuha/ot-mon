@@ -16,6 +16,8 @@ export interface DialStatusDoc {
 export interface PppoeStatusDoc {
   device_ip: string;
   device_name: string;
+  /** Monitor-only device; missing on samples written before the field existed. */
+  dry?: boolean;
   timestamp: Date;
   connectedline: number;
   totalline: number;
@@ -33,6 +35,8 @@ export interface SpeedDataPoint {
 export interface DeviceInfo {
   device_ip: string;
   device_name: string;
+  /** The device is monitored only and never relogged. */
+  dry: boolean;
 }
 
 export interface HardwareDataPoint {
@@ -76,4 +80,23 @@ export interface YesterdayTotal {
   downBytes: number;
   upBytes: number;
   sampleCount: number;
+}
+
+export interface ReloginEvent {
+  timestamp: string;
+  /** Line key, e.g. "line3". */
+  tag: string;
+  /** "auto_disconnect" | "daily_schedule" | "manual" */
+  trigger: string;
+  success: boolean;
+  /** The MAC address the line was relogged with. */
+  macaddr: string;
+  error: string | null;
+}
+
+export interface ReloginEventsResponse {
+  /** Newest first. */
+  events: ReloginEvent[];
+  /** More events matched than the response carries. */
+  truncated: boolean;
 }

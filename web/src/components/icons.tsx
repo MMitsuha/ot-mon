@@ -1,103 +1,93 @@
-import type { ReactNode } from "react";
+import type { ReactNode, SVGProps } from "react";
 
-/** A 16px line icon drawn in a single stroke color. */
-function StrokeIcon({
-  stroke,
+/** A 24-unit line icon in the current text color. */
+function Icon({
+  size,
+  strokeWidth = 1.6,
   children,
-}: {
-  stroke: string;
-  children: ReactNode;
-}) {
+  ...props
+}: SVGProps<SVGSVGElement> & { size: number; children: ReactNode }) {
   return (
     <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
       fill="none"
-      stroke={stroke}
-      strokeWidth="1.5"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
     >
       {children}
     </svg>
   );
 }
 
-export function SpeedIcon() {
+type IconProps = { size?: number; className?: string };
+
+export function SunIcon({ size = 17, className }: IconProps) {
   return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M5 2v8" stroke="var(--color-download)" strokeWidth="1.5" />
-      <polyline
-        points="2.5 7.5 5 10 7.5 7.5"
-        stroke="var(--color-download)"
-        strokeWidth="1.5"
-      />
-      <path d="M11 14V6" stroke="var(--color-upload)" strokeWidth="1.5" />
-      <polyline
-        points="8.5 8.5 11 6 13.5 8.5"
-        stroke="var(--color-upload)"
-        strokeWidth="1.5"
-      />
-    </svg>
+    <Icon size={size} className={className}>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+    </Icon>
   );
 }
 
-export function CpuIcon() {
+export function MoonIcon({ size = 17, className }: IconProps) {
   return (
-    <StrokeIcon stroke="var(--color-cpu)">
-      <rect x="1" y="1" width="14" height="14" rx="2" />
-      <path d="M4 8h2l1-3 2 6 1-3h2" />
-    </StrokeIcon>
+    <Icon size={size} className={className}>
+      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+    </Icon>
   );
 }
 
-export function MemoryIcon() {
+export function ChevronDownIcon({ size = 14, className }: IconProps) {
   return (
-    <StrokeIcon stroke="var(--color-memory)">
-      <rect x="2" y="1" width="4" height="14" rx="1" />
-      <rect x="10" y="1" width="4" height="14" rx="1" />
-      <line x1="4" y1="4" x2="4" y2="12" />
-      <line x1="12" y1="4" x2="12" y2="12" />
-    </StrokeIcon>
+    <Icon size={size} strokeWidth={1.7} className={className}>
+      <path d="m6 9 6 6 6-6" />
+    </Icon>
   );
 }
 
-export function DiskIcon() {
+export function ExternalLinkIcon({ size = 14 }: IconProps) {
   return (
-    <StrokeIcon stroke="#888">
-      <rect x="1" y="4" width="14" height="8" rx="2" />
-      <line x1="4" y1="7" x2="4" y2="9" />
-      <line x1="7" y1="7" x2="7" y2="9" />
-    </StrokeIcon>
+    <Icon size={size} strokeWidth={1.7}>
+      <path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    </Icon>
   );
 }
 
-export function FullscreenEnterIcon() {
+export function WarningIcon({ size = 18 }: IconProps) {
   return (
-    <StrokeIcon stroke="currentColor">
-      <polyline points="10 1 15 1 15 6" />
-      <polyline points="6 15 1 15 1 10" />
-      <line x1="15" y1="1" x2="10" y2="6" />
-      <line x1="1" y1="15" x2="6" y2="10" />
-    </StrokeIcon>
+    <Icon size={size}>
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01" />
+    </Icon>
   );
 }
 
-export function FullscreenExitIcon() {
+export function RefreshIcon({ size = 14 }: IconProps) {
   return (
-    <StrokeIcon stroke="currentColor">
-      <polyline points="6 1 6 6 1 6" />
-      <polyline points="10 15 10 10 15 10" />
-      <line x1="1" y1="6" x2="6" y2="1" />
-      <line x1="15" y1="10" x2="10" y2="15" />
-    </StrokeIcon>
+    <Icon size={size} strokeWidth={1.7}>
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5" />
+    </Icon>
+  );
+}
+
+export function ExpandIcon({ size = 16 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+    </Icon>
+  );
+}
+
+export function CollapseIcon({ size = 15 }: IconProps) {
+  return (
+    <Icon size={size}>
+      <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" />
+    </Icon>
   );
 }

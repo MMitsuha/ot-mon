@@ -5,6 +5,7 @@ import {
   devicesPipeline,
   disksPipeline,
   hardwarePipeline,
+  reloginEventsPipeline,
   speedPipeline,
   yesterdayTotalPipeline,
 } from "@/lib/pipelines";
@@ -13,6 +14,7 @@ import type {
   DiskDataPoint,
   HardwareDataPoint,
   PerDiskSeries,
+  ReloginEvent,
   SpeedDataPoint,
   YesterdayTotal,
 } from "@/lib/types";
@@ -76,6 +78,15 @@ const DISK_SERIES_FIELDS: Record<keyof PerDiskSeries, true> = {
 const DEVICE_FIELDS: Record<keyof DeviceInfo, true> = {
   device_ip: true,
   device_name: true,
+  dry: true,
+};
+const RELOGIN_EVENT_FIELDS: Record<keyof ReloginEvent, true> = {
+  timestamp: true,
+  tag: true,
+  trigger: true,
+  success: true,
+  macaddr: true,
+  error: true,
 };
 const YESTERDAY_FIELDS: Record<keyof YesterdayTotal, true> = {
   downBytes: true,
@@ -102,6 +113,7 @@ describe("history pipelines", () => {
     ["speed", speedPipeline],
     ["hardware", hardwarePipeline],
     ["disks", disksPipeline],
+    ["relogin events", reloginEventsPipeline],
   ])("%s starts with the device and range match", (_, build) => {
     expect(build(HISTORY)[0]).toEqual({
       $match: {
@@ -139,6 +151,11 @@ describe("history pipelines", () => {
     expect(seriesGroup._id).toBe("$sn");
   });
 
+  test("reads the disk type from the field the daemon writes", () => {
+    const [bucketGroup] = stages(disksPipeline(HISTORY), "$group");
+    expect(bucketGroup.diskType).toEqual({ $last: "$disk.disk_info.type" });
+  });
+
   test("projects exactly the speed DTO fields", () => {
     const [project] = stages(speedPipeline(HISTORY), "$project");
     expect(projectedFields(project)).toEqual(fieldSet(SPEED_FIELDS));
@@ -170,6 +187,28 @@ describe("devicesPipeline", () => {
     expect(pipeline.at(-1)).toEqual({
       $sort: { device_name: 1, device_ip: 1 },
     });
+  });
+
+  test("reports the latest dry setting, treating a missing one as false", () => {
+    const pipeline = devicesPipeline();
+    const [group] = stages(pipeline, "$group");
+    const [project] = stages(pipeline, "$project");
+    expect(group.dry).toEqual({ $first: "$dry" });
+    expect(project.dry).toEqual({ $eq: ["$dry", true] });
+  });
+});
+
+describe("reloginEventsPipeline", () => {
+  test("returns the newest events, one past the limit", () => {
+    const pipeline = reloginEventsPipeline(HISTORY, 50);
+    expect(pipeline[1]).toEqual({ $sort: { timestamp: -1 } });
+    expect(pipeline[2]).toEqual({ $limit: 51 });
+  });
+
+  test("projects exactly the relogin event DTO fields", () => {
+    const [project] = stages(reloginEventsPipeline(HISTORY), "$project");
+    expect(projectedFields(project)).toEqual(fieldSet(RELOGIN_EVENT_FIELDS));
+    expect(project.error).toEqual({ $ifNull: ["$error_msg", null] });
   });
 });
 

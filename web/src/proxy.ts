@@ -21,9 +21,7 @@ const PUBLIC_AUTH_PATHS = new Set([
 ]);
 
 function isPublicAsset(pathname: string): boolean {
-  return (
-    pathname.startsWith("/_next/static/") || pathname === "/favicon.ico"
-  );
+  return pathname.startsWith("/_next/static/") || pathname === "/icon.svg";
 }
 
 function authenticationRequired(request: NextRequest): NextResponse {
