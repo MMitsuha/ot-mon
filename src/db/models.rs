@@ -11,6 +11,9 @@ use crate::config::DeviceConfig;
 pub struct PppoeStatusDoc {
     pub device_ip: String,
     pub device_name: String,
+    /// The device's monitor-only setting, so the dashboard can show it.
+    #[serde(default)]
+    pub dry: bool,
     pub timestamp: DateTime,
     pub connectedline: i32,
     pub totalline: i32,
@@ -22,6 +25,7 @@ impl PppoeStatusDoc {
         Self {
             device_ip: device.ip.clone(),
             device_name: device.name.clone(),
+            dry: device.dry,
             timestamp: DateTime::now(),
             connectedline: status.connectedline,
             totalline: status.totalline,
@@ -118,7 +122,7 @@ mod tests {
         let device = DeviceConfig {
             name: "test-device".to_string(),
             ip: "192.0.2.1".to_string(),
-            dry: false,
+            dry: true,
             userinfo_path: None,
         };
         let status: PppoeStatusResponse = serde_json::from_str(
@@ -133,6 +137,7 @@ mod tests {
 
         assert_eq!(doc.device_ip, "192.0.2.1");
         assert_eq!(doc.device_name, "test-device");
+        assert!(doc.dry);
         assert_eq!((doc.connectedline, doc.totalline), (1, 2));
         assert_eq!(doc.multidial[0].tag, "wan1");
         assert_eq!(doc.multidial[0].downspeed, 10);

@@ -273,7 +273,7 @@ daemon 启动后会把这些命令注册到 Telegram 客户端的命令菜单（
 
 | 集合 | 写入方 | 用途 |
 |------|--------|------|
-| `pppoe_status` | daemon poller | PPPoE 线路状态、速度、在线线路数；Web 速度图和设备列表读取该集合 |
+| `pppoe_status` | daemon poller | PPPoE 线路状态、速度、在线线路数和设备的 dry 设置；Web 速度图和设备列表读取该集合 |
 | `hardware_status` | daemon poller | CPU、内存、磁盘、IO；Web 硬件和磁盘图读取该集合 |
 | `relogin_events` | relogin workflow | 自动、每日和手动重拨事件 |
 
