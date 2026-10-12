@@ -8,7 +8,16 @@ import {
   useLoginRedirect,
 } from "@/hooks/use-dashboard-data";
 import { buildChart, type SeriesSpec } from "@/lib/chart";
-import { dashboardSearch, resolveDeviceSelection } from "@/lib/dashboard";
+import {
+  dashboardSearch,
+  pageTitle,
+  resolveDeviceSelection,
+} from "@/lib/dashboard";
+import {
+  buildDiskCharts,
+  DEFAULT_DISK_SERIES,
+  type DiskSeriesKey,
+} from "@/lib/disk-charts";
 import {
   formatBytes,
   formatClock,
@@ -16,6 +25,7 @@ import {
   formatMs,
   formatPercent,
   formatSpeed,
+  formatWholePercent,
 } from "@/lib/format";
 import { describeRequestError } from "@/lib/http";
 import { averageBy, usagePercent } from "@/lib/metrics";
@@ -25,6 +35,7 @@ import {
   rangeLabel,
 } from "@/lib/time-range";
 import type {
+  DeviceInfo,
   DiskDataPoint,
   HardwareDataPoint,
   SpeedDataPoint,
@@ -74,38 +85,43 @@ const MEMORY_SERIES: SeriesSpec<HardwareDataPoint>[] = [
     value: (point) => point.memUsed,
   },
 ];
-const DISK_SERIES: SeriesSpec<DiskDataPoint>[] = [
-  { label: "Read", tone: "accent", fill: true, value: (point) => point.rkbs },
-  { label: "Write", tone: "ink", value: (point) => point.wkbs },
-];
 
-/** Speeds are bytes/s; disk throughput is KB/s. */
+/** Speeds are bytes/s. */
 const SPEED_UNITS = [KIB, MIB, GIB];
-const DISK_UNITS = [1, KIB, MIB];
 
 /** How long past its bucket the newest line status may be before it is old news. */
 const STATUS_GRACE_MS = 5 * 60_000;
 
 const timeOf = (point: { timestamp: string }) => Date.parse(point.timestamp);
-const formatWholePercent = (value: number) => `${value.toFixed(0)}%`;
 
 interface DashboardProps {
   /** The device in the URL, if any; checked against the device list. */
   initialDevice: string;
+  /** The device list as the server found it; undefined if it was not ready. */
+  initialDevices?: DeviceInfo[];
   initialHours: DashboardHours;
   canSignOut: boolean;
 }
 
 export default function Dashboard({
   initialDevice,
+  initialDevices,
   initialHours,
   canSignOut,
 }: DashboardProps) {
   const [selection, setSelection] = useState(initialDevice);
   const [hours, setHours] = useState<DashboardHours>(initialHours);
+  const [diskSeries, setDiskSeries] = useState(DEFAULT_DISK_SERIES);
   const [retrying, setRetrying] = useState(false);
 
-  const fleet = useDevices();
+  const toggleDiskSeries = (key: DiskSeriesKey) =>
+    setDiskSeries((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+
+  const fleet = useDevices(initialDevices);
   const devices = fleet.devices;
   // A device from the URL loads right away; the list only overrides it once
   // it arrives without that device.
@@ -128,7 +144,7 @@ export default function Dashboard({
 
   const deviceName = device?.device_name;
   useEffect(() => {
-    document.title = deviceName ? `${deviceName} · ot-mon` : "ot-mon";
+    document.title = pageTitle(deviceName);
   }, [deviceName]);
 
   const speed = data.speed.snapshot;
@@ -222,18 +238,13 @@ export default function Dashboard({
               value: formatPercent(average((point) => point.util)),
             },
           ],
-          model: buildChart({
-            points: disk.data,
-            time: timeOf,
-            series: DISK_SERIES,
+          charts: buildDiskCharts(disk.data, diskSeries, {
             hours: disks.query.hours,
             now: disks.fetchedAt,
-            units: DISK_UNITS,
-            format: formatKbps,
           }),
         };
       }),
-    [disks],
+    [disks, diskSeries],
   );
 
   const speedPoints = speed?.payload ?? [];
@@ -280,18 +291,24 @@ export default function Dashboard({
   ];
 
   // Only the current device's own data may describe it; a held snapshot of
-  // the previous device stays dimmed below until this one loads.
+  // the previous device stays dimmed below until this one loads. A snapshot
+  // of the previous range still does: line status does not depend on it.
   const details: string[] = [];
-  if (speed && latestSpeed && !data.speed.stale) {
-    const bucketMs = getBucketMinutes(speed.query.hours) * 60_000;
-    const bucketEnd = Math.min(timeOf(latestSpeed) + bucketMs, speed.fetchedAt);
-    details.push(
-      speed.fetchedAt - bucketEnd > STATUS_GRACE_MS
-        ? `No line status since ${formatClock(bucketEnd)}`
-        : `${latestSpeed.connectedLine} of ${latestSpeed.totalLine} lines connected`,
-    );
-  } else if (speed && !data.speed.stale) {
-    details.push("No line status in range");
+  if (speed?.device === deviceIp) {
+    if (latestSpeed) {
+      const bucketMs = getBucketMinutes(speed.query.hours) * 60_000;
+      const bucketEnd = Math.min(
+        timeOf(latestSpeed) + bucketMs,
+        speed.fetchedAt,
+      );
+      details.push(
+        speed.fetchedAt - bucketEnd > STATUS_GRACE_MS
+          ? `No line status since ${formatClock(bucketEnd)}`
+          : `${latestSpeed.connectedLine} of ${latestSpeed.totalLine} lines connected`,
+      );
+    } else {
+      details.push("No line status in range");
+    }
   }
   if (data.updatedAt !== undefined) {
     details.push(
@@ -312,13 +329,18 @@ export default function Dashboard({
 
   // How old the figures behind an error banner are.
   let freshness = "Nothing has loaded yet.";
-  if (data.updatedAt !== undefined) {
-    freshness = `The figures below are from the last successful load at ${formatClock(data.updatedAt)}.`;
-  } else if (
+  if (
     [data.speed, data.hardware, data.disks, data.events].some((r) => r.stale)
   ) {
     freshness = "Dimmed figures are still from the previous selection.";
+  } else if (data.updatedAt !== undefined) {
+    freshness = `The figures below are from the last successful load at ${formatClock(data.updatedAt)}.`;
   }
+
+  // A section dims while it shows another selection's figures, and stays
+  // dimmed until the whole new selection has arrived.
+  const held = (resource: { stale: boolean }) =>
+    resource.stale || data.switching;
 
   const latestDownload = latestSpeed
     ? formatSpeed(latestSpeed.totalDownSpeed)
@@ -371,12 +393,12 @@ export default function Dashboard({
           <>
             <StatFigures
               figures={figures}
-              dimmed={data.speed.stale || data.hardware.stale}
+              dimmed={held(data.speed) || held(data.hardware)}
             />
             <SpeedSection
               model={speedModel}
               loading={data.speed.loading}
-              dimmed={data.speed.stale}
+              dimmed={held(data.speed)}
               context={[deviceName, deviceIp, rangeLabel(hours)]
                 .filter(Boolean)
                 .join(" · ")}
@@ -407,15 +429,20 @@ export default function Dashboard({
                   : undefined
               }
               loading={data.hardware.loading}
-              dimmed={data.hardware.stale}
+              dimmed={held(data.hardware)}
             />
-            <DisksSection disks={diskViews} dimmed={data.disks.stale} />
+            <DisksSection
+              disks={diskViews}
+              shown={diskSeries}
+              onToggle={toggleDiskSeries}
+              dimmed={held(data.disks)}
+            />
             <EventsSection
               response={events?.payload}
               view={events ? `${events.device}|${events.query.hours}` : ""}
               rangeLabel={rangeLabel(events?.query.hours ?? hours)}
               dry={device?.dry ?? false}
-              dimmed={data.events.stale}
+              dimmed={held(data.events)}
             />
           </>
         ) : null}

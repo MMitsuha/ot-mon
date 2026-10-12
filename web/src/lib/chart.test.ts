@@ -138,20 +138,81 @@ describe("buildChart", () => {
     expect(model.averages).toEqual([
       {
         tone: "accent",
-        position: expect.any(Number),
+        position: 37.5,
         label: "Avg ↓ 5.0",
-        side: "right",
+        side: "left",
+        above: false,
       },
       {
         tone: "ink",
-        position: expect.any(Number),
+        position: 93.75,
         label: "Avg ↑ 0.5",
-        side: "left",
+        side: "right",
+        above: true,
       },
     ]);
 
     const silent = chart(series(1, 1, () => 0));
     expect(silent.averages).toEqual([]);
+  });
+
+  test("keeps each color's label on its own side whatever the series order", () => {
+    const reversed = chart(
+      series(1, 1, () => 5),
+      1,
+      {
+        series: [...SERIES].reverse(),
+      },
+    );
+    expect(reversed.averages.map(({ tone, side }) => ({ tone, side }))).toEqual(
+      [
+        { tone: "ink", side: "right" },
+        { tone: "accent", side: "left" },
+      ],
+    );
+  });
+
+  test("gives each average label its own spot and keeps it in the plot", () => {
+    const tones = ["ink", "accent", "blue"] as const;
+    const shares = [1, 0.75, 0.5];
+    const levels = (level: number) =>
+      buildChart({
+        points: series(1, 1, () => level),
+        time: (p) => p.ts,
+        series: shares.map(
+          (share, index): SeriesSpec<Point> => ({
+            label: `Series ${index}`,
+            tone: tones[index],
+            value: (p) => (p.down ?? 0) * share,
+          }),
+        ),
+        hours: 1,
+        now: NOW,
+        max: 100,
+        format: (v) => v.toFixed(0),
+      }).averages.map(({ position, side, above }) => ({
+        position,
+        side,
+        above,
+      }));
+
+    expect(levels(50)).toEqual([
+      { position: 50, side: "right", above: true },
+      { position: 62.5, side: "left", above: false },
+      { position: 75, side: "middle", above: true },
+    ]);
+    // Averages crowded at the bottom all turn up, each at its own spot.
+    expect(levels(2)).toEqual([
+      { position: 98, side: "right", above: true },
+      { position: 98.5, side: "left", above: true },
+      { position: 99, side: "middle", above: true },
+    ]);
+    // A full scale would push the first label over the top.
+    expect(levels(100)[0]).toEqual({
+      position: 0,
+      side: "right",
+      above: false,
+    });
   });
 
   test("marks stretches without samples, including before and after the data", () => {

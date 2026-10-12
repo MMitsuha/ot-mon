@@ -30,11 +30,13 @@
   overflow-wrap: anywhere;
 }
 
+/* Keeps its line while empty, so the page below never jumps. */
 .status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 10px;
+  min-height: 1lh;
   margin: 0;
   font-size: 13.5px;
   color: var(--color-muted);
@@ -46,16 +48,34 @@
 }
 
 .controls {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
 }
 
+/* Out of the flow under the controls, so showing it moves nothing. */
 .loading {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 6px;
   font-size: 12.5px;
   font-style: italic;
   color: var(--color-muted);
+  white-space: nowrap;
+}
+
+/* Spelled out only once the dimmed page has been waiting a while. */
+.loadingText {
+  animation: reveal 200ms ease calc(var(--wait-delay) * 2) both;
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+  }
 }
 
 @media (max-width: 640px) {

@@ -23,14 +23,20 @@
   --color-accent-700: #7d5411;
   --color-accent-800: #5a3b0a;
 
-  /* Chart series: the gold accent and the quieter ink. */
+  /* Chart series: the gold accent, the quieter ink, and blue for a third. */
   --series-accent: var(--color-accent);
   --series-ink: color-mix(in srgb, var(--color-text) 80%, transparent);
+  --series-blue: #4f84ba;
   --series-accent-label: var(--color-accent-700);
   --series-ink-label: color-mix(in srgb, var(--color-text) 75%, transparent);
+  --series-blue-label: #2f5f94;
 
   --font-heading: var(--font-cormorant), system-ui, sans-serif;
   --font-body: var(--font-lora), system-ui, sans-serif;
+  /* Readings and identifiers: lining figures with a distinct 0 and 1. */
+  --font-figures: var(--font-eb-garamond), serif;
+  /* The same at about 11px (chart labels, device IPs), where EB Garamond fades. */
+  --font-figures-small: var(--font-newsreader), serif;
 
   --space-1: 4.6px;
   --space-2: 9.2px;
@@ -46,6 +52,12 @@
 
   --page-width: 1176px;
   --page-gutter: 28px;
+
+  /*
+   * How long a load may take before the page shows that it is waiting.
+   * Quicker loads swap the figures in place, without dimming or a notice.
+   */
+  --wait-delay: 500ms;
 }
 
 :root[data-theme="dark"] {
@@ -67,6 +79,8 @@
 
   /* Light ink sits close to the light accent; dim it so the series separate. */
   --series-ink: color-mix(in srgb, var(--color-text) 55%, transparent);
+  --series-blue: #88c0f9;
+  --series-blue-label: #a9cffb;
 
   --shadow-md: 0 3px 10px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
@@ -98,6 +112,8 @@ body {
   font-size: 15px;
   line-height: 1.55;
   font-weight: 400;
+  /* Cormorant's default old-style figures rise and sink around the letters. */
+  font-variant-numeric: lining-nums;
   -webkit-font-smoothing: antialiased;
 }
 

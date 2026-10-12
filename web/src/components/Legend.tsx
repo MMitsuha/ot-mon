@@ -1,6 +1,7 @@
+import type { SeriesTone } from "@/lib/chart";
 import styles from "./Section.module.css";
 
-export type LegendKind = "accent" | "ink" | "average";
+export type LegendKind = SeriesTone | "average";
 
 /** Line keys naming a chart's series, matching how each one is drawn. */
 export default function Legend({

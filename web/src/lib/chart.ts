@@ -8,8 +8,8 @@ import { getBucketMinutes } from "@/lib/time-range";
 export const VIEW_WIDTH = 1000;
 export const VIEW_HEIGHT = 300;
 
-/** A series' color: the design's gold accent, or the quieter ink. */
-export type SeriesTone = "accent" | "ink";
+/** A series' color: the gold accent, the quieter ink, or blue for a third. */
+export type SeriesTone = "accent" | "ink" | "blue";
 
 export interface SeriesSpec<T> {
   label: string;
@@ -73,8 +73,10 @@ export interface ChartAverage {
   /** Percent from the top. */
   position: number;
   label: string;
-  /** The first series labels its average on the right, the second on the left. */
-  side: "left" | "right";
+  /** Where along its line the label sits; see `AVERAGE_PLACEMENTS`. */
+  side: "left" | "middle" | "right";
+  /** Above the line, unless that would push the label out of the plot. */
+  above: boolean;
 }
 
 export interface ChartSample {
@@ -104,6 +106,21 @@ const SCALE_HEADROOM = 1.08;
 const NICE_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
 const Y_TICK_FRACTIONS = [0.25, 0.5, 0.75, 1];
 const X_TICK_FRACTIONS = [0, 0.25, 0.5, 0.75, 1];
+/**
+ * Where each tone's average label sits, the same in every chart: gold at the
+ * left, ink at the right, blue in the middle. A chart gives each series its
+ * own tone, so close averages never cover each other's labels.
+ */
+const AVERAGE_PLACEMENTS: Record<
+  SeriesTone,
+  Pick<ChartAverage, "side" | "above">
+> = {
+  accent: { side: "left", above: false },
+  ink: { side: "right", above: true },
+  blue: { side: "middle", above: true },
+};
+/** Labels within this many percent of the plot's top or bottom turn inward. */
+const AVERAGE_LABEL_EDGE = 12;
 
 /**
  * Rounds a scale's top up so that each of its four ticks lands on a clean
@@ -260,18 +277,23 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
       left: x(gapStart),
       width: x(gapEnd) - x(gapStart),
     })),
-    averages: series.flatMap((item, index): ChartAverage[] =>
-      item.average !== null && item.average > 0
-        ? [
-            {
-              tone: item.tone,
-              position: y(item.average),
-              label: `Avg ${spec.series[index].averagePrefix ?? ""}${spec.format(item.average)}`,
-              side: index === 0 ? "right" : "left",
-            },
-          ]
-        : [],
-    ),
+    averages: series.flatMap((item, index): ChartAverage[] => {
+      if (item.average === null || item.average <= 0) return [];
+      const position = y(item.average);
+      const placement = AVERAGE_PLACEMENTS[item.tone];
+      const above = placement.above
+        ? position >= AVERAGE_LABEL_EDGE
+        : position > 100 - AVERAGE_LABEL_EDGE;
+      return [
+        {
+          tone: item.tone,
+          position,
+          label: `Avg ${spec.series[index].averagePrefix ?? ""}${spec.format(item.average)}`,
+          side: placement.side,
+          above,
+        },
+      ];
+    }),
     samples: samples.map((sample) => ({
       time: sample.time,
       x: x(sample.time),

@@ -1,4 +1,6 @@
 .chart {
+  /* Room for the widest tick label, "1000.0 KB/s". */
+  --axis-width: 76px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -12,13 +14,15 @@
   height: 100%;
 }
 
+/* Dims slowly and only after a wait, but brightens as soon as data lands. */
 .chart[data-dimmed] {
   opacity: 0.5;
+  transition: opacity 300ms ease-in var(--wait-delay);
 }
 
 .body {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-template-columns: var(--axis-width) minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -34,7 +38,8 @@
 .yLabel,
 .xLabel {
   position: absolute;
-  font-size: 11px;
+  font-family: var(--font-figures-small);
+  font-size: 10.5px;
   color: var(--color-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -116,13 +121,22 @@
   --tone-key: 1.5px;
 }
 
+.blue {
+  --tone: var(--series-blue);
+  --tone-label: var(--series-blue-label);
+  --tone-width: 1.5px;
+  --tone-key: 1.5px;
+}
+
 .area.accent,
-.area.ink {
+.area.ink,
+.area.blue {
   fill: var(--tone);
 }
 
 .line.accent,
-.line.ink {
+.line.ink,
+.line.blue {
   stroke: var(--tone);
   stroke-width: var(--tone-width);
 }
@@ -138,7 +152,8 @@
 
 .averageLabel {
   position: absolute;
-  font-size: 11px;
+  font-family: var(--font-figures-small);
+  font-size: 10.5px;
   color: var(--tone-label);
   background: var(--color-bg);
   padding: 0 4px;
@@ -148,11 +163,22 @@
 
 .averageLabel[data-side="right"] {
   right: 6px;
-  bottom: 3px;
 }
 
 .averageLabel[data-side="left"] {
   left: 6px;
+}
+
+.averageLabel[data-side="middle"] {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.averageLabel[data-place="above"] {
+  bottom: 3px;
+}
+
+.averageLabel[data-place="below"] {
   top: 3px;
 }
 
@@ -189,7 +215,8 @@
 }
 
 .tooltipTime {
-  font-size: 11px;
+  font-family: var(--font-figures-small);
+  font-size: 10.5px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   opacity: 0.7;
@@ -220,6 +247,7 @@
 
 .tooltipValue {
   padding-left: 12px;
+  font-family: var(--font-figures);
 }
 
 .message {
@@ -248,7 +276,7 @@
 .xAxis {
   position: relative;
   height: 18px;
-  margin-left: 72px;
+  margin-left: var(--axis-width);
 }
 
 .xLabel {

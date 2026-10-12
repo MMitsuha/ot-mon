@@ -65,8 +65,8 @@
 }
 
 .readingValue {
-  font-family: var(--font-heading);
-  font-size: 24px;
+  font-family: var(--font-figures);
+  font-size: 23px;
 }
 
 .controls {

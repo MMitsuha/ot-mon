@@ -46,6 +46,12 @@ export function formatPercent(value: number): string {
   return `${value.toFixed(1)}%`;
 }
 
+/** A percentage without decimals, for axis labels: "25%". */
+export function formatWholePercent(value: number): string {
+  if (!Number.isFinite(value)) return "-";
+  return `${value.toFixed(0)}%`;
+}
+
 /** Splits a formatted metric such as "12.3 MB/s" or "41.5%" into number and unit. */
 export function splitMetric(text: string): { value: string; unit: string } {
   if (text.endsWith("%")) return { value: text.slice(0, -1), unit: "%" };

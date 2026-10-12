@@ -1,0 +1,112 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildDiskCharts,
+  DEFAULT_DISK_SERIES,
+  DISK_CHARTS,
+  type DiskSeriesKey,
+} from "@/lib/disk-charts";
+import type { DiskDataPoint } from "@/lib/types";
+
+const MINUTE = 60_000;
+const NOW = new Date(2026, 9, 9, 14, 20).getTime();
+const RANGE = { hours: 1, now: NOW };
+
+/** One sample a minute over the last hour, ending at NOW. */
+function samples(overrides: Partial<DiskDataPoint> = {}): DiskDataPoint[] {
+  return Array.from({ length: 60 }, (_, index) => ({
+    timestamp: new Date(NOW - (59 - index) * MINUTE).toISOString(),
+    sn: "WD-WX31A90",
+    total: 4000,
+    used: 1000,
+    rkbs: 2048,
+    wkbs: 512,
+    rAwait: 4,
+    wAwait: 2,
+    svctm: 1,
+    util: 30,
+    ...overrides,
+  }));
+}
+
+function charts(shown: DiskSeriesKey[], overrides?: Partial<DiskDataPoint>) {
+  return buildDiskCharts(samples(overrides), new Set(shown), RANGE);
+}
+
+const ticks = (shown: DiskSeriesKey[], overrides?: Partial<DiskDataPoint>) =>
+  charts(shown, overrides)[0].model.yTicks.map((tick) => tick.label);
+
+describe("buildDiskCharts", () => {
+  test("charts read and write throughput by default", () => {
+    const result = buildDiskCharts(samples(), DEFAULT_DISK_SERIES, RANGE);
+    expect(result.map((chart) => chart.key)).toEqual(["throughput"]);
+    expect(result[0].model.series.map((series) => series.label)).toEqual([
+      "Read",
+      "Write",
+    ]);
+  });
+
+  test("gives each unit with a shown series a chart of its own", () => {
+    const result = charts(["space", "svctm", "write", "rAwait"]);
+    expect(
+      result.map((chart) => [
+        chart.title,
+        chart.model.series.map((series) => series.label),
+      ]),
+    ).toEqual([
+      ["Throughput", ["Write"]],
+      ["Latency", ["R await", "Svctm"]],
+      ["Utilization", ["Space"]],
+    ]);
+  });
+
+  test("orders every chart's series gold, ink, blue", () => {
+    expect(
+      DISK_CHARTS.map((chart) => chart.series.map((series) => series.tone)),
+    ).toEqual([
+      ["accent", "ink"],
+      ["accent", "ink", "blue"],
+      ["accent", "ink"],
+    ]);
+  });
+
+  test("draws nothing when every series is hidden", () => {
+    expect(charts([])).toEqual([]);
+  });
+
+  test("rescales a chart to the series left in it", () => {
+    expect(ticks(["read", "write"]).at(-1)).toBe("2.4 MB/s");
+    expect(ticks(["write"]).at(-1)).toBe("600 KB/s");
+  });
+
+  test("plots used space as a percentage of a fixed scale", () => {
+    const [chart] = charts(["space"]);
+    expect(chart.model.samples[0].values).toEqual([25]);
+    expect(chart.model.yTicks.map((tick) => tick.label)).toEqual([
+      "25%",
+      "50%",
+      "75%",
+      "100%",
+    ]);
+  });
+
+  test("labels latency ticks as precisely as they need", () => {
+    expect(ticks(["rAwait"], { rAwait: 0.3 })).toEqual([
+      "0.1ms",
+      "0.2ms",
+      "0.3ms",
+      "0.4ms",
+    ]);
+    expect(ticks(["rAwait"], { rAwait: 5 })).toEqual([
+      "1.5ms",
+      "3ms",
+      "4.5ms",
+      "6ms",
+    ]);
+    expect(ticks(["rAwait"], { rAwait: 1500 })).toEqual([
+      "500ms",
+      "1s",
+      "1.5s",
+      "2s",
+    ]);
+  });
+});

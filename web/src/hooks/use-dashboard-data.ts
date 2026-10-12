@@ -88,15 +88,21 @@ function useResource<T, Q extends Query>(
   };
 }
 
-export function useDevices() {
+/** `initial` is the list the server rendered the page with, if it had one. */
+export function useDevices(initial?: DeviceInfo[]) {
   const { data, error, isLoading, mutate } = useSWR<DeviceInfo[]>(
     "/api/devices",
     fetchJson,
-    { revalidateOnFocus: false },
+    {
+      revalidateOnFocus: false,
+      // Fetched for this page load already; asking again would only repeat it.
+      fallbackData: initial,
+      revalidateOnMount: initial === undefined,
+    },
   );
 
   return {
-    /** Sorted by name; undefined until the first response. */
+    /** Sorted by name; undefined until a list arrives. */
     devices: data ? sortDevices(data) : undefined,
     loading: isLoading,
     error,
@@ -141,10 +147,12 @@ export function useDeviceData(device: string, hours: DashboardHours) {
   );
 
   const all = [speed, hardware, disks, events, yesterday];
+  const ranged = [speed, hardware, disks, events];
   // The daily total refreshes on its own slower cadence, so it does not
-  // count towards how fresh the page is.
-  const fetchedAt = [speed, hardware, disks, events].map((resource) =>
-    resource.snapshot && !resource.stale ? resource.snapshot.fetchedAt : null,
+  // count towards how fresh the page is. A snapshot held from another range
+  // still shows this device, so it still dates the page.
+  const fetchedAt = ranged.map((resource) =>
+    resource.snapshot?.device === device ? resource.snapshot.fetchedAt : null,
   );
 
   return {
@@ -154,6 +162,11 @@ export function useDeviceData(device: string, hours: DashboardHours) {
     events,
     yesterday,
     loading: all.some((resource) => resource.loading),
+    /**
+     * Another device or range is still loading. Sections hold their previous
+     * figures until all of it arrives, so the page changes once, not in steps.
+     */
+    switching: ranged.some((resource) => resource.stale && resource.loading),
     error: all.find((resource) => resource.error)?.error,
     /** When the oldest figure on the page was fetched. */
     updatedAt: fetchedAt.every((time) => time !== null)

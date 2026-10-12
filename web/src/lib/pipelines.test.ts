@@ -189,6 +189,13 @@ describe("devicesPipeline", () => {
     });
   });
 
+  test("matches device IPs with an index bound, not a type check", () => {
+    // `$type` would make MongoDB read every sample instead of one per device.
+    expect(devicesPipeline()[0]).toEqual({
+      $match: { device_ip: { $gt: "" } },
+    });
+  });
+
   test("reports the latest dry setting, treating a missing one as false", () => {
     const pipeline = devicesPipeline();
     const [group] = stages(pipeline, "$group");

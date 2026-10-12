@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   dashboardSearch,
   getYesterdayRange,
+  pageTitle,
   resolveDeviceSelection,
   sortDevices,
 } from "@/lib/dashboard";
@@ -37,6 +38,14 @@ describe("resolveDeviceSelection", () => {
   test("falls back to the first device when a selection disappears", () => {
     expect(resolveDeviceSelection(devices, "10.0.0.3")).toBe("10.0.0.1");
     expect(resolveDeviceSelection([], "10.0.0.3")).toBe("");
+  });
+});
+
+describe("pageTitle", () => {
+  test("leads with the device name once it is known", () => {
+    expect(pageTitle("0rays")).toBe("0rays · ot-mon");
+    expect(pageTitle(undefined)).toBe("ot-mon");
+    expect(pageTitle("")).toBe("ot-mon");
   });
 });
 

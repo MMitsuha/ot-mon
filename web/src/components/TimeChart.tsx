@@ -251,7 +251,11 @@ export default function TimeChart({
               className={`${styles.average} ${styles[average.tone]}`}
               style={{ top: `${average.position}%` }}
             >
-              <span className={styles.averageLabel} data-side={average.side}>
+              <span
+                className={styles.averageLabel}
+                data-side={average.side}
+                data-place={average.above ? "above" : "below"}
+              >
                 {average.label}
               </span>
             </div>

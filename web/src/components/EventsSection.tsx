@@ -124,16 +124,20 @@ export default function EventsSection({
                   const trigger = describeTrigger(event.trigger);
                   return (
                     <tr key={`${event.timestamp}-${event.tag}-${index}`}>
-                      <td className={styles.nowrap}>
+                      <td className={`${styles.nowrap} ${styles.figures}`}>
                         {formatDateTime(Date.parse(event.timestamp))}
                       </td>
-                      <td className={styles.nowrap}>{event.tag || "—"}</td>
+                      <td className={`${styles.nowrap} ${styles.figures}`}>
+                        {event.tag || "—"}
+                      </td>
                       <td>
                         <span className={TAG_CLASS[trigger.tone]}>
                           {trigger.label}
                         </span>
                       </td>
-                      <td className={`${styles.nowrap} ${styles.macValue}`}>
+                      <td
+                        className={`${styles.nowrap} ${styles.figures} ${styles.macValue}`}
+                      >
                         {event.macaddr || "—"}
                       </td>
                       {event.success ? (

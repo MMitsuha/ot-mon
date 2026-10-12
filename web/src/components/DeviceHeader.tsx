@@ -75,11 +75,12 @@ export default function DeviceHeader({
       </div>
 
       <div className={styles.controls}>
-        {loading ? (
-          <span className={styles.loading} role="status">
-            Loading…
-          </span>
-        ) : null}
+        {/* Always mounted, so the live region exists before it has news. */}
+        <span className={styles.loading} role="status">
+          {loading ? (
+            <span className={styles.loadingText}>Loading…</span>
+          ) : null}
+        </span>
         <RangeControl name="range" hours={hours} onChange={onHoursChange} />
         {deviceIp ? (
           <a

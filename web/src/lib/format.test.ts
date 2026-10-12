@@ -8,6 +8,7 @@ import {
   formatMs,
   formatPercent,
   formatSpeed,
+  formatWholePercent,
   splitMetric,
 } from "@/lib/format";
 
@@ -18,6 +19,7 @@ describe("format helpers", () => {
     expect(formatKbps(2048)).toBe("2.0 MB/s");
     expect(formatMs(1500)).toBe("1.50s");
     expect(formatPercent(12.34)).toBe("12.3%");
+    expect(formatWholePercent(75)).toBe("75%");
   });
 
   test.each([
@@ -26,6 +28,7 @@ describe("format helpers", () => {
     () => formatKbps(Number.NaN),
     () => formatMs(Number.NaN),
     () => formatPercent(Number.NaN),
+    () => formatWholePercent(Number.NaN),
     () => formatClock(Number.NaN),
     () => formatDateTime(Number.NaN),
   ])("does not render a non-finite metric", (format) => {

@@ -9,6 +9,33 @@
   gap: 10px 20px;
 }
 
+/* The series toggles, one group per chart. */
+.series {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+
+.seriesGroup {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+/* Scoped to outrank the shared `.seg-opt` padding. */
+.seriesGroup :global(.seg-opt) {
+  padding-inline: 10px;
+}
+
+.label {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted);
+}
+
 .disk {
   display: flex;
   flex-wrap: wrap;
@@ -28,20 +55,21 @@
 
 .identity {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   min-width: 0;
 }
 
+/* Shown whole, wrapping if it must: a cut-off serial cannot be read back. */
 .serial {
-  font-family: var(--font-heading);
-  font-size: 21px;
+  min-width: 0;
+  font-family: var(--font-figures);
+  font-size: 19px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .capacity {
@@ -53,7 +81,8 @@
 .capacityText {
   display: flex;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-family: var(--font-figures);
+  font-size: 13.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -80,14 +109,30 @@
 
 .metric dd {
   margin: 0;
-  font-family: var(--font-heading);
+  font-family: var(--font-figures);
   font-size: 20px;
-  font-variant-numeric: tabular-nums;
+}
+
+.charts {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  flex: 999 1 420px;
+  min-width: 0;
 }
 
 .chart {
-  flex: 999 1 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
+}
+
+.chartHead {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 20px;
 }
 
 @media (max-width: 640px) {

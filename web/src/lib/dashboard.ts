@@ -9,6 +9,11 @@ export function sortDevices(devices: readonly DeviceInfo[]): DeviceInfo[] {
   );
 }
 
+/** The page title: the device's name when known, then the app's. */
+export function pageTitle(deviceName?: string): string {
+  return deviceName ? `${deviceName} · ot-mon` : "ot-mon";
+}
+
 export function resolveDeviceSelection(
   devices: readonly DeviceInfo[],
   selection: string,

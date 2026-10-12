@@ -1,5 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { Cormorant_Garamond, Lora } from "next/font/google";
+import {
+  Cormorant_Garamond,
+  EB_Garamond,
+  Lora,
+  Newsreader,
+} from "next/font/google";
 import { THEME_BOOTSTRAP_SCRIPT } from "@/lib/theme";
 import "./globals.css";
 
@@ -15,6 +20,21 @@ const bodyFont = Lora({
   subsets: ["latin"],
   weight: ["400", "600"],
   style: ["normal", "italic"],
+});
+
+// Figures: a Garamond like the headings, sturdy enough for readings.
+const figuresFont = EB_Garamond({
+  variable: "--font-eb-garamond",
+  subsets: ["latin"],
+  weight: ["400", "600"],
+});
+
+// Figures at about 11px, where EB Garamond's fine strokes fade: optical sizes
+// keep chart labels sturdy.
+const smallFiguresFont = Newsreader({
+  variable: "--font-newsreader",
+  subsets: ["latin"],
+  axes: ["opsz"],
 });
 
 export const metadata: Metadata = {
@@ -38,7 +58,7 @@ export default function RootLayout({
     // The bootstrap script sets data-theme before React hydrates.
     <html
       lang="en"
-      className={`${headingFont.variable} ${bodyFont.variable}`}
+      className={`${headingFont.variable} ${bodyFont.variable} ${figuresFont.variable} ${smallFiguresFont.variable}`}
       suppressHydrationWarning
     >
       <head>

@@ -1,4 +1,8 @@
-import type { ChartModel } from "@/lib/chart";
+import {
+  DISK_CHARTS,
+  type DiskChart,
+  type DiskSeriesKey,
+} from "@/lib/disk-charts";
 import Legend from "./Legend";
 import Meter from "./Meter";
 import TimeChart from "./TimeChart";
@@ -14,22 +18,25 @@ export interface DiskView {
   percent: number;
   /** Range averages: read/write throughput, waits, service time, utilization. */
   metrics: readonly { label: string; value: string }[];
-  model: ChartModel;
+  /** One chart per unit that has a shown series, in `DISK_CHARTS` order. */
+  charts: readonly DiskChart[];
 }
 
-const LEGEND = [
-  { label: "Read", kind: "accent" },
-  { label: "Write", kind: "ink" },
-] as const;
+interface DisksSectionProps {
+  /** Undefined until the first response arrives. */
+  disks: readonly DiskView[] | undefined;
+  /** The series every disk's charts plot. */
+  shown: ReadonlySet<DiskSeriesKey>;
+  onToggle: (key: DiskSeriesKey) => void;
+  dimmed: boolean;
+}
 
 export default function DisksSection({
   disks,
+  shown,
+  onToggle,
   dimmed,
-}: {
-  /** Undefined until the first response arrives. */
-  disks: readonly DiskView[] | undefined;
-  dimmed: boolean;
-}) {
+}: DisksSectionProps) {
   return (
     <section className={styles.section} aria-labelledby="disks-title">
       <div className={`${section.head} ${styles.head}`}>
@@ -41,7 +48,36 @@ export default function DisksSection({
             {disks.length} {disks.length === 1 ? "disk" : "disks"}
           </span>
         ) : null}
-        <Legend items={LEGEND} className={section.end} />
+        <div className={`${styles.series} ${section.end}`}>
+          {DISK_CHARTS.map((chart) => (
+            <div key={chart.key} className={styles.seriesGroup}>
+              <span id={`disk-series-${chart.key}`} className={styles.label}>
+                {chart.title}
+              </span>
+              <div
+                className="seg"
+                role="group"
+                aria-labelledby={`disk-series-${chart.key}`}
+              >
+                {chart.series.map((series) => (
+                  <label key={series.key} className="seg-opt">
+                    <input
+                      type="checkbox"
+                      checked={shown.has(series.key)}
+                      onChange={() => onToggle(series.key)}
+                    />
+                    <span
+                      className={section.key}
+                      data-kind={series.tone}
+                      aria-hidden="true"
+                    />
+                    {series.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {disks?.length === 0 ? (
@@ -58,9 +94,7 @@ export default function DisksSection({
         >
           <div className={styles.summary}>
             <div className={styles.identity}>
-              <span className={styles.serial} title={disk.sn}>
-                {disk.sn}
-              </span>
+              <span className={styles.serial}>{disk.sn}</span>
               {disk.type ? (
                 <span className="tag tag-neutral">{disk.type}</span>
               ) : null}
@@ -84,13 +118,29 @@ export default function DisksSection({
               ))}
             </dl>
           </div>
-          <div className={styles.chart}>
-            <TimeChart
-              model={disk.model}
-              title={`Disk ${disk.sn} throughput`}
-              height="200px"
-              dimmed={dimmed}
-            />
+          <div className={styles.charts}>
+            {disk.charts.map((chart) => (
+              <div key={chart.key} className={styles.chart}>
+                <div className={styles.chartHead}>
+                  <span className={styles.label}>{chart.title}</span>
+                  <Legend
+                    items={chart.model.series.map((series) => ({
+                      label: series.label,
+                      kind: series.tone,
+                    }))}
+                  />
+                </div>
+                <TimeChart
+                  model={chart.model}
+                  title={`Disk ${disk.sn} ${chart.title.toLowerCase()}`}
+                  height={disk.charts.length > 1 ? "150px" : "200px"}
+                  dimmed={dimmed}
+                />
+              </div>
+            ))}
+            {disk.charts.length === 0 ? (
+              <p className={section.empty}>Pick a series above to chart it.</p>
+            ) : null}
           </div>
         </article>
       ))}

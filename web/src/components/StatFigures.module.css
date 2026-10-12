@@ -6,8 +6,10 @@
   transition: opacity 150ms ease;
 }
 
+/* Dims slowly and only after a wait, but brightens as soon as data lands. */
 .figures[data-dimmed] {
   opacity: 0.5;
+  transition: opacity 300ms ease-in var(--wait-delay);
 }
 
 .figure {
@@ -26,23 +28,24 @@
   color: var(--color-muted);
 }
 
+/* Proportional figures: tabular ones space a large number out unevenly. */
 .value {
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-family: var(--font-heading);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--font-figures);
+  font-variant-numeric: lining-nums proportional-nums;
   line-height: 1.05;
   white-space: nowrap;
 }
 
 .number {
-  font-size: 46px;
-  letter-spacing: -0.02em;
+  font-size: 42px;
+  letter-spacing: -0.01em;
 }
 
 .unit {
-  font-size: 19px;
+  font-size: 18px;
   opacity: 0.75;
 }
 

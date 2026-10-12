@@ -5,8 +5,10 @@
   transition: opacity 150ms ease;
 }
 
+/* Dims slowly and only after a wait, but brightens as soon as data lands. */
 .section[data-dimmed] {
   opacity: 0.5;
+  transition: opacity 300ms ease-in var(--wait-delay);
 }
 
 .section .head {
@@ -46,6 +48,11 @@
 /* Short values never wrap; the result column takes what is left. */
 .nowrap {
   white-space: nowrap;
+}
+
+/* Times, line keys and MAC addresses. */
+.figures {
+  font-family: var(--font-figures);
 }
 
 .macValue {

@@ -52,11 +52,10 @@ function sumDiskInfo(field: string) {
 /** Latest name and dry setting of every device that has written PPPoE status. */
 export function devicesPipeline(): Document[] {
   return [
-    {
-      $match: {
-        device_ip: { $type: "string", $ne: "" },
-      },
-    },
+    // Non-empty string IPs: `$gt` matches only its own type. Unlike `$type`
+    // it bounds the index, so with the sort below MongoDB reads just each
+    // device's newest sample (a distinct scan), not every retained one.
+    { $match: { device_ip: { $gt: "" } } },
     // This order matches the daemon's compound index and makes $first
     // deterministic without globally sorting every retained sample.
     { $sort: { device_ip: 1, timestamp: -1 } },

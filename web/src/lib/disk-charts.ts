@@ -1,0 +1,156 @@
+import { buildChart, type ChartModel, type SeriesSpec } from "@/lib/chart";
+import {
+  formatKbps,
+  formatMs,
+  formatPercent,
+  formatWholePercent,
+} from "@/lib/format";
+import { usagePercent } from "@/lib/metrics";
+import type { DiskDataPoint } from "@/lib/types";
+
+export type DiskSeriesKey =
+  | "read"
+  | "write"
+  | "rAwait"
+  | "wAwait"
+  | "svctm"
+  | "util"
+  | "space";
+
+export interface DiskSeriesSpec extends SeriesSpec<DiskDataPoint> {
+  key: DiskSeriesKey;
+}
+
+/**
+ * The series measured in one unit. Each unit gets a chart of its own, so
+ * every line is read against its own axis.
+ */
+export interface DiskChartSpec {
+  key: "throughput" | "latency" | "utilization";
+  title: string;
+  series: readonly DiskSeriesSpec[];
+  /** Scale options, as for `buildChart`. */
+  max?: number;
+  units?: readonly number[];
+  format: (value: number) => string;
+  formatTick?: (value: number) => string;
+}
+
+export interface DiskChart {
+  key: DiskChartSpec["key"];
+  title: string;
+  model: ChartModel;
+}
+
+/** Latency ticks carry the precision they need: "0.25ms", "1.5ms", "2s". */
+function formatLatencyTick(ms: number): string {
+  const trim = (value: number) => String(Number(value.toFixed(2)));
+  return ms >= 1000 ? `${trim(ms / 1000)}s` : `${trim(ms)}ms`;
+}
+
+/** Each chart lists gold, then ink, then blue, so the toggles line up. */
+export const DISK_CHARTS: readonly DiskChartSpec[] = [
+  {
+    key: "throughput",
+    title: "Throughput",
+    series: [
+      {
+        key: "read",
+        label: "Read",
+        tone: "accent",
+        fill: true,
+        value: (point) => point.rkbs,
+      },
+      {
+        key: "write",
+        label: "Write",
+        tone: "ink",
+        value: (point) => point.wkbs,
+      },
+    ],
+    // Disk throughput is KB/s.
+    units: [1, 1024, 1024 ** 2],
+    format: formatKbps,
+  },
+  {
+    key: "latency",
+    title: "Latency",
+    series: [
+      {
+        key: "rAwait",
+        label: "R await",
+        tone: "accent",
+        value: (point) => point.rAwait,
+      },
+      {
+        key: "wAwait",
+        label: "W await",
+        tone: "ink",
+        value: (point) => point.wAwait,
+      },
+      {
+        key: "svctm",
+        label: "Svctm",
+        tone: "blue",
+        value: (point) => point.svctm,
+      },
+    ],
+    // Milliseconds: tenths for fast disks, whole seconds for stalled ones.
+    units: [0.1, 1, 1000],
+    format: formatMs,
+    formatTick: formatLatencyTick,
+  },
+  {
+    key: "utilization",
+    title: "Utilization",
+    series: [
+      {
+        // Washed in gold, like memory usage: the share of capacity in use.
+        key: "space",
+        label: "Space",
+        tone: "accent",
+        fill: true,
+        value: (point) =>
+          point.total > 0 ? usagePercent(point.used, point.total) : null,
+      },
+      {
+        key: "util",
+        label: "Util",
+        tone: "ink",
+        value: (point) => point.util,
+      },
+    ],
+    max: 100,
+    format: formatPercent,
+    formatTick: formatWholePercent,
+  },
+];
+
+/** Read and write throughput; the other series start hidden. */
+export const DEFAULT_DISK_SERIES: ReadonlySet<DiskSeriesKey> = new Set([
+  "read",
+  "write",
+]);
+
+/**
+ * One disk's charts: each unit with a shown series, plotting only the shown
+ * series so that hiding one rescales the rest.
+ */
+export function buildDiskCharts(
+  points: readonly DiskDataPoint[],
+  shown: ReadonlySet<DiskSeriesKey>,
+  range: { hours: number; now: number },
+): DiskChart[] {
+  return DISK_CHARTS.flatMap(({ key, title, series, ...scale }) => {
+    const visible = series.filter((item) => shown.has(item.key));
+    if (visible.length === 0) return [];
+    const model = buildChart({
+      ...scale,
+      ...range,
+      points,
+      time: (point) => Date.parse(point.timestamp),
+      series: visible,
+    });
+    return [{ key, title, model }];
+  });
+}
