@@ -7,7 +7,11 @@ import {
   resolveDeviceSelection,
   sortDevices,
 } from "@/lib/dashboard";
-import { aggregate, PPPOE_STATUS_COLLECTION } from "@/lib/mongodb";
+import {
+  aggregate,
+  DEVICES_COLLECTION,
+  PPPOE_STATUS_COLLECTION,
+} from "@/lib/mongodb";
 import { devicesPipeline } from "@/lib/pipelines";
 import { DEFAULT_HOURS, parseRangeParam } from "@/lib/time-range";
 import type { DeviceInfo } from "@/lib/types";
@@ -47,7 +51,10 @@ const loadDevices = cache(async (): Promise<DeviceInfo[] | undefined> => {
   });
   try {
     return await Promise.race([
-      aggregate<DeviceInfo>(PPPOE_STATUS_COLLECTION, devicesPipeline()),
+      aggregate<DeviceInfo>(
+        PPPOE_STATUS_COLLECTION,
+        devicesPipeline(DEVICES_COLLECTION),
+      ),
       waited,
     ]);
   } catch {

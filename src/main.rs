@@ -50,10 +50,18 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or("disabled"),
         "ℹ️ ot-mon 启动"
     );
+    for device in config.devices.iter().filter(|device| device.disable) {
+        tracing::info!(device = %device.name, "ℹ️ 设备已禁用，不监控也不重拨");
+    }
 
     // 连接 MongoDB
     let mongo = MongoStore::connect(&config.mongodb).await?;
     mongo.ensure_indexes().await?;
+    // Web 从这里得知各设备的设置, 包括不写入任何状态的已禁用设备。
+    // 同步失败只影响 Web 展示, 不影响监控本身, 因此只记日志。
+    if let Err(error) = mongo.sync_devices(&config.devices).await {
+        tracing::error!(%error, "❌ 同步设备列表到 MongoDB 失败");
+    }
 
     let app = Arc::new(AppContext::new(config, mongo));
     let (notifier, notify_rx) = Notifier::channel(NOTIFY_QUEUE_CAPACITY);

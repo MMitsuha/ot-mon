@@ -6,11 +6,12 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 
 - **状态轮询**：定时轮询设备 PPPoE 多拨状态，以及 CPU、内存、磁盘、IO 等硬件状态。
 - **断线阈值**：同一线路连续断线达到 `monitor.disconnect_threshold` 后才触发重拨，减少网络抖动误操作。
-- **自动重拨**：断线重拨只替换离线线路 MAC；每日定时重拨可按配置全量替换非 dry 设备的线路 MAC。
+- **自动重拨**：断线重拨只替换离线线路 MAC；每日定时重拨可按配置全量替换非 dry、未禁用设备的线路 MAC。
 - **设备不可达告警**：设备从可达到不可达时只通知一次，恢复后发送恢复通知和断连时长。
 - **Telegram Bot**：发送断线、重拨、每日任务和恢复通知，支持 `/status`、`/relogin`、`/reloginall`。
-- **MongoDB 持久化**：写入 `pppoe_status`、`hardware_status`、`relogin_events`；状态集合有 30 天 TTL 索引。
+- **MongoDB 持久化**：启动时把配置中的设备写入 `devices`，运行中写入 `pppoe_status`、`hardware_status`、`relogin_events`；状态集合有 30 天 TTL 索引。
 - **Dry 模式**：可按设备配置为仅监控，不执行实际重拨。
+- **禁用设备**：`disable = true` 的设备不轮询状态，也不执行任何自动（断线、每日）或手动（Telegram 命令）重拨；`/status` 只列出、不查询它。Web 仪表盘和 Telegram 中均显示为已禁用，Web 不为它提供 Manage 入口，仍可查看它禁用前的历史数据。
 - **Web 仪表盘**：查看下载/上传速度、昨日流量估算、在线线路数、CPU、内存、磁盘容量和磁盘 IO（读写吞吐、等待时间、利用率曲线可逐条开关），以及重拨事件记录；支持设备切换、时间范围、速度图全屏、浅色/深色主题和 60 秒自动刷新，所选设备与时间范围会写入链接，便于收藏和分享。
 - **设备管理反代**：Web 端 `/manage/:deviceIp` 会为目标设备生成 `site_cookie` 并反代到设备管理页面；目标不必出现在配置文件或监控数据中，只需是合法的 IPv4 地址和端口（默认 `8080`）。
 - **Web 身份认证**：可用同一组凭据通过标准 HTTP Basic Auth 或简洁的网页登录框访问；签名会话覆盖仪表盘、API 和设备管理反代；来自四个内网网段的客户端可免登录直接访问。
@@ -149,6 +150,11 @@ dry = true
 name = "设备2"
 ip = "192.168.1.102"
 userinfo_path = "/etc/srun/userinfo-dxdb.json"
+
+[[devices]]
+name = "设备4"
+ip = "192.168.1.104"
+disable = true
 ```
 
 关键字段：
@@ -168,6 +174,7 @@ userinfo_path = "/etc/srun/userinfo-dxdb.json"
 | `devices[].name` | 必填 | 唯一且不含首尾空白的设备名 |
 | `devices[].ip` | 必填 | 唯一的 IPv4 地址；守护进程固定连接该地址的 `8080` 端口 |
 | `devices[].dry` | `false` | `true` 时只监控，不执行重拨 |
+| `devices[].disable` | `false` | `true` 时禁用该设备：不监控，不执行任何自动或手动重拨，Web 和 Telegram 显示为已禁用；优先于 `dry` |
 | `devices[].userinfo_path` | 未设置 | 传给 srun-auto-dial `/api/login/random` 的凭据 JSON 路径 |
 
 `devices[].userinfo_path` 用于区分不同线路的拨号凭据，例如电信和联通各自一份。不要把不同线路的凭据文件混用；省略时由 srun-auto-dial 使用自身默认配置。
@@ -263,9 +270,9 @@ cloudflared tunnel run ot-mon
 | 命令 | 说明 |
 |------|------|
 | `/help` | 显示帮助信息 |
-| `/status` | 查看所有设备当前 PPPoE 状态 |
-| `/relogin [设备名]` | 手动重拨指定设备的断线线路；省略设备名时重拨所有非 dry 设备的断线线路 |
-| `/reloginall [设备名]` | 手动全量重拨指定设备；省略设备名时全量重拨所有非 dry 设备 |
+| `/status` | 查看所有设备当前 PPPoE 状态；已禁用的设备只列出、不查询 |
+| `/relogin [设备名]` | 手动重拨指定设备的断线线路；省略设备名时重拨所有非 dry、未禁用设备的断线线路；指定已禁用的设备会被拒绝 |
+| `/reloginall [设备名]` | 手动全量重拨指定设备；省略设备名时全量重拨所有非 dry、未禁用设备；指定已禁用的设备会被拒绝 |
 
 daemon 启动后会把这些命令注册到 Telegram 客户端的命令菜单（输入框旁的 “/” 按钮），只在 `telegram.chat_id` 对应的会话中显示。Telegram 暂时不可达时会在后台退避重试，直到注册成功；客户端可能需要重新打开会话才能看到更新后的菜单。
 
@@ -273,6 +280,7 @@ daemon 启动后会把这些命令注册到 Telegram 客户端的命令菜单（
 
 | 集合 | 写入方 | 用途 |
 |------|--------|------|
+| `devices` | daemon 启动时 | 配置中的设备及其 dry、disable 设置，每次启动按配置整体替换；Web 设备列表读取该集合，因此不写入状态的已禁用设备也会显示，且以这里的设置为准 |
 | `pppoe_status` | daemon poller | PPPoE 线路状态、速度、在线线路数和设备的 dry 设置；Web 速度图和设备列表读取该集合 |
 | `hardware_status` | daemon poller | CPU、内存、磁盘、IO；Web 硬件和磁盘图读取该集合 |
 | `relogin_events` | relogin workflow | 自动、每日和手动重拨事件；Web 重拨事件表读取该集合 |

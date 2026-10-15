@@ -24,6 +24,8 @@ pub struct ReloginSummary {
 /// gives the technical text for logs; Telegram phrases it in `messages`.
 #[derive(Debug, thiserror::Error)]
 pub enum ReloginError {
+    #[error("设备已禁用")]
+    Disabled,
     #[error("设备配置为 dry 模式")]
     Dry,
     #[error("设备没有线路")]
@@ -150,6 +152,14 @@ pub async fn relogin_device(
     scope: ReloginScope<'_>,
     trigger: ReloginTrigger,
 ) -> ReloginSummary {
+    if device.disable {
+        tracing::warn!(
+            device = %device.name,
+            "⚠️ 设备已禁用，不能执行{}",
+            scope.label()
+        );
+        return ReloginSummary::without_upload(device, 0, 0, Some(ReloginError::Disabled));
+    }
     if device.dry {
         tracing::warn!(
             device = %device.name,
@@ -253,7 +263,7 @@ fn log_completion(
     }
 }
 
-/// Relogins every non-`dry` device in turn.
+/// Relogins every device that is neither `dry` nor disabled, in turn.
 pub async fn relogin_fleet(
     app: &AppContext,
     scope: ReloginScope<'_>,
@@ -418,6 +428,7 @@ mod tests {
             name: "test-device".to_string(),
             ip: "192.0.2.1".to_string(),
             dry: false,
+            disable: false,
             userinfo_path: None,
         };
         let mut line = line("disconnected", "00:00:00:00:00:01", "eth0");
@@ -453,6 +464,7 @@ mod tests {
             name: "test-device".to_string(),
             ip: "192.0.2.1".to_string(),
             dry: false,
+            disable: false,
             userinfo_path: None,
         };
         let noop = super::ReloginSummary::without_upload(&device, 2, 0, None);
@@ -478,6 +490,7 @@ mod tests {
             name: "test-device".to_string(),
             ip: "192.0.2.1".to_string(),
             dry: false,
+            disable: false,
             userinfo_path: None,
         };
         let summary = super::ReloginSummary::after_upload(
@@ -519,6 +532,7 @@ mod workflow_tests {
             name: "test-device".to_string(),
             ip: "127.0.0.1".to_string(),
             dry,
+            disable: false,
             userinfo_path: Some("/etc/srun/line.json".to_string()),
         }
     }
@@ -667,6 +681,28 @@ mod workflow_tests {
     }
 
     #[tokio::test]
+    async fn disabled_devices_are_never_contacted() {
+        let device_api = upload_ok_device(json!([line("wan1", "disconnected", "00:01")])).await;
+        let srun_api = fake_srun().await;
+
+        // `disable` takes precedence over `dry`.
+        for dry in [false, true] {
+            let disabled = DeviceConfig {
+                disable: true,
+                ..device(dry)
+            };
+            let disconnected = run_disconnected(&device_api, &srun_api, &disabled, None).await;
+            let all = run_all(&device_api, &srun_api, &disabled).await;
+
+            assert!(matches!(disconnected.error, Some(ReloginError::Disabled)));
+            assert!(matches!(all.error, Some(ReloginError::Disabled)));
+            assert_eq!(all.total_lines, 0);
+        }
+        assert!(device_api.requests().is_empty());
+        assert!(srun_api.requests().is_empty());
+    }
+
+    #[tokio::test]
     async fn rejected_upload_keeps_new_macs_but_replaces_nothing() {
         let device_api = fake_device(
             json!([line("wan1", "disconnected", "00:00:00:00:00:01")]),
@@ -732,7 +768,7 @@ mod workflow_tests {
     }
 
     #[tokio::test]
-    async fn fleet_relogin_skips_dry_devices() {
+    async fn fleet_relogin_skips_dry_and_disabled_devices() {
         let device_api = upload_ok_device(json!([line("wan1", "connected", "00:01")])).await;
         let srun_api = fake_srun().await;
         let dry = DeviceConfig {
@@ -740,7 +776,14 @@ mod workflow_tests {
             ip: "127.0.0.2".to_string(),
             ..device(true)
         };
-        let app = app_context(&device_api, &srun_api, vec![dry, device(false)]).await;
+        let disabled = DeviceConfig {
+            name: "disabled-device".to_string(),
+            ip: "127.0.0.3".to_string(),
+            disable: true,
+            ..device(false)
+        };
+        let devices = vec![dry, disabled, device(false)];
+        let app = app_context(&device_api, &srun_api, devices).await;
 
         let summaries = relogin_fleet(&app, ReloginScope::All, ReloginTrigger::DailySchedule).await;
 

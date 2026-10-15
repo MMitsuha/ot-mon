@@ -373,8 +373,8 @@ export default function Dashboard({
           <header className={styles.noDevices}>
             <h1>No devices yet</h1>
             <p>
-              No device has written PPPoE status to MongoDB. Devices appear here
-              after the daemon&rsquo;s first poll.
+              The daemon has recorded no device in MongoDB yet. Devices appear
+              here once it starts with them in its config.
             </p>
           </header>
         ) : (
@@ -382,6 +382,7 @@ export default function Dashboard({
             deviceIp={deviceIp}
             deviceName={deviceName}
             dry={device?.dry ?? false}
+            disable={device?.disable ?? false}
             details={details}
             loading={fleet.loading || data.loading || retrying}
             hours={hours}
@@ -442,6 +443,7 @@ export default function Dashboard({
               view={events ? `${events.device}|${events.query.hours}` : ""}
               rangeLabel={rangeLabel(events?.query.hours ?? hours)}
               dry={device?.dry ?? false}
+              disable={device?.disable ?? false}
               dimmed={held(data.events)}
             />
           </>

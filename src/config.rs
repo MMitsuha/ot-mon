@@ -100,6 +100,10 @@ pub struct DeviceConfig {
     /// 仅监控, 不执行任何重拨。
     #[serde(default)]
     pub dry: bool,
+    /// 禁用该设备: 不轮询状态、不执行任何自动或手动重拨, 也不在 /status 中查询;
+    /// Web 和 Telegram 只把它显示为已禁用。优先于 `dry`。
+    #[serde(default)]
+    pub disable: bool,
     /// 该设备拨号时让 srun-auto-dial 读取的用户凭据 JSON 文件路径
     /// (例如电信线路用 `userinfo-dxdb.json`、联通用 `userinfo-ltdb.json`)。
     /// 省略时 srun-auto-dial 回落到自身配置或 `userinfo.json`。
@@ -152,9 +156,14 @@ impl Config {
         Ok(config)
     }
 
-    /// Devices the daemon may relogin, i.e. every device not marked `dry`.
+    /// Devices the daemon polls, i.e. every device not marked `disable`.
+    pub fn monitored_devices(&self) -> impl Iterator<Item = &DeviceConfig> {
+        self.devices.iter().filter(|device| !device.disable)
+    }
+
+    /// Devices the daemon may relogin: the monitored ones not marked `dry`.
     pub fn relogin_devices(&self) -> impl Iterator<Item = &DeviceConfig> {
-        self.devices.iter().filter(|device| !device.dry)
+        self.monitored_devices().filter(|device| !device.dry)
     }
 
     fn validate(&self) -> Result<()> {
@@ -370,6 +379,7 @@ mod tests {
             name: config.devices[0].name.clone(),
             ip: "192.0.2.2".to_string(),
             dry: false,
+            disable: false,
             userinfo_path: None,
         });
         assert!(config.validate().unwrap_err().to_string().contains("name"));
@@ -379,6 +389,7 @@ mod tests {
             name: "second-device".to_string(),
             ip: config.devices[0].ip.clone(),
             dry: false,
+            disable: false,
             userinfo_path: None,
         });
         assert!(config.validate().unwrap_err().to_string().contains("ip"));
@@ -418,22 +429,44 @@ mod tests {
     }
 
     #[test]
-    fn relogin_devices_exclude_dry_devices() {
-        let mut config = valid_config();
-        config.devices[0].dry = true;
-        config.devices.push(DeviceConfig {
-            name: "second-device".to_string(),
-            ip: "192.0.2.2".to_string(),
-            dry: false,
+    fn relogin_devices_exclude_dry_and_disabled_devices() {
+        let device = |name: &str, ip: &str, dry: bool, disable: bool| DeviceConfig {
+            name: name.to_string(),
+            ip: ip.to_string(),
+            dry,
+            disable,
             userinfo_path: None,
-        });
+        };
+        let mut config = valid_config();
+        config.devices = vec![
+            device("dry-device", "192.0.2.1", true, false),
+            device("relogin-device", "192.0.2.2", false, false),
+            device("disabled-device", "192.0.2.3", false, true),
+            device("disabled-dry-device", "192.0.2.4", true, true),
+        ];
+        config.validate().unwrap();
 
-        let names: Vec<_> = config
+        let monitored: Vec<_> = config
+            .monitored_devices()
+            .map(|device| device.name.as_str())
+            .collect();
+        assert_eq!(monitored, ["dry-device", "relogin-device"]);
+        let relogin: Vec<_> = config
             .relogin_devices()
             .map(|device| device.name.as_str())
             .collect();
-        assert_eq!(names, ["second-device"]);
-        assert!(!valid_config().devices[0].dry, "dry defaults to false");
+        assert_eq!(relogin, ["relogin-device"]);
+    }
+
+    #[test]
+    fn device_flags_default_to_off_and_parse_when_set() {
+        let device = &valid_config().devices[0];
+        assert!(!device.dry, "dry defaults to false");
+        assert!(!device.disable, "disable defaults to false");
+
+        let device: DeviceConfig =
+            toml::from_str("name = \"设备1\"\nip = \"192.0.2.1\"\ndisable = true").unwrap();
+        assert!(device.disable);
     }
 
     #[test]

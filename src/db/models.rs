@@ -34,6 +34,29 @@ impl PppoeStatusDoc {
     }
 }
 
+/// A configured device, as the daemon last started with it. Disabled devices
+/// write no status samples, so the dashboard lists devices from here too.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeviceDoc {
+    pub device_ip: String,
+    pub device_name: String,
+    pub dry: bool,
+    pub disable: bool,
+    pub updated_at: DateTime,
+}
+
+impl DeviceDoc {
+    pub fn new(device: &DeviceConfig) -> Self {
+        Self {
+            device_ip: device.ip.clone(),
+            device_name: device.name.clone(),
+            dry: device.dry,
+            disable: device.disable,
+            updated_at: DateTime::now(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DialStatusDoc {
     pub tag: String,
@@ -113,9 +136,33 @@ impl HardwareStatusDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::PppoeStatusDoc;
+    use super::{DeviceDoc, PppoeStatusDoc};
     use crate::api::types::PppoeStatusResponse;
     use crate::config::DeviceConfig;
+
+    #[test]
+    fn device_docs_use_the_field_names_the_dashboard_reads() {
+        let device = DeviceConfig {
+            name: "test-device".to_string(),
+            ip: "192.0.2.1".to_string(),
+            dry: false,
+            disable: true,
+            userinfo_path: Some("/etc/srun/line.json".to_string()),
+        };
+
+        let doc = bson::to_document(&DeviceDoc::new(&device)).unwrap();
+
+        let fields: Vec<_> = doc.keys().map(String::as_str).collect();
+        assert_eq!(
+            fields,
+            ["device_ip", "device_name", "dry", "disable", "updated_at"]
+        );
+        assert_eq!(doc.get_str("device_ip").unwrap(), "192.0.2.1");
+        assert_eq!(doc.get_str("device_name").unwrap(), "test-device");
+        assert!(!doc.get_bool("dry").unwrap());
+        assert!(doc.get_bool("disable").unwrap());
+        assert!(doc.get_datetime("updated_at").is_ok());
+    }
 
     #[test]
     fn status_docs_store_a_stable_key_for_every_line() {
@@ -123,6 +170,7 @@ mod tests {
             name: "test-device".to_string(),
             ip: "192.0.2.1".to_string(),
             dry: true,
+            disable: false,
             userinfo_path: None,
         };
         let status: PppoeStatusResponse = serde_json::from_str(

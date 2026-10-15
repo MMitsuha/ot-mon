@@ -63,6 +63,7 @@ fn format_device_unreachable(device_name: &str, error: &OtMonError) -> String {
 /// Telegram wording for the step a relogin stopped at. Returns HTML.
 fn describe_relogin_error(error: &ReloginError) -> String {
     match error {
+        ReloginError::Disabled => "设备已禁用 (disable)，不执行重拨".to_string(),
         ReloginError::Dry => "设备为 dry 模式，不执行重拨".to_string(),
         ReloginError::NoLines => "设备没有线路".to_string(),
         ReloginError::Status(error) => format!("获取线路状态失败，{}", describe_error(error)),
@@ -304,19 +305,26 @@ const TELEGRAM_TEXT_LIMIT: usize = 4096;
 const STATUS_DOWN_LINES_SHOWN: usize = 5;
 
 /// The `/status` reply as one message: a fleet summary, then one row per
-/// device with the lines that are down. Healthy lines are only counted, which
-/// keeps a large fleet within Telegram's message limit.
-pub fn format_status_report(devices: &[(&str, Result<PppoeStatusResponse, OtMonError>)]) -> String {
+/// monitored device with the lines that are down, and last one row per
+/// disabled device, which is not queried. Healthy lines are only counted,
+/// which keeps a large fleet within Telegram's message limit.
+pub fn format_status_report(
+    devices: &[(&str, Result<PppoeStatusResponse, OtMonError>)],
+    disabled: &[&str],
+) -> String {
     let reachable: Vec<&PppoeStatusResponse> = devices
         .iter()
         .filter_map(|(_, status)| status.as_ref().ok())
         .collect();
     let fleet = LineTotals::of(reachable.iter().flat_map(|status| &status.multidial));
-    let device_count = if reachable.len() == devices.len() {
+    let mut device_count = if reachable.len() == devices.len() {
         format!("{} 台设备", devices.len())
     } else {
         format!("{}/{} 台设备可达", reachable.len(), devices.len())
     };
+    if !disabled.is_empty() {
+        device_count.push_str(&format!(" (另有 {} 台已禁用)", disabled.len()));
+    }
 
     let mut msg = format!(
         "📊 <b>PPPoE 状态总览</b>\n{device_count} · {}/{} 条线路在线 · {}\n",
@@ -334,6 +342,12 @@ pub fn format_status_report(devices: &[(&str, Result<PppoeStatusResponse, OtMonE
                 describe_error(error)
             )),
         }
+    }
+    for name in disabled {
+        msg.push_str(&format!(
+            "\n⏸️ <b>{}</b> · 已禁用 (disable)",
+            escape_html(name)
+        ));
     }
     fit_telegram_limit(msg)
 }
@@ -773,12 +787,15 @@ mod tests {
             line("wan6", "disconnected", "02:00:00:00:00:16", 0, 0),
             line("wan7", "disconnected", "02:00:00:00:00:17", 0, 0),
         ]));
-        let report = format_status_report(&[
-            ("设备1", Ok(healthy)),
-            ("设备2", Ok(degraded)),
-            ("设备3", Err(device_rejected(10016, "登录过期"))),
-            ("设备4", Ok(pppoe_status(serde_json::json!([])))),
-        ]);
+        let report = format_status_report(
+            &[
+                ("设备1", Ok(healthy)),
+                ("设备2", Ok(degraded)),
+                ("设备3", Err(device_rejected(10016, "登录过期"))),
+                ("设备4", Ok(pppoe_status(serde_json::json!([])))),
+            ],
+            &[],
+        );
 
         assert_eq!(
             report,
@@ -804,20 +821,59 @@ mod tests {
 
     #[test]
     fn status_report_of_a_fully_reachable_fleet_counts_devices_only() {
-        let report = format_status_report(&[(
-            "设备1",
-            Ok(pppoe_status(serde_json::json!([line(
-                "wan1",
-                "disconnected",
-                "02:00:00:00:00:01",
-                0,
-                0
-            ),]))),
-        )]);
+        let report = format_status_report(
+            &[(
+                "设备1",
+                Ok(pppoe_status(serde_json::json!([line(
+                    "wan1",
+                    "disconnected",
+                    "02:00:00:00:00:01",
+                    0,
+                    0
+                ),]))),
+            )],
+            &[],
+        );
         assert_eq!(
             report,
             "📊 <b>PPPoE 状态总览</b>\n1 台设备 · 0/1 条线路在线 · ↓ 0.0 KB/s ↑ 0.0 KB/s\n\n\
              🔴 <b>设备1</b> · 0/1 在线\n  🔴 wan1 断线 <code>02:00:00:00:00:01</code>"
+        );
+    }
+
+    #[test]
+    fn status_report_lists_disabled_devices_last_without_counting_them() {
+        const MIB: i64 = 1_048_576;
+        let report = format_status_report(
+            &[
+                (
+                    "设备1",
+                    Ok(pppoe_status(serde_json::json!([line(
+                        "wan1",
+                        "connected",
+                        "02:00:00:00:00:01",
+                        MIB,
+                        0
+                    )]))),
+                ),
+                ("设备2", Err(device_rejected(10016, "登录过期"))),
+            ],
+            &["设备<3>", "设备4"],
+        );
+
+        assert_eq!(
+            report,
+            [
+                "📊 <b>PPPoE 状态总览</b>",
+                "1/2 台设备可达 (另有 2 台已禁用) · 1/1 条线路在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s",
+                "",
+                "🟢 <b>设备1</b> · 1/1 在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s",
+                "🔴 <b>设备2</b> · 无法获取状态",
+                "  原因: 设备返回错误 <code>10016</code>: 登录过期",
+                "⏸️ <b>设备&lt;3&gt;</b> · 已禁用 (disable)",
+                "⏸️ <b>设备4</b> · 已禁用 (disable)",
+            ]
+            .join("\n")
         );
     }
 
@@ -845,7 +901,7 @@ mod tests {
             })
             .collect();
 
-        let report = format_status_report(&devices);
+        let report = format_status_report(&devices, &[]);
 
         assert!(report.encode_utf16().count() <= TELEGRAM_TEXT_LIMIT);
         assert!(report.starts_with("📊 <b>PPPoE 状态总览</b>\n80 台设备 · 0/560 条线路在线"));
@@ -886,6 +942,8 @@ mod tests {
                 .contains("\n  错误: 获取线路状态失败，设备返回错误 <code>10016</code>: 登录过期")
         );
 
+        let disabled = format_relogin_summary(&summary(0, 0, false, Some(ReloginError::Disabled)));
+        assert!(disabled.contains("\n错误: 设备已禁用 (disable)，不执行重拨"));
         let dry = format_relogin_summary(&summary(0, 0, false, Some(ReloginError::Dry)));
         assert!(dry.contains("\n错误: 设备为 dry 模式，不执行重拨"));
         let empty = format_relogin_summary(&summary(0, 0, false, Some(ReloginError::NoLines)));

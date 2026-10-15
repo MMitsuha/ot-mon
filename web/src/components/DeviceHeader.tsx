@@ -36,6 +36,8 @@ interface DeviceHeaderProps {
   /** Undefined while the device list loads. */
   deviceName?: string;
   dry: boolean;
+  /** Disabled devices offer no controls. */
+  disable: boolean;
   /** Short facts under the name, e.g. "7 of 8 lines connected". */
   details: readonly string[];
   loading: boolean;
@@ -47,6 +49,7 @@ export default function DeviceHeader({
   deviceIp,
   deviceName,
   dry,
+  disable,
   details,
   loading,
   hours,
@@ -66,8 +69,12 @@ export default function DeviceHeader({
               <span>{detail}</span>
             </Fragment>
           ))}
-          {dry ? (
-            <span className={`tag tag-outline ${styles.dry}`}>
+          {disable ? (
+            <span className={`tag tag-neutral ${styles.mode}`}>
+              Disabled · not monitored
+            </span>
+          ) : dry ? (
+            <span className={`tag tag-outline ${styles.mode}`}>
               Dry · monitor only
             </span>
           ) : null}
@@ -82,7 +89,7 @@ export default function DeviceHeader({
           ) : null}
         </span>
         <RangeControl name="range" hours={hours} onChange={onHoursChange} />
-        {deviceIp ? (
+        {deviceIp && !disable ? (
           <a
             className="btn btn-primary"
             href={buildManageBasePath(deviceIp)}

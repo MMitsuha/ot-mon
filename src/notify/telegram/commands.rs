@@ -102,10 +102,11 @@ fn chat_is_authorized(chat: ChatId, allowed_chat: ChatId) -> bool {
     chat == allowed_chat
 }
 
-/// Replies with one message covering every device. All devices are queried at
-/// once, so an unreachable one delays the reply by its timeout only once.
+/// Replies with one message covering every device. The monitored devices are
+/// queried at once, so an unreachable one delays the reply by its timeout
+/// only once; disabled devices are listed without being queried.
 async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
-    let devices = &app.config.devices;
+    let devices: Vec<_> = app.config.monitored_devices().collect();
     let statuses = join_all(
         devices
             .iter()
@@ -117,10 +118,23 @@ async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
         .map(|device| device.name.as_str())
         .zip(statuses)
         .collect();
-    send_html(bot, chat, messages::format_status_report(&report)).await;
+    let disabled: Vec<_> = app
+        .config
+        .devices
+        .iter()
+        .filter(|device| device.disable)
+        .map(|device| device.name.as_str())
+        .collect();
+    send_html(
+        bot,
+        chat,
+        messages::format_status_report(&report, &disabled),
+    )
+    .await;
 }
 
-/// Relogins one named device, or every non-dry device when no name is given.
+/// Relogins one named device, or every device that is neither dry nor
+/// disabled when no name is given. A disabled device is refused by name.
 async fn handle_relogin(
     bot: &Bot,
     chat: ChatId,
@@ -134,6 +148,17 @@ async fn handle_relogin(
         send_text(bot, chat, start_message(scope, None)).await;
         let summaries = relogin::relogin_fleet(app, scope, ReloginTrigger::Manual).await;
         send_html(bot, chat, messages::format_manual_complete(&summaries)).await;
+        return;
+    }
+
+    if app
+        .config
+        .devices
+        .iter()
+        .any(|device| device.disable && device.name == device_name)
+    {
+        let reply = format!("⏸️ 设备 \"{device_name}\" 已禁用 (disable)，不支持手动重拨");
+        send_text(bot, chat, reply).await;
         return;
     }
 
@@ -168,7 +193,7 @@ fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chat_is_authorized, handle_status, register_menu, start_message};
+    use super::{chat_is_authorized, handle_relogin, handle_status, register_menu, start_message};
     use crate::config::DeviceConfig;
     use crate::monitor::relogin::ReloginScope;
     use crate::test_support::{TestServer, app_context, fake_device, fake_srun, ok};
@@ -179,9 +204,31 @@ mod tests {
     use tokio::time::timeout;
 
     const ACCEPTED: &str = r#"{"ok":true,"result":true}"#;
+    /// Telegram's answer to a sent message in chat 42.
+    const SENT: &str = r#"{"ok":true,"result":{"message_id":1,"date":0,
+        "chat":{"id":42,"type":"private","first_name":"ops"},"text":"ok"}}"#;
 
     fn bot(telegram_api: &TestServer) -> Bot {
         Bot::new("test-token").set_api_url(telegram_api.url.parse().unwrap())
+    }
+
+    fn device(name: &str, ip: &str, disable: bool) -> DeviceConfig {
+        DeviceConfig {
+            name: name.to_string(),
+            ip: ip.to_string(),
+            dry: false,
+            disable,
+            userinfo_path: None,
+        }
+    }
+
+    /// The texts of the messages the bot sent, in order.
+    fn sent_texts(telegram_api: &TestServer) -> Vec<String> {
+        telegram_api
+            .requests()
+            .iter()
+            .map(|request| request.json()["text"].as_str().unwrap().to_string())
+            .collect()
     }
 
     #[tokio::test]
@@ -217,18 +264,13 @@ mod tests {
         )
         .await;
         let srun_api = fake_srun().await;
-        let device = |name: &str, ip: &str| DeviceConfig {
-            name: name.to_string(),
-            ip: ip.to_string(),
-            dry: false,
-            userinfo_path: None,
-        };
         // Nothing listens on 127.0.0.2, so the second device is unreachable.
-        let devices = vec![device("设备1", "127.0.0.1"), device("设备2", "127.0.0.2")];
+        let devices = vec![
+            device("设备1", "127.0.0.1", false),
+            device("设备2", "127.0.0.2", false),
+        ];
         let app = app_context(&device_api, &srun_api, devices).await;
-        let sent = r#"{"ok":true,"result":{"message_id":1,"date":0,
-            "chat":{"id":42,"type":"private","first_name":"ops"},"text":"ok"}}"#;
-        let telegram_api = TestServer::start(move |_| ok(sent)).await;
+        let telegram_api = TestServer::start(|_| ok(SENT)).await;
 
         handle_status(&bot(&telegram_api), ChatId(42), &app).await;
 
@@ -248,6 +290,63 @@ mod tests {
              🟢 <b>设备1</b> · 1/1 在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s\n\
              🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备连接失败 (连接被拒绝)"
         );
+    }
+
+    #[tokio::test]
+    async fn status_lists_disabled_devices_without_querying_them() {
+        let device_api = fake_device(json!([]), ok("{}")).await;
+        let srun_api = fake_srun().await;
+        // The disabled device sits where the fake device API listens, so a
+        // query would show up there; the monitored one is unreachable.
+        let devices = vec![
+            device("设备1", "127.0.0.1", true),
+            device("设备2", "127.0.0.2", false),
+        ];
+        let app = app_context(&device_api, &srun_api, devices).await;
+        let telegram_api = TestServer::start(|_| ok(SENT)).await;
+
+        handle_status(&bot(&telegram_api), ChatId(42), &app).await;
+
+        assert!(device_api.requests().is_empty());
+        assert_eq!(
+            sent_texts(&telegram_api),
+            ["📊 <b>PPPoE 状态总览</b>\n\
+              0/1 台设备可达 (另有 1 台已禁用) · 0/0 条线路在线 · ↓ 0.0 KB/s ↑ 0.0 KB/s\n\n\
+              🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备连接失败 (连接被拒绝)\n\
+              ⏸️ <b>设备1</b> · 已禁用 (disable)"]
+        );
+    }
+
+    #[tokio::test]
+    async fn relogin_commands_never_touch_a_disabled_device() {
+        let device_api = fake_device(
+            json!([{"tag": "wan1", "status": "disconnected", "macaddr": "02:00:00:00:00:01"}]),
+            ok(r#"{"code":0}"#),
+        )
+        .await;
+        let srun_api = fake_srun().await;
+        let devices = vec![device("设备1", "127.0.0.1", true)];
+        let app = app_context(&device_api, &srun_api, devices).await;
+        let telegram_api = TestServer::start(|_| ok(SENT)).await;
+        let bot = bot(&telegram_api);
+
+        for scope in [ReloginScope::Disconnected, ReloginScope::All] {
+            handle_relogin(&bot, ChatId(42), &app, scope, " 设备1 ").await;
+        }
+        // Without a name the fleet relogin leaves it out as well.
+        handle_relogin(&bot, ChatId(42), &app, ReloginScope::All, "").await;
+
+        assert_eq!(
+            sent_texts(&telegram_api),
+            [
+                "⏸️ 设备 \"设备1\" 已禁用 (disable)，不支持手动重拨",
+                "⏸️ 设备 \"设备1\" 已禁用 (disable)，不支持手动重拨",
+                "🔄 开始全量重拨...",
+                "ℹ️ <b>手动重拨完成</b>\n没有可执行重拨的设备",
+            ]
+        );
+        assert!(device_api.requests().is_empty());
+        assert!(srun_api.requests().is_empty());
     }
 
     #[tokio::test]

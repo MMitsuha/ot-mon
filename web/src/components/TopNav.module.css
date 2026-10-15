@@ -45,6 +45,11 @@
   text-decoration: none;
 }
 
+/* Quieter until hovered or chosen, like the rest. */
+.tab[data-disabled] {
+  color: var(--color-muted);
+}
+
 .tab:hover,
 .tab[aria-current="page"] {
   color: var(--color-accent);
@@ -59,6 +64,12 @@
   font-size: 11px;
   opacity: 0.7;
   font-variant-numeric: tabular-nums;
+}
+
+.tabFlag {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .picker {

@@ -79,6 +79,7 @@ const DEVICE_FIELDS: Record<keyof DeviceInfo, true> = {
   device_ip: true,
   device_name: true,
   dry: true,
+  disable: true,
 };
 const RELOGIN_EVENT_FIELDS: Record<keyof ReloginEvent, true> = {
   timestamp: true,
@@ -180,8 +181,9 @@ describe("history pipelines", () => {
 });
 
 describe("devicesPipeline", () => {
+  const pipeline = devicesPipeline("devices");
+
   test("projects the device list DTO fields in display order", () => {
-    const pipeline = devicesPipeline();
     const [project] = stages(pipeline, "$project");
     expect(projectedFields(project)).toEqual(fieldSet(DEVICE_FIELDS));
     expect(pipeline.at(-1)).toEqual({
@@ -191,17 +193,49 @@ describe("devicesPipeline", () => {
 
   test("matches device IPs with an index bound, not a type check", () => {
     // `$type` would make MongoDB read every sample instead of one per device.
-    expect(devicesPipeline()[0]).toEqual({
+    expect(pipeline[0]).toEqual({
       $match: { device_ip: { $gt: "" } },
     });
   });
 
   test("reports the latest dry setting, treating a missing one as false", () => {
-    const pipeline = devicesPipeline();
-    const [group] = stages(pipeline, "$group");
+    const [latestSample] = stages(pipeline, "$group");
     const [project] = stages(pipeline, "$project");
-    expect(group.dry).toEqual({ $first: "$dry" });
+    expect(latestSample.dry).toEqual({ $first: "$dry" });
     expect(project.dry).toEqual({ $eq: ["$dry", true] });
+  });
+
+  test("adds the configured devices, whose settings win", () => {
+    const [union] = stages(pipeline, "$unionWith");
+    expect(union.coll).toBe("devices");
+    const [configured] = stages(union.pipeline, "$project");
+    expect(configured).toEqual({
+      _id: "$device_ip",
+      device_name: 1,
+      dry: 1,
+      disable: 1,
+      configured: { $literal: true },
+    });
+
+    // Within each device the configured entry sorts first, so $first
+    // prefers its name and settings over the latest sample's.
+    const unionAt = pipeline.findIndex((stage) => "$unionWith" in stage);
+    expect(pipeline[unionAt + 1]).toEqual({
+      $sort: { _id: 1, configured: -1 },
+    });
+    expect(pipeline[unionAt + 2]).toEqual({
+      $group: {
+        _id: "$_id",
+        device_name: { $first: "$device_name" },
+        dry: { $first: "$dry" },
+        disable: { $first: "$disable" },
+      },
+    });
+  });
+
+  test("marks a device disabled only when the device list says so", () => {
+    const [project] = stages(pipeline, "$project");
+    expect(project.disable).toEqual({ $eq: ["$disable", true] });
   });
 });
 

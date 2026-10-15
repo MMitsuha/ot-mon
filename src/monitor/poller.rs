@@ -80,15 +80,18 @@ impl DeviceState {
 pub async fn run(app: Arc<AppContext>, notifier: Notifier, cancel: CancellationToken) {
     let monitor = &app.config.monitor;
     let interval = Duration::from_secs(monitor.poll_interval_secs);
+    // Disabled devices are never polled, so they get no state either.
+    let mut devices: Vec<(&DeviceConfig, DeviceState)> = app
+        .config
+        .monitored_devices()
+        .map(|device| (device, DeviceState::default()))
+        .collect();
     tracing::info!(
+        devices = devices.len(),
         interval_secs = monitor.poll_interval_secs,
         disconnect_threshold = monitor.disconnect_threshold,
         "ℹ️ 状态轮询启动"
     );
-
-    let mut states: Vec<DeviceState> = std::iter::repeat_with(DeviceState::default)
-        .take(app.config.devices.len())
-        .collect();
 
     loop {
         tokio::select! {
@@ -99,7 +102,7 @@ pub async fn run(app: Arc<AppContext>, notifier: Notifier, cancel: CancellationT
             _ = tokio::time::sleep(interval) => {}
         }
 
-        for (device, state) in app.config.devices.iter().zip(&mut states) {
+        for (device, state) in &mut devices {
             poll_network_status(&app, device, state, &notifier).await;
             poll_hardware_status(&app, device).await;
         }
@@ -319,6 +322,7 @@ mod workflow_tests {
             name: "test-device".to_string(),
             ip: "127.0.0.1".to_string(),
             dry,
+            disable: false,
             userinfo_path: None,
         }
     }

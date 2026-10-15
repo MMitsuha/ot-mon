@@ -32,6 +32,7 @@ interface EventsSectionProps {
   view: string;
   rangeLabel: string;
   dry: boolean;
+  disable: boolean;
   dimmed: boolean;
 }
 
@@ -40,6 +41,7 @@ export default function EventsSection({
   view,
   rangeLabel,
   dry,
+  disable,
   dimmed,
 }: EventsSectionProps) {
   const [filter, setFilter] = useState<EventFilter>("all");
@@ -63,7 +65,10 @@ export default function EventsSection({
 
   let emptyText = "";
   if (response && shown.length === 0) {
-    if (dry && events.length === 0) {
+    if (disable && events.length === 0) {
+      emptyText =
+        "This device is disabled in the daemon's config: it is neither monitored nor relogged.";
+    } else if (dry && events.length === 0) {
       emptyText =
         "This device runs in dry mode: it is monitored only and never relogged.";
     } else if (events.length === 0) {

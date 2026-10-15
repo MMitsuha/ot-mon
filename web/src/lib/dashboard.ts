@@ -14,13 +14,19 @@ export function pageTitle(deviceName?: string): string {
   return deviceName ? `${deviceName} · ot-mon` : "ot-mon";
 }
 
+/**
+ * The selection while it is in the list, else the first device, preferring
+ * one that is monitored over a disabled one.
+ */
 export function resolveDeviceSelection(
   devices: readonly DeviceInfo[],
   selection: string,
 ): string {
-  return devices.some((device) => device.device_ip === selection)
-    ? selection
-    : (devices[0]?.device_ip ?? "");
+  if (devices.some((device) => device.device_ip === selection)) {
+    return selection;
+  }
+  const fallback = devices.find((device) => !device.disable) ?? devices[0];
+  return fallback?.device_ip ?? "";
 }
 
 export function getYesterdayRange(now = new Date()): {

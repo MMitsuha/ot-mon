@@ -24,6 +24,15 @@ export interface PppoeStatusDoc {
   multidial: DialStatusDoc[];
 }
 
+/** A configured device, as the daemon last started with it. */
+export interface DeviceDoc {
+  device_ip: string;
+  device_name: string;
+  dry: boolean;
+  disable: boolean;
+  updated_at: Date;
+}
+
 export interface SpeedDataPoint {
   timestamp: string;
   totalDownSpeed: number;
@@ -37,6 +46,8 @@ export interface DeviceInfo {
   device_name: string;
   /** The device is monitored only and never relogged. */
   dry: boolean;
+  /** Disabled in the daemon's config: neither monitored nor relogged. */
+  disable: boolean;
 }
 
 export interface HardwareDataPoint {

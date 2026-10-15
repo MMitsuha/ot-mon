@@ -1,5 +1,5 @@
-use crate::config::MongoConfig;
-use crate::db::models::{HardwareStatusDoc, PppoeStatusDoc, ReloginEventDoc};
+use crate::config::{DeviceConfig, MongoConfig};
+use crate::db::models::{DeviceDoc, HardwareStatusDoc, PppoeStatusDoc, ReloginEventDoc};
 use crate::error::Result;
 use mongodb::bson::doc;
 use mongodb::options::IndexOptions;
@@ -7,6 +7,7 @@ use mongodb::{Client, Collection, Database, IndexModel};
 use std::time::Duration;
 
 // The web dashboard reads these collections by name.
+const DEVICES: &str = "devices";
 const PPPOE_STATUS: &str = "pppoe_status";
 const HARDWARE_STATUS: &str = "hardware_status";
 const RELOGIN_EVENTS: &str = "relogin_events";
@@ -26,6 +27,10 @@ impl MongoStore {
         Ok(Self { db })
     }
 
+    fn devices_collection(&self) -> Collection<DeviceDoc> {
+        self.db.collection(DEVICES)
+    }
+
     fn status_collection(&self) -> Collection<PppoeStatusDoc> {
         self.db.collection(PPPOE_STATUS)
     }
@@ -39,6 +44,9 @@ impl MongoStore {
     }
 
     pub async fn ensure_indexes(&self) -> Result<()> {
+        self.devices_collection()
+            .create_index(device_key_index())
+            .await?;
         self.status_collection()
             .create_indexes([device_timeline_index(), status_expiry_index()])
             .await?;
@@ -50,6 +58,29 @@ impl MongoStore {
             .await?;
 
         tracing::info!("✅ MongoDB 索引创建完成");
+        Ok(())
+    }
+
+    /// Makes the `devices` collection list exactly the configured devices with
+    /// their current settings, so the dashboard can show the ones that write
+    /// no status, such as disabled devices.
+    pub async fn sync_devices(&self, devices: &[DeviceConfig]) -> Result<()> {
+        let collection = self.devices_collection();
+        for device in devices {
+            collection
+                .replace_one(
+                    doc! { "device_ip": device.ip.as_str() },
+                    DeviceDoc::new(device),
+                )
+                .upsert(true)
+                .await?;
+        }
+        let configured: Vec<&str> = devices.iter().map(|device| device.ip.as_str()).collect();
+        collection
+            .delete_many(doc! { "device_ip": { "$nin": configured } })
+            .await?;
+
+        tracing::info!(devices = devices.len(), "✅ 设备列表已同步到 MongoDB");
         Ok(())
     }
 
@@ -67,6 +98,14 @@ impl MongoStore {
         self.hw_status_collection().insert_one(doc).await?;
         Ok(())
     }
+}
+
+/// 每台设备一条, 按 IP 唯一。
+fn device_key_index() -> IndexModel {
+    IndexModel::builder()
+        .keys(doc! { "device_ip": 1 })
+        .options(IndexOptions::builder().unique(true).build())
+        .build()
 }
 
 /// 按设备+时间倒序, 服务 "某设备最近 N 条" 一类查询。

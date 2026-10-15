@@ -33,3 +33,8 @@ userinfo_path = "/etc/srun/userinfo-dxdb.json"
 name = "设备3"
 ip = "192.168.1.103"
 userinfo_path = "/etc/srun/userinfo-ltdb.json"
+
+[[devices]]
+name = "设备4"
+ip = "192.168.1.104"
+disable = true   # 禁用该设备：不监控，不执行任何自动或手动重拨；Web 和 Telegram 中显示为已禁用

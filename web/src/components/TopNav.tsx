@@ -64,6 +64,7 @@ export default function TopNav({
                   {devices.map((device) => (
                     <option key={device.device_ip} value={device.device_ip}>
                       {device.device_name} · {device.device_ip}
+                      {device.disable ? " · Disabled" : ""}
                     </option>
                   ))}
                 </select>
@@ -81,10 +82,14 @@ export default function TopNav({
                     aria-current={
                       device.device_ip === deviceIp ? "page" : undefined
                     }
+                    data-disabled={device.disable ? "" : undefined}
                     onClick={(event) => select(event, device.device_ip)}
                   >
                     <span>{device.device_name}</span>
                     <span className={styles.tabIp}>{device.device_ip}</span>
+                    {device.disable ? (
+                      <span className={styles.tabFlag}>Disabled</span>
+                    ) : null}
                   </a>
                 </li>
               ))}

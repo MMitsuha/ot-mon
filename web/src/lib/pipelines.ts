@@ -49,8 +49,13 @@ function sumDiskInfo(field: string) {
   };
 }
 
-/** Latest name and dry setting of every device that has written PPPoE status. */
-export function devicesPipeline(): Document[] {
+/**
+ * Every device that has written PPPoE status or that the daemon is
+ * configured with, by its latest name and settings. Runs on pppoe_status;
+ * `devicesCollection` names the daemon's device list, whose settings win, so
+ * a disabled device, which writes no status, is listed all the same.
+ */
+export function devicesPipeline(devicesCollection: string): Document[] {
   return [
     // Non-empty string IPs: `$gt` matches only its own type. Unlike `$type`
     // it bounds the index, so with the sort below MongoDB reads just each
@@ -64,6 +69,34 @@ export function devicesPipeline(): Document[] {
         _id: "$device_ip",
         device_name: { $first: "$device_name" },
         dry: { $first: "$dry" },
+      },
+    },
+    {
+      $unionWith: {
+        coll: devicesCollection,
+        pipeline: [
+          { $match: { device_ip: { $gt: "" } } },
+          {
+            $project: {
+              _id: "$device_ip",
+              device_name: 1,
+              dry: 1,
+              disable: 1,
+              configured: { $literal: true },
+            },
+          },
+        ],
+      },
+    },
+    // A configured device comes before its latest sample, so $first takes
+    // the daemon's current settings over the recorded ones.
+    { $sort: { _id: 1, configured: -1 } },
+    {
+      $group: {
+        _id: "$_id",
+        device_name: { $first: "$device_name" },
+        dry: { $first: "$dry" },
+        disable: { $first: "$disable" },
       },
     },
     {
@@ -84,6 +117,8 @@ export function devicesPipeline(): Document[] {
         },
         // Samples written before the daemon recorded `dry` count as not dry.
         dry: { $eq: ["$dry", true] },
+        // Only the device list marks a device disabled; samples never do.
+        disable: { $eq: ["$disable", true] },
       },
     },
     { $sort: { device_name: 1, device_ip: 1 } },

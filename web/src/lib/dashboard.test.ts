@@ -10,9 +10,24 @@ import {
 describe("sortDevices", () => {
   test("sorts deterministically without mutating SWR data", () => {
     const devices = [
-      { device_ip: "10.0.0.2", device_name: "Beta", dry: false },
-      { device_ip: "10.0.0.3", device_name: "Alpha", dry: false },
-      { device_ip: "10.0.0.1", device_name: "Alpha", dry: true },
+      {
+        device_ip: "10.0.0.2",
+        device_name: "Beta",
+        dry: false,
+        disable: false,
+      },
+      {
+        device_ip: "10.0.0.3",
+        device_name: "Alpha",
+        dry: false,
+        disable: true,
+      },
+      {
+        device_ip: "10.0.0.1",
+        device_name: "Alpha",
+        dry: true,
+        disable: false,
+      },
     ];
     const snapshot = structuredClone(devices);
 
@@ -26,10 +41,13 @@ describe("sortDevices", () => {
 });
 
 describe("resolveDeviceSelection", () => {
-  const devices = [
-    { device_ip: "10.0.0.1", device_name: "One", dry: false },
-    { device_ip: "10.0.0.2", device_name: "Two", dry: false },
-  ];
+  const device = (ip: string, disable = false) => ({
+    device_ip: ip,
+    device_name: ip,
+    dry: false,
+    disable,
+  });
+  const devices = [device("10.0.0.1"), device("10.0.0.2")];
 
   test("keeps a selection that still exists", () => {
     expect(resolveDeviceSelection(devices, "10.0.0.2")).toBe("10.0.0.2");
@@ -38,6 +56,16 @@ describe("resolveDeviceSelection", () => {
   test("falls back to the first device when a selection disappears", () => {
     expect(resolveDeviceSelection(devices, "10.0.0.3")).toBe("10.0.0.1");
     expect(resolveDeviceSelection([], "10.0.0.3")).toBe("");
+  });
+
+  test("falls back to a monitored device ahead of disabled ones", () => {
+    const fleet = [device("10.0.0.1", true), device("10.0.0.2")];
+    expect(resolveDeviceSelection(fleet, "")).toBe("10.0.0.2");
+    // A disabled device stays selectable on purpose.
+    expect(resolveDeviceSelection(fleet, "10.0.0.1")).toBe("10.0.0.1");
+
+    const allDisabled = [device("10.0.0.1", true), device("10.0.0.2", true)];
+    expect(resolveDeviceSelection(allDisabled, "")).toBe("10.0.0.1");
   });
 });
 
