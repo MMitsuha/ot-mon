@@ -1,3 +1,4 @@
+import { ALL_DEVICES } from "@/lib/all-devices";
 import { type DashboardHours, rangeParam } from "@/lib/time-range";
 import type { DeviceInfo } from "@/lib/types";
 
@@ -15,13 +16,14 @@ export function pageTitle(deviceName?: string): string {
 }
 
 /**
- * The selection while it is in the list, else the first device, preferring
- * one that is monitored over a disabled one.
+ * The selection while it is in the list (or is the fleet view), else the
+ * first device, preferring one that is monitored over a disabled one.
  */
 export function resolveDeviceSelection(
   devices: readonly DeviceInfo[],
   selection: string,
 ): string {
+  if (selection === ALL_DEVICES) return ALL_DEVICES;
   if (devices.some((device) => device.device_ip === selection)) {
     return selection;
   }

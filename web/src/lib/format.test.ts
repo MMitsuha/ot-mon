@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  formatAverageCount,
   formatAxisTime,
   formatBytes,
   formatClock,
@@ -20,6 +21,9 @@ describe("format helpers", () => {
     expect(formatMs(1500)).toBe("1.50s");
     expect(formatPercent(12.34)).toBe("12.3%");
     expect(formatWholePercent(75)).toBe("75%");
+    expect(formatAverageCount(3)).toBe("3");
+    expect(formatAverageCount(3.54)).toBe("3.5");
+    expect(formatAverageCount(3.56)).toBe("3.6");
   });
 
   test.each([
@@ -29,6 +33,7 @@ describe("format helpers", () => {
     () => formatMs(Number.NaN),
     () => formatPercent(Number.NaN),
     () => formatWholePercent(Number.NaN),
+    () => formatAverageCount(Number.NaN),
     () => formatClock(Number.NaN),
     () => formatDateTime(Number.NaN),
   ])("does not render a non-finite metric", (format) => {

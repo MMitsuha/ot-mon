@@ -28,6 +28,23 @@ describe("dashboard API query parsing", () => {
     expect(result.ok && result.value.hours).toBe(24);
   });
 
+  test("accepts the fleet view in place of a device", () => {
+    const history = parseHistoryQuery(
+      new URLSearchParams({ device: "all", hours: "6" }),
+      0,
+    );
+    expect(history.ok && history.value.deviceIp).toBe("all");
+
+    const yesterday = parseYesterdayQuery(
+      new URLSearchParams({
+        device: "all",
+        start: "2026-07-13T00:00:00.000Z",
+        end: "2026-07-14T00:00:00.000Z",
+      }),
+    );
+    expect(yesterday.ok && yesterday.value.deviceIp).toBe("all");
+  });
+
   test("parses the 30 day history range", () => {
     const now = Date.parse("2026-07-14T12:00:00.000Z");
     const result = parseHistoryQuery(

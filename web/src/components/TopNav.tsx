@@ -1,6 +1,7 @@
 "use client";
 
 import type { MouseEvent } from "react";
+import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
 import { dashboardSearch } from "@/lib/dashboard";
 import { crossFade } from "@/lib/motion";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
@@ -9,7 +10,7 @@ import type { DeviceInfo } from "@/lib/types";
 import { ChevronDownIcon, MoonIcon, SunIcon } from "./icons";
 import styles from "./TopNav.module.css";
 
-/** Past this many devices the tabs give way to a dropdown. */
+/** Past this many tabs, including the fleet view, they give way to a dropdown. */
 const MAX_DEVICE_TABS = 4;
 
 interface TopNavProps {
@@ -49,6 +50,7 @@ export default function TopNav({
     event.preventDefault();
     onSelectDevice(ip);
   };
+  const tabCount = devices.length + (devices.length > 0 ? 1 : 0);
 
   return (
     <div className={styles.bar}>
@@ -56,7 +58,7 @@ export default function TopNav({
         <span className={styles.brand}>ot-mon</span>
 
         <div className={styles.devices}>
-          {devices.length > MAX_DEVICE_TABS ? (
+          {tabCount > MAX_DEVICE_TABS ? (
             <div className={styles.picker}>
               <span className={styles.selectWrap}>
                 <select
@@ -65,6 +67,9 @@ export default function TopNav({
                   value={deviceIp}
                   onChange={(event) => onSelectDevice(event.target.value)}
                 >
+                  {devices.length > 0 ? (
+                    <option value={ALL_DEVICES}>{ALL_DEVICES_NAME}</option>
+                  ) : null}
                   {devices.map((device) => (
                     <option key={device.device_ip} value={device.device_ip}>
                       {device.device_name} · {device.device_ip}
@@ -78,6 +83,20 @@ export default function TopNav({
             </div>
           ) : (
             <ul className={styles.tabs} aria-label="Devices">
+              {devices.length > 0 ? (
+                <li>
+                  <a
+                    className={styles.tab}
+                    href={dashboardSearch(ALL_DEVICES, hours)}
+                    aria-current={
+                      deviceIp === ALL_DEVICES ? "page" : undefined
+                    }
+                    onClick={(event) => select(event, ALL_DEVICES)}
+                  >
+                    <span>{ALL_DEVICES_NAME}</span>
+                  </a>
+                </li>
+              ) : null}
               {devices.map((device) => (
                 <li key={device.device_ip}>
                   <a

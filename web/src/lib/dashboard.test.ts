@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import {
   dashboardSearch,
   getYesterdayRange,
@@ -51,6 +52,11 @@ describe("resolveDeviceSelection", () => {
 
   test("keeps a selection that still exists", () => {
     expect(resolveDeviceSelection(devices, "10.0.0.2")).toBe("10.0.0.2");
+  });
+
+  test("keeps the fleet view even though it is not a device", () => {
+    expect(resolveDeviceSelection(devices, ALL_DEVICES)).toBe(ALL_DEVICES);
+    expect(resolveDeviceSelection([], ALL_DEVICES)).toBe(ALL_DEVICES);
   });
 
   test("falls back to the first device when a selection disappears", () => {

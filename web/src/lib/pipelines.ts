@@ -1,4 +1,5 @@
 import type { Document } from "mongodb";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import type { HistoryQuery, YesterdayQuery } from "@/lib/api";
 import {
   isoTimestamp,
@@ -17,10 +18,15 @@ const MAX_SAMPLE_SECONDS = 120;
 // The final sample has no successor; it counts for one poll interval.
 const FINAL_SAMPLE_SECONDS = 60;
 
+/** The device bound of a query, or every device for the fleet view. */
+function deviceMatch(deviceIp: string) {
+  return deviceIp === ALL_DEVICES ? { $gt: "" } : deviceIp;
+}
+
 function matchHistory({ deviceIp, startDate }: HistoryQuery) {
   return {
     $match: {
-      device_ip: deviceIp,
+      device_ip: deviceMatch(deviceIp),
       timestamp: { $gte: startDate },
     },
   };
@@ -125,47 +131,84 @@ export function devicesPipeline(devicesCollection: string): Document[] {
   ];
 }
 
-/** Bucketed average download/upload speed and the latest line counts. */
+/** The speed DTO projection shared by one device and the fleet average. */
+function speedProjection() {
+  return {
+    _id: 0,
+    timestamp: isoTimestamp("$_id"),
+    totalDownSpeed: { $round: ["$avgDown", 0] },
+    totalUpSpeed: { $round: ["$avgUp", 0] },
+    connectedLine: 1,
+    totalLine: 1,
+  };
+}
+
+/**
+ * Bucketed average download/upload speed and the latest line counts. With
+ * `deviceIp = all`, each bucket first averages a device's own samples and
+ * then averages those per-device values, so every device counts equally.
+ */
 export function speedPipeline(query: HistoryQuery): Document[] {
+  const bucketGroup = {
+    $group: {
+      _id: minuteBucket(query.intervalMinutes),
+      avgDown: { $avg: "$totalDown" },
+      avgUp: { $avg: "$totalUp" },
+      connectedLine: { $last: "$connectedline" },
+      totalLine: { $last: "$totalline" },
+    },
+  };
+
+  if (query.deviceIp === ALL_DEVICES) {
+    return [
+      matchHistory(query),
+      { $sort: { device_ip: 1, timestamp: 1 } },
+      addLineSpeedTotals(),
+      {
+        $group: {
+          _id: {
+            bucket: minuteBucket(query.intervalMinutes),
+            device: "$device_ip",
+          },
+          avgDown: { $avg: "$totalDown" },
+          avgUp: { $avg: "$totalUp" },
+          connectedLine: { $last: "$connectedline" },
+          totalLine: { $last: "$totalline" },
+        },
+      },
+      {
+        $group: {
+          _id: "$_id.bucket",
+          avgDown: { $avg: "$avgDown" },
+          avgUp: { $avg: "$avgUp" },
+          connectedLine: { $avg: "$connectedLine" },
+          totalLine: { $avg: "$totalLine" },
+        },
+      },
+      { $sort: { _id: 1 } },
+      { $project: speedProjection() },
+    ];
+  }
+
   return [
     matchHistory(query),
     { $sort: { timestamp: 1 } },
     addLineSpeedTotals(),
-    {
-      $group: {
-        _id: minuteBucket(query.intervalMinutes),
-        avgDown: { $avg: "$totalDown" },
-        avgUp: { $avg: "$totalUp" },
-        connectedLine: { $last: "$connectedline" },
-        totalLine: { $last: "$totalline" },
-      },
-    },
+    bucketGroup,
     { $sort: { _id: 1 } },
-    {
-      $project: {
-        _id: 0,
-        timestamp: isoTimestamp("$_id"),
-        totalDownSpeed: { $round: ["$avgDown", 0] },
-        totalUpSpeed: { $round: ["$avgUp", 0] },
-        connectedLine: 1,
-        totalLine: 1,
-      },
-    },
+    { $project: speedProjection() },
   ];
 }
 
-/** Traffic estimate for [start, end): each sampled speed times its duration. */
-export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
+/** How long each sample's speed counts, for one device or every device. */
+function trafficDurationStages(
+  query: YesterdayQuery,
+  fleet: boolean,
+): Document[] {
   return [
     {
-      $match: {
-        device_ip: query.deviceIp,
-        timestamp: { $gte: query.start, $lt: query.end },
-      },
-    },
-    addLineSpeedTotals(),
-    {
       $setWindowFields: {
+        ...(fleet ? { partitionBy: "$device_ip" } : {}),
         sortBy: { timestamp: 1 },
         output: {
           nextTs: { $shift: { output: "$timestamp", by: 1, default: null } },
@@ -215,6 +258,58 @@ export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
         },
       },
     },
+  ];
+}
+
+/**
+ * Traffic estimate for [start, end): each sampled speed times its duration.
+ * With `deviceIp = all`, the result is the mean per-device traffic.
+ */
+export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
+  const match = {
+    $match: {
+      device_ip: deviceMatch(query.deviceIp),
+      timestamp: { $gte: query.start, $lt: query.end },
+    },
+  };
+  const project = {
+    $project: {
+      _id: 0,
+      downBytes: { $round: ["$downBytes", 0] },
+      upBytes: { $round: ["$upBytes", 0] },
+      sampleCount: 1,
+    },
+  };
+
+  if (query.deviceIp === ALL_DEVICES) {
+    return [
+      match,
+      addLineSpeedTotals(),
+      ...trafficDurationStages(query, true),
+      {
+        $group: {
+          _id: "$device_ip",
+          downBytes: { $sum: { $multiply: ["$totalDown", "$deltaSec"] } },
+          upBytes: { $sum: { $multiply: ["$totalUp", "$deltaSec"] } },
+          sampleCount: { $sum: 1 },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          downBytes: { $avg: "$downBytes" },
+          upBytes: { $avg: "$upBytes" },
+          sampleCount: { $sum: "$sampleCount" },
+        },
+      },
+      project,
+    ];
+  }
+
+  return [
+    match,
+    addLineSpeedTotals(),
+    ...trafficDurationStages(query, false),
     {
       $group: {
         _id: null,
@@ -223,22 +318,13 @@ export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
         sampleCount: { $sum: 1 },
       },
     },
-    {
-      $project: {
-        _id: 0,
-        downBytes: { $round: ["$downBytes", 0] },
-        upBytes: { $round: ["$upBytes", 0] },
-        sampleCount: 1,
-      },
-    },
+    project,
   ];
 }
 
-/** Bucketed CPU, memory, aggregate disk capacity, and IO for one device. */
-export function hardwarePipeline(query: HistoryQuery): Document[] {
+/** Per-sample CPU, memory, disk, and IO expressions. */
+function hardwareSampleStages(): Document[] {
   return [
-    matchHistory(query),
-    { $sort: { timestamp: 1 } },
     {
       $addFields: {
         // use current usage
@@ -268,60 +354,120 @@ export function hardwarePipeline(query: HistoryQuery): Document[] {
         ioPeakTotalWrite: sumOfEntries("$_ioPeakDevices", "wkbs"),
       },
     },
-    {
-      $group: {
-        _id: minuteBucket(query.intervalMinutes),
-        cpuUsage: { $avg: "$cpuUsage" },
-        memTotal: { $last: "$memTotal" },
-        memFree: { $avg: "$memFree" },
-        diskTotal: { $last: "$diskTotal" },
-        diskUsed: { $last: "$diskUsed" },
-        ioMaxUtil: { $avg: "$ioMaxUtil" },
-        ioTotalRead: { $avg: "$ioTotalRead" },
-        ioTotalWrite: { $avg: "$ioTotalWrite" },
-        ioPeakMaxUtil: { $last: "$ioPeakMaxUtil" },
-        ioPeakTotalRead: { $last: "$ioPeakTotalRead" },
-        ioPeakTotalWrite: { $last: "$ioPeakTotalWrite" },
-      },
-    },
-    { $sort: { _id: 1 } },
-    {
-      $project: {
-        _id: 0,
-        timestamp: isoTimestamp("$_id"),
-        cpuUsage: { $round: ["$cpuUsage", 1] },
-        memTotal: 1,
-        memUsed: {
-          $round: [{ $subtract: ["$memTotal", "$memFree"] }, 0],
-        },
-        memUsedPercent: roundedPercent(
-          { $subtract: ["$memTotal", "$memFree"] },
-          "$memTotal",
-        ),
-        diskTotal: 1,
-        diskUsed: 1,
-        diskUsedPercent: roundedPercent("$diskUsed", "$diskTotal"),
-        ioMaxUtil: roundOrZero("$ioMaxUtil", 1),
-        ioTotalReadKbs: roundOrZero("$ioTotalRead", 0),
-        ioTotalWriteKbs: roundOrZero("$ioTotalWrite", 0),
-        ioPeakMaxUtil: roundOrZero("$ioPeakMaxUtil", 1),
-        ioPeakTotalReadKbs: roundOrZero("$ioPeakTotalRead", 0),
-        ioPeakTotalWriteKbs: roundOrZero("$ioPeakTotalWrite", 0),
-      },
-    },
   ];
 }
 
-/** One bucketed capacity and IO series per disk, keyed by serial number. */
+/** One bucket of samples, per device in fleet mode and for the one device otherwise. */
+function hardwareBucketGroup(bucket: unknown): Document {
+  return {
+    $group: {
+      _id: bucket,
+      cpuUsage: { $avg: "$cpuUsage" },
+      memTotal: { $last: "$memTotal" },
+      memFree: { $avg: "$memFree" },
+      diskTotal: { $last: "$diskTotal" },
+      diskUsed: { $last: "$diskUsed" },
+      ioMaxUtil: { $avg: "$ioMaxUtil" },
+      ioTotalRead: { $avg: "$ioTotalRead" },
+      ioTotalWrite: { $avg: "$ioTotalWrite" },
+      ioPeakMaxUtil: { $last: "$ioPeakMaxUtil" },
+      ioPeakTotalRead: { $last: "$ioPeakTotalRead" },
+      ioPeakTotalWrite: { $last: "$ioPeakTotalWrite" },
+    },
+  };
+}
+
+/** Averages the per-device bucket values across the fleet. */
+function hardwareFleetGroup(): Document {
+  return {
+    $group: {
+      _id: "$_id.bucket",
+      cpuUsage: { $avg: "$cpuUsage" },
+      memTotal: { $avg: "$memTotal" },
+      memFree: { $avg: "$memFree" },
+      diskTotal: { $avg: "$diskTotal" },
+      diskUsed: { $avg: "$diskUsed" },
+      ioMaxUtil: { $avg: "$ioMaxUtil" },
+      ioTotalRead: { $avg: "$ioTotalRead" },
+      ioTotalWrite: { $avg: "$ioTotalWrite" },
+      ioPeakMaxUtil: { $avg: "$ioPeakMaxUtil" },
+      ioPeakTotalRead: { $avg: "$ioPeakTotalRead" },
+      ioPeakTotalWrite: { $avg: "$ioPeakTotalWrite" },
+    },
+  };
+}
+
+/** The hardware DTO projection shared by one device and the fleet average. */
+function hardwareProjection(): Document {
+  return {
+    _id: 0,
+    timestamp: isoTimestamp("$_id"),
+    cpuUsage: { $round: ["$cpuUsage", 1] },
+    memTotal: 1,
+    memUsed: {
+      $round: [{ $subtract: ["$memTotal", "$memFree"] }, 0],
+    },
+    memUsedPercent: roundedPercent(
+      { $subtract: ["$memTotal", "$memFree"] },
+      "$memTotal",
+    ),
+    diskTotal: 1,
+    diskUsed: 1,
+    diskUsedPercent: roundedPercent("$diskUsed", "$diskTotal"),
+    ioMaxUtil: roundOrZero("$ioMaxUtil", 1),
+    ioTotalReadKbs: roundOrZero("$ioTotalRead", 0),
+    ioTotalWriteKbs: roundOrZero("$ioTotalWrite", 0),
+    ioPeakMaxUtil: roundOrZero("$ioPeakMaxUtil", 1),
+    ioPeakTotalReadKbs: roundOrZero("$ioPeakTotalRead", 0),
+    ioPeakTotalWriteKbs: roundOrZero("$ioPeakTotalWrite", 0),
+  };
+}
+
+/**
+ * Bucketed CPU, memory, aggregate disk capacity, and IO. With
+ * `deviceIp = all`, each bucket first averages a device's own samples and
+ * then averages those per-device values, so every device counts equally.
+ */
+export function hardwarePipeline(query: HistoryQuery): Document[] {
+  if (query.deviceIp === ALL_DEVICES) {
+    return [
+      matchHistory(query),
+      { $sort: { device_ip: 1, timestamp: 1 } },
+      ...hardwareSampleStages(),
+      hardwareBucketGroup({
+        bucket: minuteBucket(query.intervalMinutes),
+        device: "$device_ip",
+      }),
+      hardwareFleetGroup(),
+      { $sort: { _id: 1 } },
+      { $project: hardwareProjection() },
+    ];
+  }
+
+  return [
+    matchHistory(query),
+    { $sort: { timestamp: 1 } },
+    ...hardwareSampleStages(),
+    hardwareBucketGroup(minuteBucket(query.intervalMinutes)),
+    { $sort: { _id: 1 } },
+    { $project: hardwareProjection() },
+  ];
+}
+
+/**
+ * One bucketed capacity and IO series per disk, keyed by serial number. With
+ * `deviceIp = all`, one series averages the disks of every device.
+ */
 export function disksPipeline(query: HistoryQuery): Document[] {
   // The current IO entry (io[0]) whose serial matches the unwound disk.
   const io = (field: string) => ({
     $avg: toDoubleOrZero(`$_ioMatch.v.${field}`),
   });
+  const fleet = query.deviceIp === ALL_DEVICES;
 
-  return [
+  const base = [
     matchHistory(query),
-    { $sort: { timestamp: 1 } },
+    { $sort: fleet ? { device_ip: 1, timestamp: 1 } : { timestamp: 1 } },
     // Expand per-disk
     { $unwind: "$disk.disk_info" },
     // Match io[0] entry by SN
@@ -344,6 +490,78 @@ export function disksPipeline(query: HistoryQuery): Document[] {
         },
       },
     },
+  ];
+
+  if (fleet) {
+    return [
+      ...base,
+      {
+        $group: {
+          _id: {
+            bucket: minuteBucket(query.intervalMinutes),
+            device: "$device_ip",
+            sn: "$_diskSn",
+          },
+          total: { $last: "$disk.disk_info.total" },
+          used: { $last: "$disk.disk_info.used" },
+          rkbs: io("rkbs"),
+          wkbs: io("wkbs"),
+          rAwait: io("r_await"),
+          wAwait: io("w_await"),
+          svctm: io("svctm"),
+          util: io("util"),
+        },
+      },
+      {
+        $group: {
+          _id: "$_id.bucket",
+          total: { $avg: "$total" },
+          used: { $avg: "$used" },
+          rkbs: { $avg: "$rkbs" },
+          wkbs: { $avg: "$wkbs" },
+          rAwait: { $avg: "$rAwait" },
+          wAwait: { $avg: "$wAwait" },
+          svctm: { $avg: "$svctm" },
+          util: { $avg: "$util" },
+        },
+      },
+      { $sort: { _id: 1 } },
+      {
+        $project: {
+          _id: 0,
+          timestamp: isoTimestamp("$_id"),
+          sn: { $literal: "All disks" },
+          total: 1,
+          used: 1,
+          rkbs: { $round: ["$rkbs", 1] },
+          wkbs: { $round: ["$wkbs", 1] },
+          rAwait: { $round: ["$rAwait", 1] },
+          wAwait: { $round: ["$wAwait", 1] },
+          svctm: { $round: ["$svctm", 1] },
+          util: { $round: ["$util", 1] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $last: "$total" },
+          data: { $push: "$$ROOT" },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          sn: { $literal: "All disks" },
+          diskType: { $literal: "" },
+          total: 1,
+          data: 1,
+        },
+      },
+    ];
+  }
+
+  return [
+    ...base,
     // Group by time bucket + SN
     {
       $group: {
@@ -406,21 +624,33 @@ export function disksPipeline(query: HistoryQuery): Document[] {
 export const RELOGIN_EVENTS_LIMIT = 1000;
 
 /**
- * A device's relogin events in the range, newest first. Fetches one event
- * past `limit` so the caller can tell the response was truncated.
+ * Relogin events in the range, newest first. With `deviceIp = all` the
+ * response interleaves every device, and each event names its device;
+ * `deviceIps` narrows that view to the devices currently in the list.
+ * Fetches one event past `limit` so the caller can tell the response was
+ * truncated.
  */
 export function reloginEventsPipeline(
   query: HistoryQuery,
   limit = RELOGIN_EVENTS_LIMIT,
+  deviceIps?: readonly string[],
 ): Document[] {
   return [
-    matchHistory(query),
+    {
+      $match: {
+        device_ip: deviceIps
+          ? { $in: [...deviceIps] }
+          : deviceMatch(query.deviceIp),
+        timestamp: { $gte: query.startDate },
+      },
+    },
     { $sort: { timestamp: -1 } },
     { $limit: limit + 1 },
     {
       $project: {
         _id: 0,
         timestamp: isoTimestamp("$timestamp"),
+        device_name: { $ifNull: ["$device_name", ""] },
         tag: { $ifNull: ["$tag", ""] },
         trigger: { $ifNull: ["$trigger", ""] },
         success: { $eq: ["$success", true] },

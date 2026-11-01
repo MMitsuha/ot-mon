@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { cache } from "react";
 import Dashboard from "@/components/Dashboard";
+import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
 import {
   pageTitle,
   resolveDeviceSelection,
@@ -68,11 +69,15 @@ export async function generateMetadata({
   searchParams,
 }: HomeProps): Promise<Metadata> {
   const [query, list] = await Promise.all([searchParams, loadDevices()]);
+  const requested = deviceParam(query);
+  if (requested === ALL_DEVICES) {
+    return { title: pageTitle(ALL_DEVICES_NAME) };
+  }
   if (!list) return {};
 
   // The same device the dashboard will show.
   const devices = sortDevices(list);
-  const selected = resolveDeviceSelection(devices, deviceParam(query));
+  const selected = resolveDeviceSelection(devices, requested);
   const device = devices.find((item) => item.device_ip === selected);
   return { title: pageTitle(device?.device_name) };
 }

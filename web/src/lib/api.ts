@@ -1,3 +1,4 @@
+import { ALL_DEVICES } from "@/lib/all-devices";
 import { DeviceTargetError, parseDeviceTarget } from "@/lib/device-target";
 import { DASHBOARD_TIME_RANGES, getBucketMinutes } from "@/lib/time-range";
 
@@ -27,6 +28,9 @@ function parseDevice(
 ): ApiQueryResult<string> {
   const rawDevice = searchParams.get("device");
   if (!rawDevice) return { ok: false, error: "device is required" };
+  if (rawDevice.trim() === ALL_DEVICES) {
+    return { ok: true, value: ALL_DEVICES };
+  }
 
   try {
     return { ok: true, value: parseDeviceTarget(rawDevice).deviceIp };

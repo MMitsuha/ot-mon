@@ -7,6 +7,7 @@ import {
   useDevices,
   useLoginRedirect,
 } from "@/hooks/use-dashboard-data";
+import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
 import { buildChart, type SeriesSpec } from "@/lib/chart";
 import {
   dashboardSearch,
@@ -19,6 +20,7 @@ import {
   type DiskSeriesKey,
 } from "@/lib/disk-charts";
 import {
+  formatAverageCount,
   formatBytes,
   formatClock,
   formatKbps,
@@ -123,12 +125,15 @@ export default function Dashboard({
 
   const fleet = useDevices(initialDevices);
   const devices = fleet.devices;
-  // A device from the URL loads right away; the list only overrides it once
-  // it arrives without that device.
+  // The fleet view is always selectable; a device from the URL loads right
+  // away, and the list only overrides it once it arrives without that device.
   const deviceIp = devices
     ? resolveDeviceSelection(devices, selection)
     : selection;
-  const device = devices?.find((item) => item.device_ip === deviceIp);
+  const allDevices = deviceIp === ALL_DEVICES;
+  const device = allDevices
+    ? undefined
+    : devices?.find((item) => item.device_ip === deviceIp);
 
   const data = useDeviceData(deviceIp, hours);
   const error = fleet.error ?? data.error;
@@ -142,7 +147,8 @@ export default function Dashboard({
     }
   }, [deviceIp, hours]);
 
-  const deviceName = device?.device_name;
+  const deviceName =
+    device?.device_name ?? (allDevices ? ALL_DEVICES_NAME : undefined);
   useEffect(() => {
     document.title = pageTitle(deviceName);
   }, [deviceName]);
@@ -258,7 +264,9 @@ export default function Dashboard({
       sub:
         latestSpeed &&
         `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalDownSpeed))}`,
-      note: yesterday && `Yesterday ${formatBytes(yesterday.downBytes)}`,
+      note:
+        yesterday &&
+        `${allDevices ? "Avg yesterday" : "Yesterday"} ${formatBytes(yesterday.downBytes)}`,
     },
     {
       label: "Upload",
@@ -266,13 +274,15 @@ export default function Dashboard({
       sub:
         latestSpeed &&
         `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalUpSpeed))}`,
-      note: yesterday && `Yesterday ${formatBytes(yesterday.upBytes)}`,
+      note:
+        yesterday &&
+        `${allDevices ? "Avg yesterday" : "Yesterday"} ${formatBytes(yesterday.upBytes)}`,
     },
     {
       label: "Lines",
-      value: latestSpeed && String(latestSpeed.connectedLine),
-      unit: latestSpeed && `/ ${latestSpeed.totalLine}`,
-      sub: "Connected / Total",
+      value: latestSpeed && formatAverageCount(latestSpeed.connectedLine),
+      unit: latestSpeed && `/ ${formatAverageCount(latestSpeed.totalLine)}`,
+      sub: allDevices ? "Average per device" : "Connected / Total",
     },
     {
       label: "CPU",
@@ -294,6 +304,9 @@ export default function Dashboard({
   // the previous device stays dimmed below until this one loads. A snapshot
   // of the previous range still does: line status does not depend on it.
   const details: string[] = [];
+  if (allDevices && devices) {
+    details.push(`${devices.length} devices`);
+  }
   if (speed?.device === deviceIp) {
     if (latestSpeed) {
       const bucketMs = getBucketMinutes(speed.query.hours) * 60_000;
@@ -301,10 +314,13 @@ export default function Dashboard({
         timeOf(latestSpeed) + bucketMs,
         speed.fetchedAt,
       );
+      const lines = `${formatAverageCount(latestSpeed.connectedLine)} of ${formatAverageCount(latestSpeed.totalLine)} lines connected`;
       details.push(
         speed.fetchedAt - bucketEnd > STATUS_GRACE_MS
           ? `No line status since ${formatClock(bucketEnd)}`
-          : `${latestSpeed.connectedLine} of ${latestSpeed.totalLine} lines connected`,
+          : allDevices
+            ? `${lines} on average`
+            : lines,
       );
     } else {
       details.push("No line status in range");
@@ -400,7 +416,11 @@ export default function Dashboard({
               model={speedModel}
               loading={data.speed.loading}
               dimmed={held(data.speed)}
-              context={[deviceName, deviceIp, rangeLabel(hours)]
+              context={[
+                deviceName,
+                allDevices ? "average per device" : deviceIp,
+                rangeLabel(hours),
+              ]
                 .filter(Boolean)
                 .join(" · ")}
               download={latestDownload}
@@ -436,12 +456,14 @@ export default function Dashboard({
               disks={diskViews}
               shown={diskSeries}
               onToggle={toggleDiskSeries}
+              allDevices={allDevices}
               dimmed={held(data.disks)}
             />
             <EventsSection
               response={events?.payload}
               view={events ? `${events.device}|${events.query.hours}` : ""}
               rangeLabel={rangeLabel(events?.query.hours ?? hours)}
+              allDevices={allDevices}
               dry={device?.dry ?? false}
               disable={device?.disable ?? false}
               dimmed={held(data.events)}

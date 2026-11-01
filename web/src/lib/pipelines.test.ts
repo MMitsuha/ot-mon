@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Document } from "mongodb";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import type { HistoryQuery, YesterdayQuery } from "@/lib/api";
 import {
   devicesPipeline,
@@ -83,6 +84,7 @@ const DEVICE_FIELDS: Record<keyof DeviceInfo, true> = {
 };
 const RELOGIN_EVENT_FIELDS: Record<keyof ReloginEvent, true> = {
   timestamp: true,
+  device_name: true,
   tag: true,
   trigger: true,
   success: true,
@@ -177,6 +179,116 @@ describe("history pipelines", () => {
       fieldSet({ ...DISK_POINT_FIELDS, diskType: true }),
     );
     expect(projectedFields(series)).toEqual(fieldSet(DISK_SERIES_FIELDS));
+  });
+});
+
+describe("fleet pipelines", () => {
+  const FLEET_HISTORY: HistoryQuery = { ...HISTORY, deviceIp: ALL_DEVICES };
+  const FLEET_YESTERDAY: YesterdayQuery = {
+    ...YESTERDAY,
+    deviceIp: ALL_DEVICES,
+  };
+  const bucket = {
+    $dateTrunc: { date: "$timestamp", unit: "minute", binSize: 2 },
+  };
+
+  test("match every device", () => {
+    const match = {
+      $match: {
+        device_ip: { $gt: "" },
+        timestamp: { $gte: HISTORY.startDate },
+      },
+    };
+    for (const build of [
+      speedPipeline,
+      hardwarePipeline,
+      disksPipeline,
+      reloginEventsPipeline,
+    ]) {
+      expect(build(FLEET_HISTORY)[0]).toEqual(match);
+    }
+    expect(yesterdayTotalPipeline(FLEET_YESTERDAY)[0]).toEqual({
+      $match: {
+        device_ip: { $gt: "" },
+        timestamp: { $gte: YESTERDAY.start, $lt: YESTERDAY.end },
+      },
+    });
+  });
+
+  test("averages speed per device before averaging devices", () => {
+    const pipeline = speedPipeline(FLEET_HISTORY);
+    const [perDevice, fleetGroup] = stages(pipeline, "$group");
+    expect(perDevice._id).toEqual({ bucket, device: "$device_ip" });
+    expect(fleetGroup).toEqual({
+      _id: "$_id.bucket",
+      avgDown: { $avg: "$avgDown" },
+      avgUp: { $avg: "$avgUp" },
+      connectedLine: { $avg: "$connectedLine" },
+      totalLine: { $avg: "$totalLine" },
+    });
+    const [project] = stages(pipeline, "$project");
+    expect(projectedFields(project)).toEqual(fieldSet(SPEED_FIELDS));
+  });
+
+  test("averages hardware per device before averaging devices", () => {
+    const pipeline = hardwarePipeline(FLEET_HISTORY);
+    const [perDevice, fleetGroup] = stages(pipeline, "$group");
+    expect(perDevice._id).toEqual({ bucket, device: "$device_ip" });
+    expect(fleetGroup._id).toBe("$_id.bucket");
+    expect(fleetGroup.cpuUsage).toEqual({ $avg: "$cpuUsage" });
+    expect(fleetGroup.memTotal).toEqual({ $avg: "$memTotal" });
+    const [project] = stages(pipeline, "$project");
+    expect(projectedFields(project)).toEqual(fieldSet(HARDWARE_FIELDS));
+  });
+
+  test("averages every disk into one series", () => {
+    const pipeline = disksPipeline(FLEET_HISTORY);
+    const [perDevice, fleetGroup] = stages(pipeline, "$group");
+    expect(perDevice._id).toEqual({
+      bucket,
+      device: "$device_ip",
+      sn: "$_diskSn",
+    });
+    expect(fleetGroup._id).toBe("$_id.bucket");
+    expect(fleetGroup.total).toEqual({ $avg: "$total" });
+    const [, series] = stages(pipeline, "$project");
+    expect(series).toEqual({
+      _id: 0,
+      sn: { $literal: "All disks" },
+      diskType: { $literal: "" },
+      total: 1,
+      data: 1,
+    });
+  });
+
+  test("averages yesterday's traffic per device", () => {
+    const pipeline = yesterdayTotalPipeline(FLEET_YESTERDAY);
+    const [window] = stages(pipeline, "$setWindowFields");
+    expect(window.partitionBy).toBe("$device_ip");
+    const [perDevice, fleetGroup] = stages(pipeline, "$group");
+    expect(perDevice._id).toBe("$device_ip");
+    expect(fleetGroup).toEqual({
+      _id: null,
+      downBytes: { $avg: "$downBytes" },
+      upBytes: { $avg: "$upBytes" },
+      sampleCount: { $sum: "$sampleCount" },
+    });
+  });
+
+  test("names the device on each fleet event", () => {
+    const [project] = stages(reloginEventsPipeline(FLEET_HISTORY), "$project");
+    expect(project.device_name).toEqual({ $ifNull: ["$device_name", ""] });
+  });
+
+  test("narrows fleet events to the devices in the current list", () => {
+    const [match] = stages(
+      reloginEventsPipeline(FLEET_HISTORY, 10, ["10.0.0.1"]),
+      "$match",
+    );
+    expect(match).toEqual({
+      device_ip: { $in: ["10.0.0.1"] },
+      timestamp: { $gte: FLEET_HISTORY.startDate },
+    });
   });
 });
 
