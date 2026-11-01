@@ -2,6 +2,7 @@
 
 import type { MouseEvent } from "react";
 import { dashboardSearch } from "@/lib/dashboard";
+import { crossFade } from "@/lib/motion";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
 import type { DashboardHours } from "@/lib/time-range";
 import type { DeviceInfo } from "@/lib/types";
@@ -23,12 +24,15 @@ interface TopNavProps {
 function toggleTheme() {
   const root = document.documentElement;
   const theme = root.dataset.theme === "dark" ? "light" : "dark";
-  root.dataset.theme = theme;
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Without storage the choice lasts until the page reloads.
-  }
+  // Every color on the page changes at once, so cross-fade the snapshot.
+  crossFade(() => {
+    root.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Without storage the choice lasts until the page reloads.
+    }
+  });
 }
 
 export default function TopNav({

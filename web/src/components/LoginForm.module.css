@@ -12,6 +12,15 @@
   padding: 32px 28px 24px;
   border: 1px solid var(--color-divider);
   border-radius: var(--radius-lg);
+  animation: card-in var(--motion-page) var(--ease-out) backwards;
+}
+
+/* The page's only content settles in; nothing else competes with it. */
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
 }
 
 .kicker {
@@ -49,6 +58,14 @@
   margin: 0;
   font-size: 13.5px;
   color: var(--color-accent-700);
+  animation: error-in var(--motion-base) var(--ease-out) backwards;
+}
+
+@keyframes error-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
 }
 
 .footnote {

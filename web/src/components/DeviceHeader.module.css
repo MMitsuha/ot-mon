@@ -28,6 +28,15 @@
   line-height: 1;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
+  /* A newly chosen device arrives rather than replacing the old one mid-word. */
+  animation: name-in var(--motion-slow) var(--ease-out) backwards;
+}
+
+@keyframes name-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 
 /* Keeps its line while empty, so the page below never jumps. */

@@ -61,7 +61,9 @@ export default function DeviceHeader({
         <span className={styles.kicker}>
           {deviceIp ? `Device · ${deviceIp}` : "Device"}
         </span>
-        <h1 className={styles.name}>{deviceName || deviceIp || " "}</h1>
+        <h1 key={deviceIp} className={styles.name}>
+          {deviceName || deviceIp || " "}
+        </h1>
         <p className={styles.status}>
           {details.map((detail, index) => (
             <Fragment key={detail}>

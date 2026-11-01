@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ChartModel } from "@/lib/chart";
+import { prefersReducedMotion } from "@/lib/motion";
 import type { DashboardHours } from "@/lib/time-range";
 import { RangeControl } from "./DeviceHeader";
 import { CollapseIcon, ExpandIcon } from "./icons";
@@ -9,6 +10,9 @@ import Legend from "./Legend";
 import TimeChart from "./TimeChart";
 import section from "./Section.module.css";
 import styles from "./SpeedSection.module.css";
+
+/** Matches the dialog's exit transition in SpeedSection.module.css. */
+const EXIT_MS = 220;
 
 const LEGEND = [
   { label: "Download", kind: "ink" },
@@ -84,13 +88,30 @@ function SpeedFullscreen({
 }: SpeedSectionProps & { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const exit = useRef<HTMLButtonElement>(null);
+  const leaving = useRef(false);
+  const exitTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
     // Unmounting removes the dialog, which also takes it out of the modal
     // layer, so there is nothing to undo here.
     if (!dialog.current?.open) dialog.current?.showModal();
     exit.current?.focus();
+    return () => clearTimeout(exitTimer.current);
   }, []);
+
+  // Escape and the exit button fade the dialog out before closing it; the
+  // element cannot animate once React has unmounted it.
+  const requestClose = () => {
+    const element = dialog.current;
+    if (!element || leaving.current) return;
+    leaving.current = true;
+    if (prefersReducedMotion()) {
+      element.close();
+      return;
+    }
+    element.dataset.closing = "";
+    exitTimer.current = setTimeout(() => element.close(), EXIT_MS);
+  };
 
   return (
     // Exit and Escape both close the dialog natively, which fires onClose.
@@ -98,6 +119,11 @@ function SpeedFullscreen({
       ref={dialog}
       className={styles.dialog}
       aria-labelledby="speed-fullscreen-title"
+      onCancel={(event) => {
+        // Escape: dismiss with the same fade as the button.
+        event.preventDefault();
+        requestClose();
+      }}
       onClose={(event) => {
         // A close event can arrive after the dialog was opened again.
         if (!event.currentTarget.open) onClose();
@@ -129,7 +155,7 @@ function SpeedFullscreen({
             type="button"
             className="btn btn-secondary"
             aria-label="Exit fullscreen"
-            onClick={() => dialog.current?.close()}
+            onClick={requestClose}
           >
             <CollapseIcon />
             Exit

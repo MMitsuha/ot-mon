@@ -58,6 +58,20 @@
    * Quicker loads swap the figures in place, without dimming or a notice.
    */
   --wait-delay: 500ms;
+
+  /*
+   * Motion: a printed page coming to rest. Things rise a few pixels and fade
+   * in; nothing bounces, spins or overshoots, and a refresh never moves the
+   * layout. Components may substitute their own durations, not their own
+   * character.
+   */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-fast: 120ms;
+  --motion-base: 220ms;
+  --motion-slow: 420ms;
+  --motion-page: 640ms;
+  /* A chart is redrawn once, not on every refresh: slow enough to read. */
+  --motion-chart: 900ms;
 }
 
 :root[data-theme="dark"] {
@@ -135,6 +149,7 @@ p {
 a {
   color: var(--color-accent);
   text-underline-offset: 3px;
+  transition: color var(--motion-fast) ease;
 }
 
 a:hover {
@@ -183,10 +198,20 @@ a:hover {
   border: 1px solid transparent;
   padding: var(--space-2) calc(var(--space-3) * 1.2);
   border-radius: var(--radius-md);
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-out);
 }
 
 .btn svg {
   display: block;
+}
+
+/* A press reads as a press: a hair lower, not smaller. */
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .btn:disabled {
@@ -261,6 +286,9 @@ a:hover {
   background: transparent;
   border: 1px solid var(--color-divider);
   border-radius: var(--radius-md);
+  transition:
+    border-color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease;
 }
 
 .input:hover {
@@ -292,6 +320,10 @@ a:hover {
   font-size: 13px;
   cursor: pointer;
   font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    box-shadow var(--motion-base) var(--ease-out);
 }
 
 .seg-opt input {
@@ -369,6 +401,10 @@ a:hover {
   border-bottom: 1px solid var(--color-divider);
 }
 
+.table tbody tr {
+  transition: background-color var(--motion-fast) ease;
+}
+
 .table tbody tr:hover {
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
@@ -376,4 +412,35 @@ a:hover {
 /* The page behind a full-screen dialog stays put. */
 html:has(dialog[open]) {
   overflow: hidden;
+}
+
+/*
+ * The theme toggle changes every color at once; a view transition turns that
+ * snap into a cross-fade where the browser supports it.
+ */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--motion-base);
+  animation-timing-function: var(--ease-out);
+}
+
+/*
+ * Motion is a garnish, never information: with it off, everything appears in
+ * place. The duration stays non-zero so animation events still fire.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0s !important;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
+  }
 }

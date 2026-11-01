@@ -214,6 +214,8 @@ export default function TimeChart({
           ))}
 
           <svg
+            /* Remounted when the series set changes, so the wipe replays. */
+            key={model.series.map((series) => series.label).join("|")}
             className={styles.svg}
             viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
             preserveAspectRatio="none"

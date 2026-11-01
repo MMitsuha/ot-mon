@@ -43,6 +43,9 @@
   color: inherit;
   font-size: 14px;
   text-decoration: none;
+  transition:
+    color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
 }
 
 /* Quieter until hovered or chosen, like the rest. */

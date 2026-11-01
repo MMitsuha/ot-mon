@@ -30,7 +30,8 @@ export default function StatFigures({
         return (
           <div key={figure.label} className={styles.figure}>
             <span className={styles.label}>{figure.label}</span>
-            <div className={styles.value}>
+            {/* Keyed by value, so a refresh lets the new reading rise in. */}
+            <div key={figure.value ?? ""} className={styles.value}>
               <span className={styles.number}>{metric?.value ?? "–"}</span>
               {metric ? (
                 <span className={styles.unit}>

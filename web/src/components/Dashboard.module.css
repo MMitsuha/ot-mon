@@ -11,6 +11,47 @@
   gap: 56px;
 }
 
+/*
+ * The page settles top to bottom once, on load: each block rises into place a
+ * beat after the one above it. `backwards` (not `both`) matters: the filled-in
+ * end state would otherwise win over the dimming of a section that is waiting
+ * for new figures.
+ */
+.main > * {
+  animation: rise-in var(--motion-page) var(--ease-out) backwards;
+}
+
+.main > :nth-child(2) {
+  animation-delay: 40ms;
+}
+
+.main > :nth-child(3) {
+  animation-delay: 80ms;
+}
+
+.main > :nth-child(4) {
+  animation-delay: 120ms;
+}
+
+.main > :nth-child(5) {
+  animation-delay: 160ms;
+}
+
+.main > :nth-child(6) {
+  animation-delay: 200ms;
+}
+
+.main > :nth-child(7) {
+  animation-delay: 240ms;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
 .noDevices h1 {
   margin: 0 0 12px;
   font-size: 60px;

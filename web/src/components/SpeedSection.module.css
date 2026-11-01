@@ -17,16 +17,58 @@
   border: 0;
   background: var(--color-bg);
   color: var(--color-text);
+  opacity: 0;
+  transform: translateY(10px);
+  transition:
+    opacity var(--motion-base) var(--ease-out),
+    transform var(--motion-base) var(--ease-out),
+    overlay var(--motion-base) allow-discrete,
+    display var(--motion-base) allow-discrete;
 }
 
 .dialog[open] {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  opacity: 1;
+  transform: none;
+}
+
+/* The frame the entry starts from; without it, display:none jumps in. */
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* Set for the length of the exit, just before the dialog closes for real. */
+.dialog[data-closing] {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 .dialog::backdrop {
   background: var(--color-bg);
+  opacity: 0;
+  transition:
+    opacity var(--motion-base) var(--ease-out),
+    overlay var(--motion-base) allow-discrete,
+    display var(--motion-base) allow-discrete;
+}
+
+.dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  .dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+.dialog[data-closing]::backdrop {
+  opacity: 0;
 }
 
 .head {

@@ -37,6 +37,15 @@
   font-variant-numeric: lining-nums proportional-nums;
   line-height: 1.05;
   white-space: nowrap;
+  animation: figure-in var(--motion-slow) var(--ease-out) backwards;
+}
+
+/* A new reading rises a few pixels; the layout under it never moves. */
+@keyframes figure-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.14em);
+  }
 }
 
 .number {

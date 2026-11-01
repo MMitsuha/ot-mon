@@ -78,6 +78,18 @@
   display: block;
   height: 100%;
   background: var(--color-accent);
+  transform-origin: left center;
+  /* Drawn from the left when it first appears, then follows new readings. */
+  animation: meter-grow 700ms var(--ease-out) backwards;
+  transition:
+    width var(--motion-slow) var(--ease-out),
+    background-color var(--motion-fast) ease;
+}
+
+@keyframes meter-grow {
+  from {
+    transform: scaleX(0);
+  }
 }
 
 .meterFill[data-full] {

@@ -9,6 +9,14 @@
   color: var(--color-accent-700);
   /* Sits closer to the header it qualifies than the page's section gap. */
   margin-bottom: -24px;
+  animation: banner-in var(--motion-base) var(--ease-out) backwards;
+}
+
+@keyframes banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .banner > svg {
