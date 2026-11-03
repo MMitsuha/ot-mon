@@ -32,6 +32,21 @@ function matchHistory({ deviceIp, startDate }: HistoryQuery) {
   };
 }
 
+/**
+ * Fleet samples, in two matches on purpose: the timestamp TTL index bounds
+ * the scan and supplies the order, while the device filter removes malformed
+ * records. Combining them lets the planner choose the leading (device_ip,
+ * timestamp) index instead, which scans every retained sample and needs a
+ * blocking sort before the groups can take $last.
+ */
+function fleetHistoryStages(query: HistoryQuery): Document[] {
+  return [
+    { $match: { timestamp: { $gte: query.startDate } } },
+    { $match: { device_ip: { $gt: "" } } },
+    { $sort: { timestamp: 1 } },
+  ];
+}
+
 /** Totals the per-line speeds of each pppoe_status sample. */
 function addLineSpeedTotals() {
   return {
@@ -161,8 +176,7 @@ export function speedPipeline(query: HistoryQuery): Document[] {
 
   if (query.deviceIp === ALL_DEVICES) {
     return [
-      matchHistory(query),
-      { $sort: { device_ip: 1, timestamp: 1 } },
+      ...fleetHistoryStages(query),
       addLineSpeedTotals(),
       {
         $group: {
@@ -266,12 +280,16 @@ function trafficDurationStages(
  * With `deviceIp = all`, the result is the mean per-device traffic.
  */
 export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
-  const match = {
-    $match: {
-      device_ip: deviceMatch(query.deviceIp),
-      timestamp: { $gte: query.start, $lt: query.end },
-    },
-  };
+  const range = { $gte: query.start, $lt: query.end };
+  const match =
+    query.deviceIp === ALL_DEVICES
+      ? [
+          // Separate matches, as in fleetHistoryStages, so the timestamp
+          // index bounds the scan instead of the leading device_ip index.
+          { $match: { timestamp: range } },
+          { $match: { device_ip: { $gt: "" } } },
+        ]
+      : [{ $match: { device_ip: query.deviceIp, timestamp: range } }];
   const project = {
     $project: {
       _id: 0,
@@ -283,7 +301,7 @@ export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
 
   if (query.deviceIp === ALL_DEVICES) {
     return [
-      match,
+      ...match,
       addLineSpeedTotals(),
       ...trafficDurationStages(query, true),
       {
@@ -307,7 +325,7 @@ export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
   }
 
   return [
-    match,
+    ...match,
     addLineSpeedTotals(),
     ...trafficDurationStages(query, false),
     {
@@ -431,8 +449,7 @@ function hardwareProjection(): Document {
 export function hardwarePipeline(query: HistoryQuery): Document[] {
   if (query.deviceIp === ALL_DEVICES) {
     return [
-      matchHistory(query),
-      { $sort: { device_ip: 1, timestamp: 1 } },
+      ...fleetHistoryStages(query),
       ...hardwareSampleStages(),
       hardwareBucketGroup({
         bucket: minuteBucket(query.intervalMinutes),
@@ -466,8 +483,9 @@ export function disksPipeline(query: HistoryQuery): Document[] {
   const fleet = query.deviceIp === ALL_DEVICES;
 
   const base = [
-    matchHistory(query),
-    { $sort: fleet ? { device_ip: 1, timestamp: 1 } : { timestamp: 1 } },
+    ...(fleet
+      ? fleetHistoryStages(query)
+      : [matchHistory(query), { $sort: { timestamp: 1 } }]),
     // Expand per-disk
     { $unwind: "$disk.disk_info" },
     // Match io[0] entry by SN

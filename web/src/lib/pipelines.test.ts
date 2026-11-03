@@ -192,25 +192,28 @@ describe("fleet pipelines", () => {
     $dateTrunc: { date: "$timestamp", unit: "minute", binSize: 2 },
   };
 
-  test("match every device", () => {
-    const match = {
-      $match: {
-        device_ip: { $gt: "" },
-        timestamp: { $gte: HISTORY.startDate },
-      },
-    };
-    for (const build of [
-      speedPipeline,
-      hardwarePipeline,
-      disksPipeline,
-      reloginEventsPipeline,
-    ]) {
-      expect(build(FLEET_HISTORY)[0]).toEqual(match);
+  test("scan the fleet through the timestamp index, not every retained sample", () => {
+    for (const build of [speedPipeline, hardwarePipeline, disksPipeline]) {
+      const pipeline = build(FLEET_HISTORY);
+      expect(pipeline[0]).toEqual({
+        $match: { timestamp: { $gte: HISTORY.startDate } },
+      });
+      expect(pipeline[1]).toEqual({ $match: { device_ip: { $gt: "" } } });
+      // This order is what the timestamp index supplies; sorting by device_ip
+      // first would force a blocking sort of the whole retention window.
+      expect(pipeline[2]).toEqual({ $sort: { timestamp: 1 } });
     }
-    expect(yesterdayTotalPipeline(FLEET_YESTERDAY)[0]).toEqual({
+
+    const yesterday = yesterdayTotalPipeline(FLEET_YESTERDAY);
+    expect(yesterday[0]).toEqual({
+      $match: { timestamp: { $gte: YESTERDAY.start, $lt: YESTERDAY.end } },
+    });
+    expect(yesterday[1]).toEqual({ $match: { device_ip: { $gt: "" } } });
+
+    expect(reloginEventsPipeline(FLEET_HISTORY)[0]).toEqual({
       $match: {
         device_ip: { $gt: "" },
-        timestamp: { $gte: YESTERDAY.start, $lt: YESTERDAY.end },
+        timestamp: { $gte: FLEET_HISTORY.startDate },
       },
     });
   });
