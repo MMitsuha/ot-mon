@@ -27,6 +27,15 @@ pub struct MonitorConfig {
     /// 连续检测到断线多少次后才触发重拨（防止网络波动误触发）
     #[serde(default = "default_disconnect_threshold")]
     pub disconnect_threshold: u32,
+    /// 同一设备在 `relogin_window_secs` 内最多自动重拨 (断线重拨、每日重拨) 多少次;
+    /// 达到后暂停该设备的自动重拨 `relogin_cooldown_secs` 秒。省略则不限制。
+    /// 手动重拨既不计数, 也不受冷却限制。
+    #[serde(default)]
+    pub relogin_limit: Option<u32>,
+    #[serde(default = "default_relogin_window")]
+    pub relogin_window_secs: u64,
+    #[serde(default = "default_relogin_cooldown")]
+    pub relogin_cooldown_secs: u64,
 }
 
 impl Default for MonitorConfig {
@@ -36,6 +45,9 @@ impl Default for MonitorConfig {
             daily_relogin_time: None,
             log_level: default_log_level(),
             disconnect_threshold: default_disconnect_threshold(),
+            relogin_limit: None,
+            relogin_window_secs: default_relogin_window(),
+            relogin_cooldown_secs: default_relogin_cooldown(),
         }
     }
 }
@@ -115,6 +127,14 @@ fn default_disconnect_threshold() -> u32 {
     1
 }
 
+fn default_relogin_window() -> u64 {
+    60 * 60
+}
+
+fn default_relogin_cooldown() -> u64 {
+    60 * 60
+}
+
 fn default_poll_interval() -> u64 {
     60
 }
@@ -185,6 +205,15 @@ impl MonitorConfig {
         }
         if self.disconnect_threshold == 0 {
             anyhow::bail!("monitor.disconnect_threshold 必须大于 0");
+        }
+        if self.relogin_limit == Some(0) {
+            anyhow::bail!("monitor.relogin_limit 配置后必须大于 0");
+        }
+        if self.relogin_window_secs == 0 {
+            anyhow::bail!("monitor.relogin_window_secs 必须大于 0");
+        }
+        if self.relogin_cooldown_secs == 0 {
+            anyhow::bail!("monitor.relogin_cooldown_secs 必须大于 0");
         }
         if let Some(time) = self.daily_relogin_time.as_deref() {
             daily_relogin_cron(time)
@@ -340,6 +369,43 @@ mod tests {
                 .to_string()
                 .contains("disconnect_threshold")
         );
+    }
+
+    #[test]
+    fn relogin_cooldown_is_off_unless_a_limit_is_set() {
+        let config = MonitorConfig::default();
+        assert_eq!(config.relogin_limit, None);
+        assert_eq!(config.relogin_window_secs, 3600);
+        assert_eq!(config.relogin_cooldown_secs, 3600);
+
+        let config: MonitorConfig = toml::from_str(
+            "relogin_limit = 5\nrelogin_window_secs = 1800\nrelogin_cooldown_secs = 7200",
+        )
+        .unwrap();
+        assert_eq!(config.relogin_limit, Some(5));
+        assert_eq!(config.relogin_window_secs, 1800);
+        assert_eq!(config.relogin_cooldown_secs, 7200);
+    }
+
+    #[test]
+    fn config_rejects_zero_relogin_cooldown_settings() {
+        let mut config = valid_config();
+        config.monitor.relogin_limit = Some(1);
+        config.validate().unwrap();
+
+        let rejection = |config: Config| config.validate().unwrap_err().to_string();
+
+        let mut config = valid_config();
+        config.monitor.relogin_limit = Some(0);
+        assert!(rejection(config).contains("relogin_limit"));
+
+        let mut config = valid_config();
+        config.monitor.relogin_window_secs = 0;
+        assert!(rejection(config).contains("relogin_window_secs"));
+
+        let mut config = valid_config();
+        config.monitor.relogin_cooldown_secs = 0;
+        assert!(rejection(config).contains("relogin_cooldown_secs"));
     }
 
     #[test]

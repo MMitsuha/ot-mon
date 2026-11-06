@@ -3,6 +3,11 @@ poll_interval_secs = 60         # 轮询间隔（秒）
 daily_relogin_time = "04:00"    # daemon 本地时区的每日重拨时间 (HH:MM)，省略可禁用
 log_level = "info"
 disconnect_threshold = 3        # 连续检测到断线多少次后才触发重拨（防止网络波动）
+# 重拨冷却: 同一设备在 relogin_window_secs 内自动重拨 (断线重拨、每日重拨) 达到 relogin_limit 次后,
+# 暂停该设备的自动重拨 relogin_cooldown_secs 秒。省略 relogin_limit 则不限制。手动重拨不计数也不受限制。
+relogin_limit = 5
+relogin_window_secs = 3600      # 统计窗口（秒），默认 3600
+relogin_cooldown_secs = 3600    # 暂停时长（秒），默认 3600
 
 [srun]
 url = "http://192.168.1.100:3000"   # srun-auto-dial 地址

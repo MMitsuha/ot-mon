@@ -9,6 +9,9 @@ pub enum NotifyMessage {
     LineDisconnected {
         device_name: String,
         lines: Vec<DisconnectedLine>,
+        /// Set when the device is in cooldown, so the lines are not relogged:
+        /// the time left before its automatic relogins resume.
+        cooldown_remaining: Option<Duration>,
     },
     ReloginComplete {
         summary: ReloginSummary,

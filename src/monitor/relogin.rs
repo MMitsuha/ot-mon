@@ -4,8 +4,11 @@ use crate::context::AppContext;
 use crate::crypto;
 use crate::db::models::ReloginEventDoc;
 use crate::error::{OtMonError, Result};
+use crate::monitor::cooldown::CooldownPolicy;
+use crate::notify::messages::format_duration;
 use bson::DateTime;
 use std::collections::HashSet;
+use std::time::Duration;
 
 /// Extra srun-auto-dial batches allowed when a batch comes back short.
 const LOGIN_RETRIES: u32 = 3;
@@ -18,6 +21,9 @@ pub struct ReloginSummary {
     pub failed_logins: usize,
     pub config_uploaded: bool,
     pub error: Option<ReloginError>,
+    /// Set when this relogin reached the device's automatic relogin limit, so
+    /// the device's automatic relogins are now paused under this policy.
+    pub started_cooldown: Option<CooldownPolicy>,
 }
 
 /// The step at which a relogin stopped, with the underlying error. `Display`
@@ -28,6 +34,9 @@ pub enum ReloginError {
     Disabled,
     #[error("设备配置为 dry 模式")]
     Dry,
+    /// An automatic relogin of a device whose automatic relogins are paused.
+    #[error("自动重拨冷却中，剩余 {}", format_duration(*.remaining))]
+    CoolingDown { remaining: Duration },
     #[error("设备没有线路")]
     NoLines,
     #[error("获取状态失败: {0}")]
@@ -47,11 +56,22 @@ impl ReloginSummary {
         self.is_noop() || (self.config_uploaded && self.failed_logins == 0 && self.error.is_none())
     }
 
+    /// Time left in the cooldown that kept this relogin from running, if one did.
+    pub fn cooldown_remaining(&self) -> Option<Duration> {
+        match self.error {
+            Some(ReloginError::CoolingDown { remaining }) => Some(remaining),
+            _ => None,
+        }
+    }
+
     /// Status emoji shared by the Telegram summary and the log: ℹ️ nothing to
-    /// do, ✅ success, ⚠️ uploaded with problems, ❌ not uploaded.
+    /// do, ⏸️ paused by the cooldown, ✅ success, ⚠️ uploaded with problems,
+    /// ❌ not uploaded.
     pub fn status_icon(&self) -> &'static str {
         if self.is_noop() {
             "ℹ️"
+        } else if self.cooldown_remaining().is_some() {
+            "⏸️"
         } else if self.is_successful() {
             "✅"
         } else if self.config_uploaded {
@@ -75,6 +95,7 @@ impl ReloginSummary {
             failed_logins,
             config_uploaded: false,
             error,
+            started_cooldown: None,
         }
     }
 
@@ -94,6 +115,7 @@ impl ReloginSummary {
             failed_logins,
             config_uploaded,
             error: upload_error.map(ReloginError::Upload),
+            started_cooldown: None,
         }
     }
 }
@@ -106,6 +128,12 @@ pub enum ReloginTrigger {
 }
 
 impl ReloginTrigger {
+    /// Whether the daemon started this relogin on its own. Only those count
+    /// toward the relogin limit and wait out a cooldown.
+    pub fn is_automatic(self) -> bool {
+        matches!(self, Self::AutoDisconnect | Self::DailySchedule)
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::AutoDisconnect => "auto_disconnect",
@@ -145,7 +173,9 @@ impl ReloginScope<'_> {
 
 /// Replaces the MACs of the lines in `scope`: logs in fresh random MACs
 /// through srun-auto-dial, uploads the new line configuration to the device
-/// and records one event per replaced line.
+/// and records one event per replaced line. An automatic relogin of a device
+/// in cooldown is refused; any other that goes on to log in counts toward the
+/// relogin limit.
 pub async fn relogin_device(
     app: &AppContext,
     device: &DeviceConfig,
@@ -170,6 +200,21 @@ pub async fn relogin_device(
     }
 
     let workflow_guard = app.srun.lock_relogin_workflow().await;
+    // Checked under the workflow lock: the relogin this one waited for may
+    // just have started a cooldown.
+    if trigger.is_automatic()
+        && let Some(remaining) = app.relogin_cooldown.remaining(&device.ip)
+    {
+        tracing::warn!(
+            device = %device.name,
+            remaining = %format_duration(remaining),
+            "⚠️ 自动重拨冷却中，跳过{}",
+            scope.label()
+        );
+        let error = ReloginError::CoolingDown { remaining };
+        return ReloginSummary::without_upload(device, 0, 0, Some(error));
+    }
+
     // Read the status under the workflow lock. A snapshot taken before waiting
     // for another relogin could otherwise restore that workflow's old MACs.
     let lines = match app.device_client.get_pppoe_status(&device.ip).await {
@@ -194,6 +239,7 @@ pub async fn relogin_device(
         "🔄 开始{}...",
         scope.label()
     );
+    let started_cooldown = count_toward_limit(app, device, trigger);
 
     let new_macs = match app
         .srun
@@ -207,12 +253,11 @@ pub async fn relogin_device(
         Ok(macs) => macs,
         Err(error) => {
             tracing::error!(device = %device.name, %error, "❌ 批量登录失败");
-            return ReloginSummary::without_upload(
-                device,
-                total,
-                replace_count,
-                Some(ReloginError::Login(error)),
-            );
+            let error = Some(ReloginError::Login(error));
+            return ReloginSummary {
+                started_cooldown,
+                ..ReloginSummary::without_upload(device, total, replace_count, error)
+            };
         }
     };
 
@@ -232,10 +277,33 @@ pub async fn relogin_device(
     }
 
     let failed_logins = replace_count - new_macs.len();
-    let summary =
-        ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error);
+    let summary = ReloginSummary {
+        started_cooldown,
+        ..ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error)
+    };
     log_completion(device, scope, trigger, &summary);
     summary
+}
+
+/// Counts an automatic relogin that is about to log in, whether or not it then
+/// succeeds. Returns the policy when it reaches the limit and starts a cooldown.
+fn count_toward_limit(
+    app: &AppContext,
+    device: &DeviceConfig,
+    trigger: ReloginTrigger,
+) -> Option<CooldownPolicy> {
+    if !trigger.is_automatic() {
+        return None;
+    }
+    let policy = app.relogin_cooldown.record(&device.ip)?;
+    tracing::warn!(
+        device = %device.name,
+        limit = policy.limit,
+        window = %format_duration(policy.window),
+        cooldown = %format_duration(policy.cooldown),
+        "⚠️ 自动重拨次数达到上限，暂停自动重拨"
+    );
+    Some(policy)
 }
 
 /// Logs a finished relogin with the status icon of its Telegram summary, at
@@ -263,7 +331,8 @@ fn log_completion(
     }
 }
 
-/// Relogins every device that is neither `dry` nor disabled, in turn.
+/// Relogins every device that is neither `dry` nor disabled, in turn. An
+/// automatic fleet relogin reports the devices in cooldown as skipped.
 pub async fn relogin_fleet(
     app: &AppContext,
     scope: ReloginScope<'_>,
@@ -478,10 +547,20 @@ mod tests {
             Some(upload_rejected()),
         );
 
+        let paused = super::ReloginSummary::without_upload(
+            &device,
+            0,
+            0,
+            Some(super::ReloginError::CoolingDown {
+                remaining: std::time::Duration::from_secs(60),
+            }),
+        );
+
         assert_eq!(noop.status_icon(), "ℹ️");
         assert_eq!(success.status_icon(), "✅");
         assert_eq!(partial.status_icon(), "⚠️");
         assert_eq!(failed.status_icon(), "❌");
+        assert_eq!(paused.status_icon(), "⏸️");
     }
 
     #[test]
@@ -520,7 +599,7 @@ mod workflow_tests {
     use crate::error::OtMonError;
     use crate::test_support::{
         PPPOE_STATUS_PATH, RANDOM_LOGIN_PATH, Response, SET_CONFIG_PATH, TestServer, app_context,
-        failing_srun, fake_device, fake_mac, fake_srun, ok,
+        failing_srun, fake_device, fake_mac, fake_srun, hourly_cooldown, ok,
     };
     use serde_json::json;
     use std::collections::HashSet;
@@ -790,5 +869,112 @@ mod workflow_tests {
         let names: Vec<_> = summaries.iter().map(|s| s.device_name.as_str()).collect();
         assert_eq!(names, ["test-device"]);
         assert!(summaries[0].is_successful());
+    }
+
+    #[tokio::test]
+    async fn automatic_relogins_pause_once_they_reach_the_limit() {
+        let device_api = upload_ok_device(json!([
+            line("wan1", "disconnected", "00:00:00:00:00:01"),
+            line("wan2", "connected", "00:00:00:00:00:02"),
+        ]))
+        .await;
+        let srun_api = fake_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        app.relogin_cooldown = hourly_cooldown(2);
+        let auto = || {
+            relogin_device(
+                &app,
+                &device,
+                ReloginScope::Disconnected,
+                ReloginTrigger::AutoDisconnect,
+            )
+        };
+
+        let first = auto().await;
+        assert!(first.is_successful());
+        assert_eq!(first.started_cooldown, None);
+        let second = auto().await;
+        assert!(second.is_successful());
+        assert_eq!(second.started_cooldown.map(|policy| policy.limit), Some(2));
+        let contacted = (device_api.requests().len(), srun_api.requests().len());
+
+        let paused = auto().await;
+        assert!(matches!(
+            paused.error,
+            Some(ReloginError::CoolingDown { .. })
+        ));
+        let daily = relogin_fleet(&app, ReloginScope::All, ReloginTrigger::DailySchedule).await;
+        assert!(daily[0].cooldown_remaining().is_some());
+        assert_eq!(daily[0].replaced_count, 0);
+
+        // Neither looked at the device nor logged in.
+        let after = (device_api.requests().len(), srun_api.requests().len());
+        assert_eq!(after, contacted);
+    }
+
+    #[tokio::test]
+    async fn failed_attempts_count_but_relogins_with_nothing_to_replace_do_not() {
+        let device_api = upload_ok_device(json!([
+            line("wan1", "connected", "00:00:00:00:00:01"),
+            line("wan2", "connected", "00:00:00:00:00:02"),
+        ]))
+        .await;
+        let srun_api = failing_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        app.relogin_cooldown = hourly_cooldown(1);
+
+        let noop = relogin_device(
+            &app,
+            &device,
+            ReloginScope::Disconnected,
+            ReloginTrigger::AutoDisconnect,
+        )
+        .await;
+        assert!(noop.is_noop());
+        assert_eq!(app.relogin_cooldown.remaining(&device.ip), None);
+
+        let failed = relogin_device(
+            &app,
+            &device,
+            ReloginScope::All,
+            ReloginTrigger::DailySchedule,
+        )
+        .await;
+        assert!(matches!(failed.error, Some(ReloginError::Login(_))));
+        assert_eq!(failed.started_cooldown.map(|policy| policy.limit), Some(1));
+        assert!(app.relogin_cooldown.remaining(&device.ip).is_some());
+    }
+
+    #[tokio::test]
+    async fn manual_relogins_neither_count_nor_wait_for_the_cooldown() {
+        let device_api =
+            upload_ok_device(json!([line("wan1", "disconnected", "00:00:00:00:00:01")])).await;
+        let srun_api = fake_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        app.relogin_cooldown = hourly_cooldown(1);
+        let relogin = |trigger| relogin_device(&app, &device, ReloginScope::All, trigger);
+
+        for _ in 0..2 {
+            let manual = relogin(ReloginTrigger::Manual).await;
+            assert!(manual.is_successful());
+            assert_eq!(manual.started_cooldown, None);
+        }
+        assert_eq!(app.relogin_cooldown.remaining(&device.ip), None);
+
+        assert!(
+            relogin(ReloginTrigger::DailySchedule)
+                .await
+                .started_cooldown
+                .is_some()
+        );
+        assert!(app.relogin_cooldown.remaining(&device.ip).is_some());
+
+        let manual = relogin(ReloginTrigger::Manual).await;
+        assert!(manual.is_successful());
+        assert_eq!(manual.started_cooldown, None);
+        assert_eq!(srun_api.requests_to(RANDOM_LOGIN_PATH).len(), 4);
     }
 }

@@ -33,11 +33,11 @@ The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram
 
 ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. The daemon watches network devices for disconnected lines, automatically re-dials them through srun-auto-dial, persists time-series status to MongoDB, and sends notifications through Telegram.
 
-`src/main.rs` builds one shared `AppContext` (`src/context.rs`: config, `DeviceClient`, `SrunClient`, `MongoStore`), replaces the `devices` collection with the configured devices and their `dry`/`disable` flags (`MongoStore::sync_devices`), and runs three concurrent Tokio tasks. A device with `disable = true` is left out of all of them: it is never polled, relogged, or queried, and only listed as disabled.
+`src/main.rs` builds one shared `AppContext` (`src/context.rs`: config, `DeviceClient`, `SrunClient`, `MongoStore`, and the `ReloginCooldown`), replaces the `devices` collection with the configured devices and their `dry`/`disable` flags (`MongoStore::sync_devices`), and runs three concurrent Tokio tasks. A device with `disable = true` is left out of all of them: it is never polled, relogged, or queried, and only listed as disabled.
 
-1. **Poller** (`src/monitor/poller.rs`) polls each `Config::monitored_devices()` device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`.
-2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_fleet` with `ReloginScope::All` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` or `disable = true` are skipped.
-3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`. `/status` lists disabled devices without querying them, and the relogin commands refuse a disabled device by name. On startup it publishes those commands as the configured chat's command menu (`setMyCommands` scoped to `telegram.chat_id`), retrying in the background until Telegram accepts it. Commands are answered by `serve_commands`, which rebuilds the teloxide dispatcher every 30 s while Telegram is unreachable or rejects the token; it calls `Dispatcher::try_dispatch_with_listener`, because `Dispatcher::dispatch` panics when its startup `getMe` fails.
+1. **Poller** (`src/monitor/poller.rs`) polls each `Config::monitored_devices()` device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`. While the device is in relogin cooldown, a line is instead alerted once, on the poll that takes it to the threshold, and not relogged; its streak carries on, so the first poll after the cooldown relogins the lines still down.
+2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_fleet` with `ReloginScope::All` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` or `disable = true` are skipped, and a device in relogin cooldown shows up in the summary as skipped.
+3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`. `/status` lists disabled devices without querying them and shows the cooldown left on paused devices, and the relogin commands refuse a disabled device by name. On startup it publishes those commands as the configured chat's command menu (`setMyCommands` scoped to `telegram.chat_id`), retrying in the background until Telegram accepts it. Commands are answered by `serve_commands`, which rebuilds the teloxide dispatcher every 30 s while Telegram is unreachable or rejects the token; it calls `Dispatcher::try_dispatch_with_listener`, because `Dispatcher::dispatch` panics when its startup `getMe` fails.
 
 ### Relogin Flow (`src/monitor/relogin.rs`)
 
@@ -48,6 +48,10 @@ ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. Th
 - `All`: every line on the device. Used by the daily schedule and `/reloginall`.
 
 Lines that receive a new MAC are uploaded as minimal entries; all other lines are uploaded as full entries to preserve existing config. The workflow calls `SrunClient::login_random_until_success`, forwarding `devices[].userinfo_path` to srun-auto-dial when configured, encrypts the network-line payload with `crypto::encrypt_request`, uploads it through `DeviceClient::set_network_config`, and writes `ReloginEventDoc` records to MongoDB. The whole read/login/upload sequence holds the srun client's relogin workflow lock. A failed relogin records a `ReloginError` naming the step that failed and keeping the underlying `OtMonError`.
+
+### Relogin Cooldown (`src/monitor/cooldown.rs`)
+
+`ReloginCooldown` keeps, per device IP and in memory only, the start times of recent automatic relogins (`ReloginTrigger::AutoDisconnect` and `DailySchedule`, see `ReloginTrigger::is_automatic`). Under the workflow lock, `relogin_device` refuses an automatic relogin of a paused device with `ReloginError::CoolingDown`, before contacting anything, and counts every automatic relogin that goes on to log in, whether it then succeeds or not. The one that reaches `monitor.relogin_limit` within `relogin_window_secs` still runs, pauses the device for `relogin_cooldown_secs`, and sets `ReloginSummary::started_cooldown`, which its Telegram summary announces; the count then starts over. Manual relogins neither count nor wait. Without `relogin_limit` no device is ever paused, and a restart clears every cooldown.
 
 ### Crypto (`src/crypto.rs`)
 
@@ -80,10 +84,10 @@ Next.js dashboard          -> MongoDB read APIs + /manage/:deviceIp device rever
 
 - `src/api/` - HTTP clients: `DeviceClient`, `SrunClient`, and request/response structs in `types.rs`.
 - `src/config.rs` - TOML config deserialization, per-section validation, defaults for monitor, MongoDB, the per-device `dry`/`disable` flags, and `userinfo_path`, plus the `monitored_devices()` and `relogin_devices()` filters.
-- `src/context.rs` - `AppContext`, the config and clients shared by all tasks.
+- `src/context.rs` - `AppContext`, the config, clients, and relogin cooldown shared by all tasks.
 - `src/crypto.rs` - AES/RSA encryption and request signing for device config upload.
 - `src/db/` - MongoDB storage, document schemas and their constructors, indexes, and inserts.
-- `src/monitor/` - poller, scheduler, and relogin workflows.
+- `src/monitor/` - poller, scheduler, relogin workflows, and the per-device relogin cooldown.
 - `src/notify/events.rs` - cross-module notification events and the best-effort `Notifier` sender.
 - `src/notify/messages.rs` - Telegram HTML rendering for notifications, relogin summaries, and `/status`, including the operator-facing wording for errors.
 - `src/notify/telegram/` - bot state, commands, and sender loop.
@@ -128,6 +132,7 @@ Key daemon options:
 - `monitor.poll_interval_secs` - poll interval in seconds, default `60`.
 - `monitor.daily_relogin_time` - optional `HH:MM`; omit to disable daily full relogin.
 - `monitor.disconnect_threshold` - consecutive disconnect polls before relogin, default `1`.
+- `monitor.relogin_limit` - optional; automatic relogins of one device allowed within `monitor.relogin_window_secs` (default `3600`) before its automatic relogins pause for `monitor.relogin_cooldown_secs` (default `3600`). Omit to never pause.
 - `devices[].dry` - monitor-only when `true`.
 - `devices[].disable` - when `true`, never polled or relogged, automatically or by command; Telegram and the dashboard show it as disabled. Takes precedence over `dry`.
 - `devices[].userinfo_path` - optional credentials JSON path forwarded to srun-auto-dial `/api/login/random`; do not mix provider-specific files.

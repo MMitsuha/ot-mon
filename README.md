@@ -7,6 +7,7 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 - **状态轮询**：定时轮询设备 PPPoE 多拨状态，以及 CPU、内存、磁盘、IO 等硬件状态。
 - **断线阈值**：同一线路连续断线达到 `monitor.disconnect_threshold` 后才触发重拨，减少网络抖动误操作。
 - **自动重拨**：断线重拨只替换离线线路 MAC；每日定时重拨可按配置全量替换非 dry、未禁用设备的线路 MAC。
+- **重拨冷却**：同一设备在 `monitor.relogin_window_secs` 内自动重拨（断线重拨、每日重拨）达到 `monitor.relogin_limit` 次后，暂停该设备的自动重拨 `monitor.relogin_cooldown_secs` 秒，并在触发冷却的那次重拨通知中说明。每次真正开始拨号的自动重拨都计数，无论成功与否；没有可替换线路的检查不计数。冷却期间断线仍会告警，但每条线路只在达到阈值时告警一次，且不重拨；冷却结束后的首轮轮询会重拨仍断线的线路；冷却中的设备会跳过每日重拨，并在汇总中标出。`/status` 显示冷却剩余时间。手动命令既不计数，也不受冷却限制。冷却状态只保存在内存中，daemon 重启后清零。
 - **设备不可达告警**：设备从可达到不可达时只通知一次，恢复后发送恢复通知和断连时长。
 - **Telegram Bot**：发送断线、重拨、每日任务和恢复通知，支持 `/status`、`/relogin`、`/reloginall`。
 - **MongoDB 持久化**：启动时把配置中的设备写入 `devices`，运行中写入 `pppoe_status`、`hardware_status`、`relogin_events`；状态集合有 30 天 TTL 索引。
@@ -130,6 +131,9 @@ poll_interval_secs = 60
 daily_relogin_time = "04:00"    # daemon 本地时区；省略该项可禁用每日重拨调度器
 log_level = "info"
 disconnect_threshold = 3
+relogin_limit = 5               # 省略该项则不限制自动重拨次数
+relogin_window_secs = 3600
+relogin_cooldown_secs = 3600
 
 [srun]
 url = "http://192.168.1.100:3000"
@@ -168,6 +172,9 @@ disable = true
 | `monitor.daily_relogin_time` | 未启用 | 每日全量重拨时间，格式 `HH:MM`，使用 daemon 进程的本地时区 |
 | `monitor.log_level` | `info` | `tracing` 日志级别，也可用 `RUST_LOG` 覆盖 |
 | `monitor.disconnect_threshold` | `1` | 同一线路连续断线多少次后触发重拨，必须大于 `0` |
+| `monitor.relogin_limit` | 不限制 | 同一设备在 `relogin_window_secs` 内最多自动重拨（断线重拨、每日重拨）的次数，配置后必须大于 `0`；达到该次数的那次重拨照常执行，之后暂停该设备的自动重拨 `relogin_cooldown_secs` 秒，冷却结束后重新计数。手动重拨不计数也不受限制 |
+| `monitor.relogin_window_secs` | `3600` | 统计自动重拨次数的时间窗口，单位秒，必须大于 `0` |
+| `monitor.relogin_cooldown_secs` | `3600` | 达到 `relogin_limit` 后暂停自动重拨的时长，单位秒，必须大于 `0` |
 | `srun.url` | 必填 | srun-auto-dial 的 HTTP(S) 服务根地址；不能包含额外路径、查询参数或片段 |
 | `srun.parent_interface` | 必填 | srun-auto-dial 使用的 Linux 父接口名 |
 | `srun.api_key` | 未设置 | srun-auto-dial 启用 `server.api_key` 时使用的非空 API Key；daemon 通过 `X-API-Key` 请求头发送 |
@@ -273,9 +280,9 @@ cloudflared tunnel run ot-mon
 | 命令 | 说明 |
 |------|------|
 | `/help` | 显示帮助信息 |
-| `/status` | 查看所有设备当前 PPPoE 状态；已禁用的设备只列出、不查询 |
-| `/relogin [设备名]` | 手动重拨指定设备的断线线路；省略设备名时重拨所有非 dry、未禁用设备的断线线路；指定已禁用的设备会被拒绝 |
-| `/reloginall [设备名]` | 手动全量重拨指定设备；省略设备名时全量重拨所有非 dry、未禁用设备；指定已禁用的设备会被拒绝 |
+| `/status` | 查看所有设备当前 PPPoE 状态；已禁用的设备只列出、不查询；处于重拨冷却的设备标出剩余时间 |
+| `/relogin [设备名]` | 手动重拨指定设备的断线线路；省略设备名时重拨所有非 dry、未禁用设备的断线线路；指定已禁用的设备会被拒绝；不受重拨冷却限制，也不计入次数 |
+| `/reloginall [设备名]` | 手动全量重拨指定设备；省略设备名时全量重拨所有非 dry、未禁用设备；指定已禁用的设备会被拒绝；不受重拨冷却限制，也不计入次数 |
 
 daemon 启动后会把这些命令注册到 Telegram 客户端的命令菜单（输入框旁的 “/” 按钮），只在 `telegram.chat_id` 对应的会话中显示。Telegram 暂时不可达时会在后台退避重试，直到注册成功；客户端可能需要重新打开会话才能看到更新后的菜单。命令处理同样如此：daemon 启动时连不上 Telegram 或 token 暂时被拒绝，会每 30 秒重试一次，恢复后命令自动可用，无需重启。
 
