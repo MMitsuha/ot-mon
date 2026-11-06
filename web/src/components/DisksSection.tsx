@@ -28,7 +28,7 @@ interface DisksSectionProps {
   /** The series every disk's charts plot. */
   shown: ReadonlySet<DiskSeriesKey>;
   onToggle: (key: DiskSeriesKey) => void;
-  /** The series is one average across every device's disks. */
+  /** The series combines every device's disks. */
   allDevices: boolean;
   dimmed: boolean;
 }
@@ -49,7 +49,7 @@ export default function DisksSection({
         {disks ? (
           <span className={section.note}>
             {allDevices
-              ? "Fleet average"
+              ? "Combined across devices"
               : `${disks.length} ${disks.length === 1 ? "disk" : "disks"}`}
           </span>
         ) : null}

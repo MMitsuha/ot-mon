@@ -63,7 +63,7 @@ export default function DeviceHeader({
       <div className={styles.identity}>
         <span className={styles.kicker}>
           {fleet
-            ? "Fleet · average per device"
+            ? "Fleet · combined"
             : deviceIp
               ? `Device · ${deviceIp}`
               : "Device"}

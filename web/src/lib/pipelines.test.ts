@@ -5,6 +5,7 @@ import type { HistoryQuery, YesterdayQuery } from "@/lib/api";
 import {
   devicesPipeline,
   disksPipeline,
+  FLEET_LOOKBACK_MS,
   hardwarePipeline,
   reloginEventsPipeline,
   speedPipeline,
@@ -195,8 +196,14 @@ describe("fleet pipelines", () => {
   test("scan the fleet through the timestamp index, not every retained sample", () => {
     for (const build of [speedPipeline, hardwarePipeline, disksPipeline]) {
       const pipeline = build(FLEET_HISTORY);
+      // One lookback early, so the first buckets can count devices that
+      // last reported just before the range.
       expect(pipeline[0]).toEqual({
-        $match: { timestamp: { $gte: HISTORY.startDate } },
+        $match: {
+          timestamp: {
+            $gte: new Date(HISTORY.startDate.getTime() - FLEET_LOOKBACK_MS),
+          },
+        },
       });
       expect(pipeline[1]).toEqual({ $match: { device_ip: { $gt: "" } } });
       // This order is what the timestamp index supplies; sorting by device_ip
@@ -218,43 +225,68 @@ describe("fleet pipelines", () => {
     });
   });
 
-  test("averages speed per device before averaging devices", () => {
+  test("sums speed and line counts over each device's own bucket value", () => {
     const pipeline = speedPipeline(FLEET_HISTORY);
-    const [perDevice, fleetGroup] = stages(pipeline, "$group");
+    const [perDevice, , fleetGroup] = stages(pipeline, "$group");
     expect(perDevice._id).toEqual({ bucket, device: "$device_ip" });
+    expect(perDevice.down).toEqual({ $avg: "$totalDown" });
     expect(fleetGroup).toEqual({
       _id: "$_id.bucket",
-      avgDown: { $avg: "$avgDown" },
-      avgUp: { $avg: "$avgUp" },
-      connectedLine: { $avg: "$connectedLine" },
-      totalLine: { $avg: "$totalLine" },
+      reported: { $max: "$reported" },
+      down: { $sum: "$down" },
+      up: { $sum: "$up" },
+      connectedLine: { $sum: "$connectedLine" },
+      totalLine: { $sum: "$totalLine" },
     });
     const [project] = stages(pipeline, "$project");
     expect(projectedFields(project)).toEqual(fieldSet(SPEED_FIELDS));
   });
 
-  test("averages hardware per device before averaging devices", () => {
+  test("sums hardware that adds up and averages the percentages", () => {
     const pipeline = hardwarePipeline(FLEET_HISTORY);
-    const [perDevice, fleetGroup] = stages(pipeline, "$group");
+    const [perDevice, , fleetGroup] = stages(pipeline, "$group");
     expect(perDevice._id).toEqual({ bucket, device: "$device_ip" });
-    expect(fleetGroup._id).toBe("$_id.bucket");
-    expect(fleetGroup.cpuUsage).toEqual({ $avg: "$cpuUsage" });
-    expect(fleetGroup.memTotal).toEqual({ $avg: "$memTotal" });
+    expect(fleetGroup).toEqual({
+      _id: "$_id.bucket",
+      reported: { $max: "$reported" },
+      cpuUsage: { $avg: "$cpuUsage" },
+      memTotal: { $sum: "$memTotal" },
+      memFree: { $sum: "$memFree" },
+      diskTotal: { $sum: "$diskTotal" },
+      diskUsed: { $sum: "$diskUsed" },
+      ioMaxUtil: { $avg: "$ioMaxUtil" },
+      ioTotalRead: { $sum: "$ioTotalRead" },
+      ioTotalWrite: { $sum: "$ioTotalWrite" },
+      ioPeakMaxUtil: { $avg: "$ioPeakMaxUtil" },
+      ioPeakTotalRead: { $sum: "$ioPeakTotalRead" },
+      ioPeakTotalWrite: { $sum: "$ioPeakTotalWrite" },
+    });
     const [project] = stages(pipeline, "$project");
     expect(projectedFields(project)).toEqual(fieldSet(HARDWARE_FIELDS));
   });
 
-  test("averages every disk into one series", () => {
+  test("totals every disk into one series, averaging waits and utilization", () => {
     const pipeline = disksPipeline(FLEET_HISTORY);
-    const [perDevice, fleetGroup] = stages(pipeline, "$group");
-    expect(perDevice._id).toEqual({
+    const [perDisk, , fleetGroup] = stages(pipeline, "$group");
+    expect(perDisk._id).toEqual({
       bucket,
       device: "$device_ip",
       sn: "$_diskSn",
     });
-    expect(fleetGroup._id).toBe("$_id.bucket");
-    expect(fleetGroup.total).toEqual({ $avg: "$total" });
-    const [, series] = stages(pipeline, "$project");
+    expect(fleetGroup).toEqual({
+      _id: "$_id.bucket",
+      reported: { $max: "$reported" },
+      total: { $sum: "$total" },
+      used: { $sum: "$used" },
+      rkbs: { $sum: "$rkbs" },
+      wkbs: { $sum: "$wkbs" },
+      rAwait: { $avg: "$rAwait" },
+      wAwait: { $avg: "$wAwait" },
+      svctm: { $avg: "$svctm" },
+      util: { $avg: "$util" },
+    });
+    const [point, series] = stages(pipeline, "$project");
+    expect(projectedFields(point)).toEqual(fieldSet(DISK_POINT_FIELDS));
     expect(series).toEqual({
       _id: 0,
       sn: { $literal: "All disks" },
@@ -264,17 +296,78 @@ describe("fleet pipelines", () => {
     });
   });
 
-  test("averages yesterday's traffic per device", () => {
+  test("sums yesterday's traffic, timing each sample by its own device", () => {
     const pipeline = yesterdayTotalPipeline(FLEET_YESTERDAY);
     const [window] = stages(pipeline, "$setWindowFields");
     expect(window.partitionBy).toBe("$device_ip");
-    const [perDevice, fleetGroup] = stages(pipeline, "$group");
-    expect(perDevice._id).toBe("$device_ip");
-    expect(fleetGroup).toEqual({
-      _id: null,
-      downBytes: { $avg: "$downBytes" },
-      upBytes: { $avg: "$upBytes" },
-      sampleCount: { $sum: "$sampleCount" },
+    expect(stages(pipeline, "$group")).toEqual([
+      {
+        _id: null,
+        downBytes: { $sum: { $multiply: ["$totalDown", "$deltaSec"] } },
+        upBytes: { $sum: { $multiply: ["$totalUp", "$deltaSec"] } },
+        sampleCount: { $sum: 1 },
+      },
+    ]);
+    const [project] = stages(pipeline, "$project");
+    expect(projectedFields(project)).toEqual(fieldSet(YESTERDAY_FIELDS));
+  });
+
+  describe("a device without a sample in a bucket", () => {
+    const pipeline = speedPipeline(FLEET_HISTORY);
+    const unwindAt = pipeline.findIndex((stage) => "$unwind" in stage);
+
+    test("counts with its latest bucket within the lookback", () => {
+      const covers = pipeline[unwindAt - 1].$addFields._covers.$filter;
+      // Two-minute buckets: its own and the next three can start within
+      // five minutes of its last sample.
+      expect(covers.input.$map.input).toEqual({ $range: [0, 4] });
+      expect(covers.input.$map.in).toEqual({
+        $add: ["$_id.bucket", { $multiply: ["$$step", 120_000] }],
+      });
+      expect(covers.cond).toEqual({
+        $lt: ["$$bucket", { $add: ["$lastTs", FLEET_LOOKBACK_MS] }],
+      });
+      const [perDevice] = stages(pipeline, "$group");
+      expect(perDevice.lastTs).toEqual({ $max: "$timestamp" });
+    });
+
+    test("never outweighs the device's own samples", () => {
+      expect(pipeline[unwindAt]).toEqual({
+        $unwind: { path: "$_covers", includeArrayIndex: "_stepsBack" },
+      });
+      expect(pipeline[unwindAt + 1]).toEqual({ $sort: { _stepsBack: 1 } });
+      expect(pipeline[unwindAt + 2]).toEqual({
+        $group: {
+          _id: { $mergeObjects: ["$_id", { bucket: "$_covers" }] },
+          reported: { $max: { $eq: ["$_stepsBack", 0] } },
+          down: { $first: "$down" },
+          up: { $first: "$up" },
+          connectedLine: { $first: "$connectedLine" },
+          totalLine: { $first: "$totalLine" },
+        },
+      });
+    });
+
+    test("never makes a bucket of its own, nor one before the range", () => {
+      const fleetAt = unwindAt + 3;
+      expect(pipeline[fleetAt + 1]).toEqual({
+        $match: {
+          reported: true,
+          $expr: {
+            $gte: [
+              "$_id",
+              {
+                $dateTrunc: {
+                  date: HISTORY.startDate,
+                  unit: "minute",
+                  binSize: 2,
+                },
+              },
+            ],
+          },
+        },
+      });
+      expect(pipeline[fleetAt + 2]).toEqual({ $sort: { _id: 1 } });
     });
   });
 

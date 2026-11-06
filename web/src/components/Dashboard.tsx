@@ -20,7 +20,6 @@ import {
   type DiskSeriesKey,
 } from "@/lib/disk-charts";
 import {
-  formatAverageCount,
   formatBytes,
   formatClock,
   formatKbps,
@@ -264,9 +263,7 @@ export default function Dashboard({
       sub:
         latestSpeed &&
         `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalDownSpeed))}`,
-      note:
-        yesterday &&
-        `${allDevices ? "Avg yesterday" : "Yesterday"} ${formatBytes(yesterday.downBytes)}`,
+      note: yesterday && `Yesterday ${formatBytes(yesterday.downBytes)}`,
     },
     {
       label: "Upload",
@@ -274,15 +271,13 @@ export default function Dashboard({
       sub:
         latestSpeed &&
         `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalUpSpeed))}`,
-      note:
-        yesterday &&
-        `${allDevices ? "Avg yesterday" : "Yesterday"} ${formatBytes(yesterday.upBytes)}`,
+      note: yesterday && `Yesterday ${formatBytes(yesterday.upBytes)}`,
     },
     {
       label: "Lines",
-      value: latestSpeed && formatAverageCount(latestSpeed.connectedLine),
-      unit: latestSpeed && `/ ${formatAverageCount(latestSpeed.totalLine)}`,
-      sub: allDevices ? "Average per device" : "Connected / Total",
+      value: latestSpeed && String(latestSpeed.connectedLine),
+      unit: latestSpeed && `/ ${latestSpeed.totalLine}`,
+      sub: "Connected / Total",
     },
     {
       label: "CPU",
@@ -290,6 +285,8 @@ export default function Dashboard({
       sub:
         latestHardware &&
         `Avg ${formatPercent(averageBy(hardwarePoints, (p) => p.cpuUsage))}`,
+      // A percentage does not add up, so the fleet shows the mean device's.
+      note: allDevices ? "Average per device" : undefined,
     },
     {
       label: "Memory",
@@ -314,13 +311,10 @@ export default function Dashboard({
         timeOf(latestSpeed) + bucketMs,
         speed.fetchedAt,
       );
-      const lines = `${formatAverageCount(latestSpeed.connectedLine)} of ${formatAverageCount(latestSpeed.totalLine)} lines connected`;
       details.push(
         speed.fetchedAt - bucketEnd > STATUS_GRACE_MS
           ? `No line status since ${formatClock(bucketEnd)}`
-          : allDevices
-            ? `${lines} on average`
-            : lines,
+          : `${latestSpeed.connectedLine} of ${latestSpeed.totalLine} lines connected`,
       );
     } else {
       details.push("No line status in range");
@@ -418,7 +412,7 @@ export default function Dashboard({
               dimmed={held(data.speed)}
               context={[
                 deviceName,
-                allDevices ? "average per device" : deviceIp,
+                allDevices ? "combined" : deviceIp,
                 rangeLabel(hours),
               ]
                 .filter(Boolean)
@@ -433,7 +427,9 @@ export default function Dashboard({
               memoryModel={memoryModel}
               cpuNote={
                 latestHardware &&
-                `Now ${formatPercent(latestHardware.cpuUsage)} · Avg ${formatPercent(
+                `${allDevices ? "Per device · " : ""}Now ${formatPercent(
+                  latestHardware.cpuUsage,
+                )} · Avg ${formatPercent(
                   averageBy(hardwarePoints, (p) => p.cpuUsage),
                 )}`
               }
