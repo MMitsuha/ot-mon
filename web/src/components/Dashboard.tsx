@@ -190,7 +190,8 @@ export default function Dashboard({
       buildChart({
         ...common,
         series: CPU_SERIES,
-        max: 100,
+        // The fleet total can exceed 100%; let the scale follow the data.
+        max: allDevices ? undefined : 100,
         format: formatPercent,
         formatTick: formatWholePercent,
       }),
@@ -202,7 +203,7 @@ export default function Dashboard({
         format: formatBytes,
       }),
     ];
-  }, [hardware, hours, memoryTotal]);
+  }, [hardware, hours, memoryTotal, allDevices]);
 
   const diskViews = useMemo(
     () =>
@@ -246,10 +247,11 @@ export default function Dashboard({
           charts: buildDiskCharts(disk.data, diskSeries, {
             hours: disks.query.hours,
             now: disks.fetchedAt,
+            allDevices,
           }),
         };
       }),
-    [disks, diskSeries],
+    [disks, diskSeries, allDevices],
   );
 
   const speedPoints = speed?.payload ?? [];
@@ -285,8 +287,9 @@ export default function Dashboard({
       sub:
         latestHardware &&
         `Avg ${formatPercent(averageBy(hardwarePoints, (p) => p.cpuUsage))}`,
-      // A percentage does not add up, so the fleet shows the mean device's.
-      note: allDevices ? "Average per device" : undefined,
+      // The fleet adds the per-device percentages; say so instead of
+      // presenting the total as a normalized fleet percentage.
+      note: allDevices ? "Total across devices" : undefined,
     },
     {
       label: "Memory",
@@ -427,7 +430,7 @@ export default function Dashboard({
               memoryModel={memoryModel}
               cpuNote={
                 latestHardware &&
-                `${allDevices ? "Per device · " : ""}Now ${formatPercent(
+                `${allDevices ? "Total across devices · " : ""}Now ${formatPercent(
                   latestHardware.cpuUsage,
                 )} · Avg ${formatPercent(
                   averageBy(hardwarePoints, (p) => p.cpuUsage),

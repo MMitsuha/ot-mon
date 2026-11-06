@@ -459,20 +459,20 @@ const HARDWARE_BUCKET_FIELDS = {
 };
 
 /**
- * How the fleet combines its devices' hardware: memory, disk capacity, and
- * IO throughput add up, while CPU and utilization, being percentages, are
- * the mean device's.
+ * How the fleet combines its devices' hardware. Every field adds up, so the
+ * percentages are totals of the per-device percentages rather than a
+ * normalized fleet percentage.
  */
 const HARDWARE_FLEET_COMBINE = {
-  cpuUsage: "$avg",
+  cpuUsage: "$sum",
   memTotal: "$sum",
   memFree: "$sum",
   diskTotal: "$sum",
   diskUsed: "$sum",
-  ioMaxUtil: "$avg",
+  ioMaxUtil: "$sum",
   ioTotalRead: "$sum",
   ioTotalWrite: "$sum",
-  ioPeakMaxUtil: "$avg",
+  ioPeakMaxUtil: "$sum",
   ioPeakTotalRead: "$sum",
   ioPeakTotalWrite: "$sum",
 } as const;
@@ -602,10 +602,10 @@ export function disksPipeline(query: HistoryQuery): Document[] {
           used: "$sum",
           rkbs: "$sum",
           wkbs: "$sum",
-          rAwait: "$avg",
-          wAwait: "$avg",
-          svctm: "$avg",
-          util: "$avg",
+          rAwait: "$sum",
+          wAwait: "$sum",
+          svctm: "$sum",
+          util: "$sum",
         },
       ),
       {

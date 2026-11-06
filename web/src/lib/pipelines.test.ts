@@ -242,22 +242,22 @@ describe("fleet pipelines", () => {
     expect(projectedFields(project)).toEqual(fieldSet(SPEED_FIELDS));
   });
 
-  test("sums hardware that adds up and averages the percentages", () => {
+  test("sums every hardware field across devices", () => {
     const pipeline = hardwarePipeline(FLEET_HISTORY);
     const [perDevice, , fleetGroup] = stages(pipeline, "$group");
     expect(perDevice._id).toEqual({ bucket, device: "$device_ip" });
     expect(fleetGroup).toEqual({
       _id: "$_id.bucket",
       reported: { $max: "$reported" },
-      cpuUsage: { $avg: "$cpuUsage" },
+      cpuUsage: { $sum: "$cpuUsage" },
       memTotal: { $sum: "$memTotal" },
       memFree: { $sum: "$memFree" },
       diskTotal: { $sum: "$diskTotal" },
       diskUsed: { $sum: "$diskUsed" },
-      ioMaxUtil: { $avg: "$ioMaxUtil" },
+      ioMaxUtil: { $sum: "$ioMaxUtil" },
       ioTotalRead: { $sum: "$ioTotalRead" },
       ioTotalWrite: { $sum: "$ioTotalWrite" },
-      ioPeakMaxUtil: { $avg: "$ioPeakMaxUtil" },
+      ioPeakMaxUtil: { $sum: "$ioPeakMaxUtil" },
       ioPeakTotalRead: { $sum: "$ioPeakTotalRead" },
       ioPeakTotalWrite: { $sum: "$ioPeakTotalWrite" },
     });
@@ -265,7 +265,7 @@ describe("fleet pipelines", () => {
     expect(projectedFields(project)).toEqual(fieldSet(HARDWARE_FIELDS));
   });
 
-  test("totals every disk into one series, averaging waits and utilization", () => {
+  test("sums every disk field into one series", () => {
     const pipeline = disksPipeline(FLEET_HISTORY);
     const [perDisk, , fleetGroup] = stages(pipeline, "$group");
     expect(perDisk._id).toEqual({
@@ -280,10 +280,10 @@ describe("fleet pipelines", () => {
       used: { $sum: "$used" },
       rkbs: { $sum: "$rkbs" },
       wkbs: { $sum: "$wkbs" },
-      rAwait: { $avg: "$rAwait" },
-      wAwait: { $avg: "$wAwait" },
-      svctm: { $avg: "$svctm" },
-      util: { $avg: "$util" },
+      rAwait: { $sum: "$rAwait" },
+      wAwait: { $sum: "$wAwait" },
+      svctm: { $sum: "$svctm" },
+      util: { $sum: "$util" },
     });
     const [point, series] = stages(pipeline, "$project");
     expect(projectedFields(point)).toEqual(fieldSet(DISK_POINT_FIELDS));
