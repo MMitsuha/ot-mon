@@ -7,6 +7,7 @@ import {
   useDevices,
   useLoginRedirect,
 } from "@/hooks/use-dashboard-data";
+import { useSpeedUnit } from "@/hooks/use-speed-unit";
 import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
 import { buildChart, type SeriesSpec } from "@/lib/chart";
 import {
@@ -30,6 +31,7 @@ import {
 } from "@/lib/format";
 import { describeRequestError } from "@/lib/http";
 import { averageBy, usagePercent } from "@/lib/metrics";
+import { SPEED_UNIT_SIZES } from "@/lib/speed-unit";
 import {
   type DashboardHours,
   getBucketMinutes,
@@ -51,7 +53,6 @@ import TopNav from "./TopNav";
 import UsageSections from "./UsageSections";
 import styles from "./Dashboard.module.css";
 
-const KIB = 1024;
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
@@ -87,9 +88,6 @@ const MEMORY_SERIES: SeriesSpec<HardwareDataPoint>[] = [
   },
 ];
 
-/** Speeds are bytes/s. */
-const SPEED_UNITS = [KIB, MIB, GIB];
-
 /** How long past its bucket the newest line status may be before it is old news. */
 const STATUS_GRACE_MS = 5 * 60_000;
 
@@ -114,6 +112,7 @@ export default function Dashboard({
   const [hours, setHours] = useState<DashboardHours>(initialHours);
   const [diskSeries, setDiskSeries] = useState(DEFAULT_DISK_SERIES);
   const [retrying, setRetrying] = useState(false);
+  const [speedUnit, setSpeedUnit] = useSpeedUnit();
 
   const toggleDiskSeries = (key: DiskSeriesKey) =>
     setDiskSeries((current) => {
@@ -171,10 +170,11 @@ export default function Dashboard({
         series: SPEED_SERIES,
         hours: speed?.query.hours ?? hours,
         now: speed?.fetchedAt ?? 0,
-        units: SPEED_UNITS,
-        format: formatSpeed,
+        // The samples stay in bytes/s; only the scale and the labels change.
+        units: SPEED_UNIT_SIZES[speedUnit],
+        format: (value) => formatSpeed(value, speedUnit),
       }),
-    [speed, hours],
+    [speed, hours, speedUnit],
   );
 
   const latestHardware = hardware?.payload.at(-1);
@@ -257,22 +257,24 @@ export default function Dashboard({
   const speedPoints = speed?.payload ?? [];
   const latestSpeed = speedPoints.at(-1);
   const hardwarePoints = hardware?.payload ?? [];
+  const speedText = (bytesPerSec: number) =>
+    formatSpeed(bytesPerSec, speedUnit);
 
   const figures: StatFigure[] = [
     {
       label: "Download",
-      value: latestSpeed && formatSpeed(latestSpeed.totalDownSpeed),
+      value: latestSpeed && speedText(latestSpeed.totalDownSpeed),
       sub:
         latestSpeed &&
-        `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalDownSpeed))}`,
+        `Avg ${speedText(averageBy(speedPoints, (p) => p.totalDownSpeed))}`,
       note: yesterday && `Yesterday ${formatBytes(yesterday.downBytes)}`,
     },
     {
       label: "Upload",
-      value: latestSpeed && formatSpeed(latestSpeed.totalUpSpeed),
+      value: latestSpeed && speedText(latestSpeed.totalUpSpeed),
       sub:
         latestSpeed &&
-        `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalUpSpeed))}`,
+        `Avg ${speedText(averageBy(speedPoints, (p) => p.totalUpSpeed))}`,
       note: yesterday && `Yesterday ${formatBytes(yesterday.upBytes)}`,
     },
     {
@@ -356,10 +358,10 @@ export default function Dashboard({
     resource.stale || data.switching;
 
   const latestDownload = latestSpeed
-    ? formatSpeed(latestSpeed.totalDownSpeed)
+    ? speedText(latestSpeed.totalDownSpeed)
     : "–";
   const latestUpload = latestSpeed
-    ? formatSpeed(latestSpeed.totalUpSpeed)
+    ? speedText(latestSpeed.totalUpSpeed)
     : "–";
   const noDevices = devices !== undefined && devices.length === 0;
 
@@ -422,6 +424,8 @@ export default function Dashboard({
                 .join(" · ")}
               download={latestDownload}
               upload={latestUpload}
+              unit={speedUnit}
+              onUnitChange={setSpeedUnit}
               hours={hours}
               onHoursChange={setHours}
             />

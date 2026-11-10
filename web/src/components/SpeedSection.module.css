@@ -5,6 +5,13 @@
   margin-top: -16px;
 }
 
+/* The unit switch and the fullscreen button wrap as one. */
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .dialog {
   position: fixed;
   inset: 0;
@@ -125,6 +132,12 @@
 }
 
 @media (max-width: 640px) {
+  /* Title and actions share the first row; the legend gets its own. */
+  .legend {
+    order: 1;
+    flex-basis: 100%;
+  }
+
   .dialog {
     padding: 16px var(--page-gutter) 20px;
   }

@@ -3,10 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChartModel } from "@/lib/chart";
 import { prefersReducedMotion } from "@/lib/motion";
+import { SPEED_UNIT_OPTIONS, type SpeedUnit } from "@/lib/speed-unit";
 import type { DashboardHours } from "@/lib/time-range";
 import { RangeControl } from "./DeviceHeader";
 import { CollapseIcon, ExpandIcon } from "./icons";
 import Legend from "./Legend";
+import Segmented from "./Segmented";
 import TimeChart from "./TimeChart";
 import section from "./Section.module.css";
 import styles from "./SpeedSection.module.css";
@@ -29,8 +31,31 @@ interface SpeedSectionProps {
   /** The newest download and upload speeds, formatted. */
   download: string;
   upload: string;
+  /** The unit the model and the readings are already formatted in. */
+  unit: SpeedUnit;
+  onUnitChange: (unit: SpeedUnit) => void;
   hours: DashboardHours;
   onHoursChange: (hours: DashboardHours) => void;
+}
+
+function UnitControl({
+  name,
+  unit,
+  onChange,
+}: {
+  name: string;
+  unit: SpeedUnit;
+  onChange: (unit: SpeedUnit) => void;
+}) {
+  return (
+    <Segmented
+      name={name}
+      label="Speed unit"
+      options={SPEED_UNIT_OPTIONS}
+      value={unit}
+      onChange={onChange}
+    />
+  );
 }
 
 export default function SpeedSection(props: SpeedSectionProps) {
@@ -43,17 +68,24 @@ export default function SpeedSection(props: SpeedSectionProps) {
         <h2 id="speed-title" className={section.title}>
           Speed
         </h2>
-        <Legend items={LEGEND} />
-        <button
-          ref={trigger}
-          type="button"
-          className={`btn btn-ghost btn-icon ${section.end}`}
-          aria-label="Fullscreen"
-          title="Fullscreen"
-          onClick={() => setFullscreen(true)}
-        >
-          <ExpandIcon />
-        </button>
+        <Legend items={LEGEND} className={styles.legend} />
+        <div className={`${styles.actions} ${section.end}`}>
+          <UnitControl
+            name="speed-unit"
+            unit={props.unit}
+            onChange={props.onUnitChange}
+          />
+          <button
+            ref={trigger}
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label="Fullscreen"
+            title="Fullscreen"
+            onClick={() => setFullscreen(true)}
+          >
+            <ExpandIcon />
+          </button>
+        </div>
       </div>
       <TimeChart
         model={props.model}
@@ -82,6 +114,8 @@ function SpeedFullscreen({
   context,
   download,
   upload,
+  unit,
+  onUnitChange,
   hours,
   onHoursChange,
   onClose,
@@ -145,6 +179,11 @@ function SpeedFullscreen({
           </span>
         </div>
         <div className={styles.controls}>
+          <UnitControl
+            name="speed-unit-fullscreen"
+            unit={unit}
+            onChange={onUnitChange}
+          />
           <RangeControl
             name="range-fullscreen"
             hours={hours}
