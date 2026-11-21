@@ -2,7 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ChartModel } from "@/lib/chart";
-import { prefersReducedMotion } from "@/lib/motion";
+import {
+  isOpacityTransitionEnd,
+  prefersReducedMotion,
+  transitionTimeMs,
+} from "@/lib/motion";
 import type { DashboardHours } from "@/lib/time-range";
 import { RangeControl } from "./DeviceHeader";
 import { CollapseIcon, ExpandIcon } from "./icons";
@@ -10,9 +14,6 @@ import Legend from "./Legend";
 import TimeChart from "./TimeChart";
 import section from "./Section.module.css";
 import styles from "./SpeedSection.module.css";
-
-/** Matches the dialog's exit transition in SpeedSection.module.css. */
-const EXIT_MS = 220;
 
 const LEGEND = [
   { label: "Download", kind: "ink" },
@@ -110,7 +111,13 @@ function SpeedFullscreen({
       return;
     }
     element.dataset.closing = "";
-    exitTimer.current = setTimeout(() => element.close(), EXIT_MS);
+    const exitMs = transitionTimeMs(window.getComputedStyle(element));
+    if (exitMs === 0) {
+      element.close();
+      return;
+    }
+    // The opacity transition normally closes first; this is only a fallback.
+    exitTimer.current = setTimeout(() => element.close(), exitMs);
   };
 
   return (
@@ -123,6 +130,11 @@ function SpeedFullscreen({
         // Escape: dismiss with the same fade as the button.
         event.preventDefault();
         requestClose();
+      }}
+      onTransitionEnd={(event) => {
+        if (!leaving.current || !isOpacityTransitionEnd(event)) return;
+        clearTimeout(exitTimer.current);
+        event.currentTarget.close();
       }}
       onClose={(event) => {
         // A close event can arrive after the dialog was opened again.

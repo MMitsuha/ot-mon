@@ -124,11 +124,11 @@ export default function EventsSection({
                   </th>
                 </tr>
               </thead>
-              <tbody>
-                {rows.map((event, index) => {
+              <tbody data-expanded={expanded ? "" : undefined}>
+                {rows.map((event) => {
                   const trigger = describeTrigger(event.trigger);
                   return (
-                    <tr key={`${event.timestamp}-${event.tag}-${index}`}>
+                    <tr key={event.id}>
                       <td className={`${styles.nowrap} ${styles.figures}`}>
                         {formatDateTime(Date.parse(event.timestamp))}
                       </td>

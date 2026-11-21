@@ -58,6 +58,14 @@
   animation: row-in var(--motion-base) var(--ease-out) backwards;
 }
 
+.table tbody[data-expanded] {
+  animation: row-in var(--motion-base) var(--ease-out) backwards;
+}
+
+.table tbody[data-expanded] tr {
+  animation: none;
+}
+
 .table tbody tr:nth-child(2) {
   animation-delay: 25ms;
 }
@@ -74,7 +82,7 @@
   animation-delay: 100ms;
 }
 
-.table tbody tr:nth-child(6) {
+.table tbody tr:nth-child(n + 6) {
   animation-delay: 125ms;
 }
 

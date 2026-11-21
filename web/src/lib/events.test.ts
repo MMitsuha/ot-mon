@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { describeTrigger, filterEvents } from "@/lib/events";
 import type { ReloginEvent } from "@/lib/types";
 
 function event(trigger: string, success: boolean): ReloginEvent {
   return {
+    id: `${trigger}-${success}`,
     timestamp: "2026-10-09T04:00:00.000Z",
     tag: "line1",
     trigger,
@@ -19,6 +21,18 @@ const EVENTS = [
   event("manual", true),
   event("daily_schedule", true),
 ];
+
+describe("event rows", () => {
+  test("uses the stable database id rather than the row position", () => {
+    const source = readFileSync(
+      new URL("../components/EventsSection.tsx", import.meta.url),
+      "utf8",
+    );
+
+    expect(source).toContain("<tr key={event.id}>");
+    expect(source).not.toContain("event.tag}-${index}");
+  });
+});
 
 describe("filterEvents", () => {
   test("keeps every event for all, and only failures for failed", () => {

@@ -94,6 +94,7 @@ export interface YesterdayTotal {
 }
 
 export interface ReloginEvent {
+  id: string;
   timestamp: string;
   /** Line key, e.g. "line3". */
   tag: string;

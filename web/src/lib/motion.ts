@@ -12,6 +12,40 @@ export function prefersReducedMotion(): boolean {
   );
 }
 
+/** CSS time lists repeat their last value when the other list is longer. */
+function transitionTimes(value: string): number[] {
+  return value.split(",").map((part) => {
+    const time = Number.parseFloat(part);
+    if (!Number.isFinite(time)) return 0;
+    return part.trim().endsWith("ms") ? time : time * 1000;
+  });
+}
+
+/** Longest duration-plus-delay pair in a computed transition style. */
+export function transitionTimeMs(
+  style: Pick<CSSStyleDeclaration, "transitionDuration" | "transitionDelay">,
+): number {
+  const durations = transitionTimes(style.transitionDuration);
+  const delays = transitionTimes(style.transitionDelay);
+  const count = Math.max(durations.length, delays.length, 1);
+  let latest = 0;
+  for (let index = 0; index < count; index += 1) {
+    const duration = durations[index] ?? durations.at(-1) ?? 0;
+    const delay = delays[index] ?? delays.at(-1) ?? 0;
+    latest = Math.max(latest, duration + delay);
+  }
+  return latest;
+}
+
+/** Ignore bubbled child events and every property except the dialog's opacity. */
+export function isOpacityTransitionEnd(event: {
+  target: unknown;
+  currentTarget: unknown;
+  propertyName: string;
+}): boolean {
+  return event.target === event.currentTarget && event.propertyName === "opacity";
+}
+
 /**
  * Applies a change behind a full-page cross-fade where the browser has view
  * transitions, and at once everywhere else. The change itself must never be
@@ -22,17 +56,13 @@ export function crossFade(update: () => void): void {
     update();
     return;
   }
-  // Typed here rather than relied on from lib.dom: older type packages lack it.
-  const target = document as unknown as {
-    startViewTransition?: (update: () => void) => unknown;
-  };
-  if (typeof target.startViewTransition !== "function") {
+  if (typeof document.startViewTransition !== "function") {
     update();
     return;
   }
   // Called on its own object: the browser rejects it detached from `document`.
   try {
-    target.startViewTransition(update);
+    document.startViewTransition(update);
   } catch {
     // A refused transition must not cancel the change it was wrapping.
     update();

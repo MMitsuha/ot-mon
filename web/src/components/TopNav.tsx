@@ -2,8 +2,7 @@
 
 import type { MouseEvent } from "react";
 import { dashboardSearch } from "@/lib/dashboard";
-import { crossFade } from "@/lib/motion";
-import { THEME_STORAGE_KEY } from "@/lib/theme";
+import { toggleTheme } from "@/lib/theme";
 import type { DashboardHours } from "@/lib/time-range";
 import type { DeviceInfo } from "@/lib/types";
 import { ChevronDownIcon, MoonIcon, SunIcon } from "./icons";
@@ -19,20 +18,6 @@ interface TopNavProps {
   onSelectDevice: (deviceIp: string) => void;
   /** The browser holds a login session it can end. */
   canSignOut: boolean;
-}
-
-function toggleTheme() {
-  const root = document.documentElement;
-  const theme = root.dataset.theme === "dark" ? "light" : "dark";
-  // Every color on the page changes at once, so cross-fade the snapshot.
-  crossFade(() => {
-    root.dataset.theme = theme;
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Without storage the choice lasts until the page reloads.
-    }
-  });
 }
 
 export default function TopNav({
@@ -107,7 +92,7 @@ export default function TopNav({
             className={`btn btn-ghost btn-icon ${styles.themeToggle}`}
             aria-label="Toggle dark mode"
             title="Toggle dark mode"
-            onClick={toggleTheme}
+            onClick={() => toggleTheme(document.documentElement)}
           >
             <SunIcon className={styles.sun} />
             <MoonIcon className={styles.moon} />

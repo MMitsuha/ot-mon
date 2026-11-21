@@ -21,9 +21,7 @@
   transform: translateY(10px);
   transition:
     opacity var(--motion-base) var(--ease-out),
-    transform var(--motion-base) var(--ease-out),
-    overlay var(--motion-base) allow-discrete,
-    display var(--motion-base) allow-discrete;
+    transform var(--motion-base) var(--ease-out);
 }
 
 .dialog[open] {
@@ -51,10 +49,7 @@
 .dialog::backdrop {
   background: var(--color-bg);
   opacity: 0;
-  transition:
-    opacity var(--motion-base) var(--ease-out),
-    overlay var(--motion-base) allow-discrete,
-    display var(--motion-base) allow-discrete;
+  transition: opacity var(--motion-base) var(--ease-out);
 }
 
 .dialog[open]::backdrop {
@@ -69,6 +64,24 @@
 
 .dialog[data-closing]::backdrop {
   opacity: 0;
+}
+
+/* Discrete transitions are an enhancement, not a reason to lose the fade. */
+@supports (transition-behavior: allow-discrete) {
+  .dialog {
+    transition:
+      opacity var(--motion-base) var(--ease-out),
+      transform var(--motion-base) var(--ease-out),
+      overlay var(--motion-base) allow-discrete,
+      display var(--motion-base) allow-discrete;
+  }
+
+  .dialog::backdrop {
+    transition:
+      opacity var(--motion-base) var(--ease-out),
+      overlay var(--motion-base) allow-discrete,
+      display var(--motion-base) allow-discrete;
+  }
 }
 
 .head {

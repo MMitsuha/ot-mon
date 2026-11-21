@@ -420,6 +420,7 @@ export function reloginEventsPipeline(
     {
       $project: {
         _id: 0,
+        id: { $toString: "$_id" },
         timestamp: isoTimestamp("$timestamp"),
         tag: { $ifNull: ["$tag", ""] },
         trigger: { $ifNull: ["$trigger", ""] },

@@ -22,7 +22,7 @@ export default function Meter({
       <span
         className={styles.meterFill}
         data-full={percent > 90 ? "" : undefined}
-        style={{ width: `${percent}%` }}
+        style={{ transform: `scaleX(${percent / 100})` }}
       />
     </span>
   );

@@ -214,8 +214,6 @@ export default function TimeChart({
           ))}
 
           <svg
-            /* Remounted when the series set changes, so the wipe replays. */
-            key={model.series.map((series) => series.label).join("|")}
             className={styles.svg}
             viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
             preserveAspectRatio="none"
@@ -225,7 +223,7 @@ export default function TimeChart({
               series.fill && series.area ? (
                 <path
                   key={`area-${series.label}`}
-                  className={`${styles.area} ${styles[series.tone]}`}
+                  className={`${styles.series} ${styles.area} ${styles[series.tone]}`}
                   d={series.area}
                 />
               ) : null,
@@ -240,7 +238,7 @@ export default function TimeChart({
                 series.line ? (
                   <path
                     key={`line-${series.label}`}
-                    className={`${styles.line} ${styles[series.tone]}`}
+                    className={`${styles.series} ${styles.line} ${styles[series.tone]}`}
                     d={series.line}
                   />
                 ) : null,

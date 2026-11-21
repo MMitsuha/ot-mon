@@ -82,6 +82,7 @@ const DEVICE_FIELDS: Record<keyof DeviceInfo, true> = {
   disable: true,
 };
 const RELOGIN_EVENT_FIELDS: Record<keyof ReloginEvent, true> = {
+  id: true,
   timestamp: true,
   tag: true,
   trigger: true,
@@ -249,6 +250,8 @@ describe("reloginEventsPipeline", () => {
   test("projects exactly the relogin event DTO fields", () => {
     const [project] = stages(reloginEventsPipeline(HISTORY), "$project");
     expect(projectedFields(project)).toEqual(fieldSet(RELOGIN_EVENT_FIELDS));
+    expect(project.id).toEqual({ $toString: "$_id" });
+    expect(project._id).toBe(0);
     expect(project.error).toEqual({ $ifNull: ["$error_msg", null] });
   });
 });

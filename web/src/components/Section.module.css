@@ -82,7 +82,7 @@
   /* Drawn from the left when it first appears, then follows new readings. */
   animation: meter-grow 700ms var(--ease-out) backwards;
   transition:
-    width var(--motion-slow) var(--ease-out),
+    transform var(--motion-slow) var(--ease-out),
     background-color var(--motion-fast) ease;
 }
 
