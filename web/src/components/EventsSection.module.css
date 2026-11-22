@@ -24,8 +24,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.table[data-all] {
+  min-width: 780px;
+}
+
 .time {
   width: 130px;
+}
+
+.device {
+  width: 140px;
 }
 
 .line {

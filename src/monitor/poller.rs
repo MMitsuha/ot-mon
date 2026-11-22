@@ -151,28 +151,45 @@ async fn poll_network_status(
         return;
     }
 
+    if let Some(remaining) = app.relogin_cooldown.remaining(&device.ip) {
+        // Nothing is relogged, so each line is reported only on the poll that
+        // takes it to the threshold. Its streak carries on: the first poll
+        // after the cooldown relogins the lines that are still down.
+        let reached: HashSet<String> = over_threshold
+            .into_iter()
+            .filter(|line| state.streak(line) == threshold)
+            .collect();
+        if reached.is_empty() {
+            return;
+        }
+        tracing::warn!(
+            device = %device.name,
+            lines = reached.len(),
+            threshold,
+            remaining = %format_duration(remaining),
+            "🔴 检测到线路断线，自动重拨冷却中，暂不重拨"
+        );
+        notifier
+            .send(NotifyMessage::LineDisconnected {
+                device_name: device.name.clone(),
+                lines: disconnected_lines(&status.multidial, &reached, state),
+                cooldown_remaining: Some(remaining),
+            })
+            .await;
+        return;
+    }
+
     tracing::warn!(
         device = %device.name,
         lines = over_threshold.len(),
         threshold,
         "🔴 检测到线路断线"
     );
-    let lines = status
-        .multidial
-        .iter()
-        .filter(|line| over_threshold.contains(&line.line_key()))
-        .map(|line| DisconnectedLine {
-            key: line.line_key(),
-            macaddr: line.macaddr.clone(),
-            ipaddr: line.ipaddr.clone(),
-            status: line.status.clone(),
-            consecutive_disconnects: state.streak(&line.line_key()),
-        })
-        .collect();
     notifier
         .send(NotifyMessage::LineDisconnected {
             device_name: device.name.clone(),
-            lines,
+            lines: disconnected_lines(&status.multidial, &over_threshold, state),
+            cooldown_remaining: None,
         })
         .await;
 
@@ -183,10 +200,33 @@ async fn poll_network_status(
         ReloginTrigger::AutoDisconnect,
     )
     .await;
-    state.reset_streaks(&over_threshold);
+    // A relogin the cooldown refused replaced nothing, so those lines keep
+    // their streaks and are not reported again while it lasts.
+    if summary.cooldown_remaining().is_none() {
+        state.reset_streaks(&over_threshold);
+    }
     notifier
         .send(NotifyMessage::ReloginComplete { summary })
         .await;
+}
+
+/// The lines named in `keys`, for a disconnect alert.
+fn disconnected_lines(
+    lines: &[DialStatus],
+    keys: &HashSet<String>,
+    state: &DeviceState,
+) -> Vec<DisconnectedLine> {
+    lines
+        .iter()
+        .filter(|line| keys.contains(&line.line_key()))
+        .map(|line| DisconnectedLine {
+            key: line.line_key(),
+            macaddr: line.macaddr.clone(),
+            ipaddr: line.ipaddr.clone(),
+            status: line.status.clone(),
+            consecutive_disconnects: state.streak(&line.line_key()),
+        })
+        .collect()
 }
 
 /// Handles a failed status poll. Only the first failure of an outage notifies;
@@ -310,7 +350,8 @@ mod workflow_tests {
     use crate::notify::events::{Notifier, NotifyMessage};
     use crate::notify::messages;
     use crate::test_support::{
-        LOGIN_INFO_PATH, RANDOM_LOGIN_PATH, TestServer, app_context, fake_device, fake_srun, ok,
+        LOGIN_INFO_PATH, RANDOM_LOGIN_PATH, TestServer, app_context, fake_device, fake_srun,
+        hourly_cooldown, ok,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -423,6 +464,58 @@ mod workflow_tests {
             ["🟢 <b>test-device</b>: 设备已恢复 (断连 1s)"]
         );
         assert!(harness.poll().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_paused_device_reports_each_disconnect_once_and_relogins_after_the_cooldown() {
+        let device_api = fake_device(
+            json!([{"tag": "wan1", "status": "disconnected", "macaddr": "00:00:00:00:00:01",
+                    "ipaddr": "10.0.0.2", "nic": "eth0"}]),
+            ok(r#"{"code":0}"#),
+        )
+        .await;
+        let mut harness = Harness::new(device_api, device(false), 1).await;
+        harness.app.relogin_cooldown = hourly_cooldown(1);
+        let alert = |streak: u32| {
+            format!(
+                "🔴 <b>test-device</b>: 检测到 1 条线路断线\n  \
+                 wan1 (00:00:00:00:00:01) [10.0.0.2]: disconnected (连续断线 {streak}次)"
+            )
+        };
+        let relogged = "✅ <b>test-device</b>: 重拨完成\n替换: 1/1 条线路\n配置上传: 成功";
+        let new_mac = "新MAC:\n  <code>02:00:00:00:00:00</code>";
+
+        // The relogin that reaches the limit announces the cooldown.
+        assert_eq!(
+            harness.poll().await,
+            [
+                alert(1),
+                format!(
+                    "{relogged}\n⏸️ 1h 内已自动重拨 1 次，暂停自动重拨 1h (手动重拨不受影响)\n{new_mac}"
+                ),
+            ]
+        );
+
+        // The line is still down and reaches the threshold again: it is
+        // reported once and not relogged while the cooldown lasts.
+        let paused = harness.poll().await;
+        assert_eq!(paused.len(), 1, "{paused:?}");
+        // How much is left depends on the clock; `messages` tests its wording.
+        let note = paused[0].strip_prefix(&format!("{}\n", alert(1))).unwrap();
+        assert!(
+            note.starts_with("⏸️ 自动重拨冷却中，剩余 ") && note.ends_with("，暂不重拨"),
+            "{note}"
+        );
+        assert!(harness.poll().await.is_empty());
+        assert_eq!(harness.srun_api.requests_to(RANDOM_LOGIN_PATH).len(), 1);
+
+        // Once the cooldown is over the line is relogged, its streak intact.
+        harness.app.relogin_cooldown = hourly_cooldown(2);
+        assert_eq!(
+            harness.poll().await,
+            [alert(3), format!("{relogged}\n{new_mac}")]
+        );
+        assert_eq!(harness.srun_api.requests_to(RANDOM_LOGIN_PATH).len(), 2);
     }
 
     #[tokio::test]

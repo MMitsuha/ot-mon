@@ -1,7 +1,7 @@
 use super::{send_html, send_text};
 use crate::context::AppContext;
 use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
-use crate::notify::messages;
+use crate::notify::messages::{self, StatusRow};
 use crate::notify::telegram::state::BotState;
 use futures::future::join_all;
 use std::sync::Arc;
@@ -104,7 +104,8 @@ fn chat_is_authorized(chat: ChatId, allowed_chat: ChatId) -> bool {
 
 /// Replies with one message covering every device. The monitored devices are
 /// queried at once, so an unreachable one delays the reply by its timeout
-/// only once; disabled devices are listed without being queried.
+/// only once, and each shows any relogin cooldown left; disabled devices are
+/// listed without being queried.
 async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
     let devices: Vec<_> = app.config.monitored_devices().collect();
     let statuses = join_all(
@@ -115,8 +116,12 @@ async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
     .await;
     let report: Vec<_> = devices
         .iter()
-        .map(|device| device.name.as_str())
         .zip(statuses)
+        .map(|(device, status)| StatusRow {
+            name: &device.name,
+            status,
+            cooldown_remaining: app.relogin_cooldown.remaining(&device.ip),
+        })
         .collect();
     let disabled: Vec<_> = app
         .config
@@ -134,7 +139,8 @@ async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
 }
 
 /// Relogins one named device, or every device that is neither dry nor
-/// disabled when no name is given. A disabled device is refused by name.
+/// disabled when no name is given. A disabled device is refused by name. A
+/// manual relogin ignores the relogin cooldown and does not count toward it.
 async fn handle_relogin(
     bot: &Bot,
     chat: ChatId,
@@ -196,7 +202,9 @@ mod tests {
     use super::{chat_is_authorized, handle_relogin, handle_status, register_menu, start_message};
     use crate::config::DeviceConfig;
     use crate::monitor::relogin::ReloginScope;
-    use crate::test_support::{TestServer, app_context, fake_device, fake_srun, ok};
+    use crate::test_support::{
+        TestServer, app_context, fake_device, fake_srun, hourly_cooldown, ok,
+    };
     use serde_json::json;
     use std::time::Duration;
     use teloxide::Bot;
@@ -314,6 +322,34 @@ mod tests {
               0/1 台设备可达 (另有 1 台已禁用) · 0/0 条线路在线 · ↓ 0.0 KB/s ↑ 0.0 KB/s\n\n\
               🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备连接失败 (连接被拒绝)\n\
               ⏸️ <b>设备1</b> · 已禁用 (disable)"]
+        );
+    }
+
+    #[tokio::test]
+    async fn status_shows_how_long_a_paused_device_waits() {
+        let device_api = fake_device(
+            json!([{"tag": "wan1", "status": "disconnected", "macaddr": "02:00:00:00:00:01"}]),
+            ok("{}"),
+        )
+        .await;
+        let srun_api = fake_srun().await;
+        let devices = vec![device("设备1", "127.0.0.1", false)];
+        let mut app = app_context(&device_api, &srun_api, devices).await;
+        app.relogin_cooldown = hourly_cooldown(1);
+        app.relogin_cooldown.record("127.0.0.1");
+        let telegram_api = TestServer::start(|_| ok(SENT)).await;
+
+        handle_status(&bot(&telegram_api), ChatId(42), &app).await;
+
+        // How much is left depends on the clock; `messages` tests its wording.
+        let text = sent_texts(&telegram_api).remove(0);
+        let device_rows = text.split_once("\n\n").unwrap().1;
+        assert!(
+            device_rows.starts_with(
+                "🔴 <b>设备1</b> · 0/1 在线\n  🔴 wan1 断线 <code>02:00:00:00:00:01</code>\n  \
+                 ⏸️ 自动重拨冷却中，剩余 "
+            ),
+            "{device_rows}"
         );
     }
 

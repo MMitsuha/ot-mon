@@ -1,13 +1,23 @@
-export function formatSpeed(bytesPerSec: number): string {
+import { SPEED_UNIT_SIZES, type SpeedUnit } from "@/lib/speed-unit";
+
+/** A network speed, measured in bytes/s, in the reader's unit. */
+export function formatSpeed(bytesPerSec: number, unit: SpeedUnit): string {
   if (!Number.isFinite(bytesPerSec)) return "-";
-  const mbps = bytesPerSec / 1_048_576;
-  if (mbps >= 1000) {
-    return `${(mbps / 1024).toFixed(1)} GB/s`;
+  const [kilo, mega, giga] = SPEED_UNIT_SIZES[unit];
+  if (unit === "bits") {
+    // Uplinks often pass a gigabit, so Gbps keeps a second decimal: "1.25".
+    if (bytesPerSec >= giga) return `${(bytesPerSec / giga).toFixed(2)} Gbps`;
+    if (bytesPerSec >= mega) return `${(bytesPerSec / mega).toFixed(1)} Mbps`;
+    return `${(bytesPerSec / kilo).toFixed(1)} Kbps`;
   }
-  if (mbps >= 1) {
-    return `${mbps.toFixed(1)} MB/s`;
+  const megabytes = bytesPerSec / mega;
+  if (megabytes >= 1000) {
+    return `${(megabytes / 1024).toFixed(1)} GB/s`;
   }
-  return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
+  if (megabytes >= 1) {
+    return `${megabytes.toFixed(1)} MB/s`;
+  }
+  return `${(bytesPerSec / kilo).toFixed(1)} KB/s`;
 }
 
 export function formatBytes(bytes: number): string {

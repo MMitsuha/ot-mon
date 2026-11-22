@@ -7,6 +7,7 @@ function event(trigger: string, success: boolean): ReloginEvent {
   return {
     id: `${trigger}-${success}`,
     timestamp: "2026-10-09T04:00:00.000Z",
+    device_name: "test-device",
     tag: "line1",
     trigger,
     success,

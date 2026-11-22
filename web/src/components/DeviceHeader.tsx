@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
 import { buildManageBasePath } from "@/lib/device-proxy";
 import { DASHBOARD_TIME_RANGES, type DashboardHours } from "@/lib/time-range";
 import { ExternalLinkIcon } from "./icons";
@@ -55,14 +56,20 @@ export default function DeviceHeader({
   hours,
   onHoursChange,
 }: DeviceHeaderProps) {
+  const fleet = deviceIp === ALL_DEVICES;
+
   return (
     <header className={styles.header}>
       <div className={styles.identity}>
         <span className={styles.kicker}>
-          {deviceIp ? `Device · ${deviceIp}` : "Device"}
+          {fleet
+            ? "Fleet · combined"
+            : deviceIp
+              ? `Device · ${deviceIp}`
+              : "Device"}
         </span>
         <h1 key={deviceIp} className={styles.name}>
-          {deviceName || deviceIp || " "}
+          {fleet ? ALL_DEVICES_NAME : deviceName || deviceIp || " "}
         </h1>
         <p className={styles.status}>
           {details.map((detail, index) => (
@@ -91,7 +98,7 @@ export default function DeviceHeader({
           ) : null}
         </span>
         <RangeControl name="range" hours={hours} onChange={onHoursChange} />
-        {deviceIp && !disable ? (
+        {deviceIp && !disable && !fleet ? (
           <a
             className="btn btn-primary"
             href={buildManageBasePath(deviceIp)}

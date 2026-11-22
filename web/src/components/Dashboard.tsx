@@ -7,6 +7,8 @@ import {
   useDevices,
   useLoginRedirect,
 } from "@/hooks/use-dashboard-data";
+import { useSpeedUnit } from "@/hooks/use-speed-unit";
+import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
 import { buildChart, type SeriesSpec } from "@/lib/chart";
 import {
   dashboardSearch,
@@ -29,6 +31,7 @@ import {
 } from "@/lib/format";
 import { describeRequestError } from "@/lib/http";
 import { averageBy, usagePercent } from "@/lib/metrics";
+import { SPEED_UNIT_SIZES } from "@/lib/speed-unit";
 import {
   type DashboardHours,
   getBucketMinutes,
@@ -50,7 +53,6 @@ import TopNav from "./TopNav";
 import UsageSections from "./UsageSections";
 import styles from "./Dashboard.module.css";
 
-const KIB = 1024;
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
@@ -86,9 +88,6 @@ const MEMORY_SERIES: SeriesSpec<HardwareDataPoint>[] = [
   },
 ];
 
-/** Speeds are bytes/s. */
-const SPEED_UNITS = [KIB, MIB, GIB];
-
 /** How long past its bucket the newest line status may be before it is old news. */
 const STATUS_GRACE_MS = 5 * 60_000;
 
@@ -113,6 +112,7 @@ export default function Dashboard({
   const [hours, setHours] = useState<DashboardHours>(initialHours);
   const [diskSeries, setDiskSeries] = useState(DEFAULT_DISK_SERIES);
   const [retrying, setRetrying] = useState(false);
+  const [speedUnit, setSpeedUnit] = useSpeedUnit();
 
   const toggleDiskSeries = (key: DiskSeriesKey) =>
     setDiskSeries((current) => {
@@ -123,12 +123,15 @@ export default function Dashboard({
 
   const fleet = useDevices(initialDevices);
   const devices = fleet.devices;
-  // A device from the URL loads right away; the list only overrides it once
-  // it arrives without that device.
+  // The fleet view is always selectable; a device from the URL loads right
+  // away, and the list only overrides it once it arrives without that device.
   const deviceIp = devices
     ? resolveDeviceSelection(devices, selection)
     : selection;
-  const device = devices?.find((item) => item.device_ip === deviceIp);
+  const allDevices = deviceIp === ALL_DEVICES;
+  const device = allDevices
+    ? undefined
+    : devices?.find((item) => item.device_ip === deviceIp);
 
   const data = useDeviceData(deviceIp, hours);
   const error = fleet.error ?? data.error;
@@ -142,7 +145,8 @@ export default function Dashboard({
     }
   }, [deviceIp, hours]);
 
-  const deviceName = device?.device_name;
+  const deviceName =
+    device?.device_name ?? (allDevices ? ALL_DEVICES_NAME : undefined);
   useEffect(() => {
     document.title = pageTitle(deviceName);
   }, [deviceName]);
@@ -166,10 +170,11 @@ export default function Dashboard({
         series: SPEED_SERIES,
         hours: speed?.query.hours ?? hours,
         now: speed?.fetchedAt ?? 0,
-        units: SPEED_UNITS,
-        format: formatSpeed,
+        // The samples stay in bytes/s; only the scale and the labels change.
+        units: SPEED_UNIT_SIZES[speedUnit],
+        format: (value) => formatSpeed(value, speedUnit),
       }),
-    [speed, hours],
+    [speed, hours, speedUnit],
   );
 
   const latestHardware = hardware?.payload.at(-1);
@@ -185,7 +190,8 @@ export default function Dashboard({
       buildChart({
         ...common,
         series: CPU_SERIES,
-        max: 100,
+        // The fleet total can exceed 100%; let the scale follow the data.
+        max: allDevices ? undefined : 100,
         format: formatPercent,
         formatTick: formatWholePercent,
       }),
@@ -197,7 +203,7 @@ export default function Dashboard({
         format: formatBytes,
       }),
     ];
-  }, [hardware, hours, memoryTotal]);
+  }, [hardware, hours, memoryTotal, allDevices]);
 
   const diskViews = useMemo(
     () =>
@@ -241,31 +247,34 @@ export default function Dashboard({
           charts: buildDiskCharts(disk.data, diskSeries, {
             hours: disks.query.hours,
             now: disks.fetchedAt,
+            allDevices,
           }),
         };
       }),
-    [disks, diskSeries],
+    [disks, diskSeries, allDevices],
   );
 
   const speedPoints = speed?.payload ?? [];
   const latestSpeed = speedPoints.at(-1);
   const hardwarePoints = hardware?.payload ?? [];
+  const speedText = (bytesPerSec: number) =>
+    formatSpeed(bytesPerSec, speedUnit);
 
   const figures: StatFigure[] = [
     {
       label: "Download",
-      value: latestSpeed && formatSpeed(latestSpeed.totalDownSpeed),
+      value: latestSpeed && speedText(latestSpeed.totalDownSpeed),
       sub:
         latestSpeed &&
-        `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalDownSpeed))}`,
+        `Avg ${speedText(averageBy(speedPoints, (p) => p.totalDownSpeed))}`,
       note: yesterday && `Yesterday ${formatBytes(yesterday.downBytes)}`,
     },
     {
       label: "Upload",
-      value: latestSpeed && formatSpeed(latestSpeed.totalUpSpeed),
+      value: latestSpeed && speedText(latestSpeed.totalUpSpeed),
       sub:
         latestSpeed &&
-        `Avg ${formatSpeed(averageBy(speedPoints, (p) => p.totalUpSpeed))}`,
+        `Avg ${speedText(averageBy(speedPoints, (p) => p.totalUpSpeed))}`,
       note: yesterday && `Yesterday ${formatBytes(yesterday.upBytes)}`,
     },
     {
@@ -280,6 +289,9 @@ export default function Dashboard({
       sub:
         latestHardware &&
         `Avg ${formatPercent(averageBy(hardwarePoints, (p) => p.cpuUsage))}`,
+      // The fleet adds the per-device percentages; say so instead of
+      // presenting the total as a normalized fleet percentage.
+      note: allDevices ? "Total across devices" : undefined,
     },
     {
       label: "Memory",
@@ -294,6 +306,9 @@ export default function Dashboard({
   // the previous device stays dimmed below until this one loads. A snapshot
   // of the previous range still does: line status does not depend on it.
   const details: string[] = [];
+  if (allDevices && devices) {
+    details.push(`${devices.length} devices`);
+  }
   if (speed?.device === deviceIp) {
     if (latestSpeed) {
       const bucketMs = getBucketMinutes(speed.query.hours) * 60_000;
@@ -343,10 +358,10 @@ export default function Dashboard({
     resource.stale || data.switching;
 
   const latestDownload = latestSpeed
-    ? formatSpeed(latestSpeed.totalDownSpeed)
+    ? speedText(latestSpeed.totalDownSpeed)
     : "–";
   const latestUpload = latestSpeed
-    ? formatSpeed(latestSpeed.totalUpSpeed)
+    ? speedText(latestSpeed.totalUpSpeed)
     : "–";
   const noDevices = devices !== undefined && devices.length === 0;
 
@@ -400,11 +415,17 @@ export default function Dashboard({
               model={speedModel}
               loading={data.speed.loading}
               dimmed={held(data.speed)}
-              context={[deviceName, deviceIp, rangeLabel(hours)]
+              context={[
+                deviceName,
+                allDevices ? "combined" : deviceIp,
+                rangeLabel(hours),
+              ]
                 .filter(Boolean)
                 .join(" · ")}
               download={latestDownload}
               upload={latestUpload}
+              unit={speedUnit}
+              onUnitChange={setSpeedUnit}
               hours={hours}
               onHoursChange={setHours}
             />
@@ -413,7 +434,9 @@ export default function Dashboard({
               memoryModel={memoryModel}
               cpuNote={
                 latestHardware &&
-                `Now ${formatPercent(latestHardware.cpuUsage)} · Avg ${formatPercent(
+                `${allDevices ? "Total across devices · " : ""}Now ${formatPercent(
+                  latestHardware.cpuUsage,
+                )} · Avg ${formatPercent(
                   averageBy(hardwarePoints, (p) => p.cpuUsage),
                 )}`
               }
@@ -436,12 +459,14 @@ export default function Dashboard({
               disks={diskViews}
               shown={diskSeries}
               onToggle={toggleDiskSeries}
+              allDevices={allDevices}
               dimmed={held(data.disks)}
             />
             <EventsSection
               response={events?.payload}
               view={events ? `${events.device}|${events.query.hours}` : ""}
               rangeLabel={rangeLabel(events?.query.hours ?? hours)}
+              allDevices={allDevices}
               dry={device?.dry ?? false}
               disable={device?.disable ?? false}
               dimmed={held(data.events)}

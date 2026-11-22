@@ -1,5 +1,6 @@
 use crate::api::types::{DialStatus, PppoeStatusResponse, SrunApiError};
 use crate::error::OtMonError;
+use crate::monitor::cooldown::CooldownPolicy;
 use crate::monitor::relogin::{ReloginError, ReloginSummary};
 use crate::notify::events::{DisconnectedLine, NotifyMessage};
 use std::io::ErrorKind;
@@ -15,9 +16,11 @@ fn escape_html(value: &str) -> String {
 /// Renders a notification as Telegram HTML.
 pub fn render(message: &NotifyMessage) -> String {
     match message {
-        NotifyMessage::LineDisconnected { device_name, lines } => {
-            format_disconnect(device_name, lines)
-        }
+        NotifyMessage::LineDisconnected {
+            device_name,
+            lines,
+            cooldown_remaining,
+        } => format_disconnect(device_name, lines, *cooldown_remaining),
         NotifyMessage::ReloginComplete { summary } => format_relogin_summary(summary),
         NotifyMessage::DailyReloginStart => "🔄 <b>每日定时重拨开始</b>".to_string(),
         NotifyMessage::DailyReloginComplete { summaries } => {
@@ -33,7 +36,11 @@ pub fn render(message: &NotifyMessage) -> String {
     }
 }
 
-fn format_disconnect(device_name: &str, lines: &[DisconnectedLine]) -> String {
+fn format_disconnect(
+    device_name: &str,
+    lines: &[DisconnectedLine],
+    cooldown_remaining: Option<Duration>,
+) -> String {
     let mut msg = format!(
         "🔴 <b>{}</b>: 检测到 {} 条线路断线",
         escape_html(device_name),
@@ -49,7 +56,25 @@ fn format_disconnect(device_name: &str, lines: &[DisconnectedLine]) -> String {
             line.consecutive_disconnects
         ));
     }
+    if let Some(remaining) = cooldown_remaining {
+        msg.push_str(&format!("\n⏸️ {}，暂不重拨", describe_cooldown(remaining)));
+    }
     msg
+}
+
+/// How long a paused device still waits for its automatic relogins.
+fn describe_cooldown(remaining: Duration) -> String {
+    format!("自动重拨冷却中，剩余 {}", format_duration(remaining))
+}
+
+/// What a relogin that started a cooldown adds to its summary.
+fn describe_cooldown_start(policy: CooldownPolicy) -> String {
+    format!(
+        "{} 内已自动重拨 {} 次，暂停自动重拨 {} (手动重拨不受影响)",
+        format_duration(policy.window),
+        policy.limit,
+        format_duration(policy.cooldown)
+    )
 }
 
 fn format_device_unreachable(device_name: &str, error: &OtMonError) -> String {
@@ -65,6 +90,7 @@ fn describe_relogin_error(error: &ReloginError) -> String {
     match error {
         ReloginError::Disabled => "设备已禁用 (disable)，不执行重拨".to_string(),
         ReloginError::Dry => "设备为 dry 模式，不执行重拨".to_string(),
+        ReloginError::CoolingDown { remaining } => describe_cooldown(*remaining),
         ReloginError::NoLines => "设备没有线路".to_string(),
         ReloginError::Status(error) => format!("获取线路状态失败，{}", describe_error(error)),
         ReloginError::Login(error) => format!("批量登录失败，{}", describe_error(error)),
@@ -220,6 +246,12 @@ pub fn format_relogin_summary(s: &ReloginSummary) -> String {
     if s.is_noop() {
         return format!("ℹ️ <b>{device_name}</b>: 无需重拨\n未检测到需要替换的线路");
     }
+    if let Some(remaining) = s.cooldown_remaining() {
+        return format!(
+            "⏸️ <b>{device_name}</b>: 跳过重拨\n{}",
+            describe_cooldown(remaining)
+        );
+    }
 
     let status_icon = s.status_icon();
     let mut msg = format!(
@@ -242,6 +274,10 @@ pub fn format_relogin_summary(s: &ReloginSummary) -> String {
 
     if let Some(ref err) = s.error {
         msg.push_str(&format!("\n错误: {}", describe_relogin_error(err)));
+    }
+
+    if let Some(policy) = s.started_cooldown {
+        msg.push_str(&format!("\n⏸️ {}", describe_cooldown_start(policy)));
     }
 
     if !s.new_macs.is_empty() {
@@ -294,6 +330,9 @@ fn format_batch_relogin_complete(title: &str, summaries: &[ReloginSummary]) -> S
         if let Some(ref err) = s.error {
             msg.push_str(&format!("\n  错误: {}", describe_relogin_error(err)));
         }
+        if let Some(policy) = s.started_cooldown {
+            msg.push_str(&format!("\n  ⏸️ {}", describe_cooldown_start(policy)));
+        }
     }
 
     msg
@@ -304,17 +343,22 @@ const TELEGRAM_TEXT_LIMIT: usize = 4096;
 /// Down lines listed per device in `/status`; any others are only counted.
 const STATUS_DOWN_LINES_SHOWN: usize = 5;
 
+/// One monitored device in the `/status` reply.
+pub struct StatusRow<'a> {
+    pub name: &'a str,
+    pub status: Result<PppoeStatusResponse, OtMonError>,
+    /// Time left in the device's relogin cooldown, if it is paused.
+    pub cooldown_remaining: Option<Duration>,
+}
+
 /// The `/status` reply as one message: a fleet summary, then one row per
 /// monitored device with the lines that are down, and last one row per
 /// disabled device, which is not queried. Healthy lines are only counted,
 /// which keeps a large fleet within Telegram's message limit.
-pub fn format_status_report(
-    devices: &[(&str, Result<PppoeStatusResponse, OtMonError>)],
-    disabled: &[&str],
-) -> String {
+pub fn format_status_report(devices: &[StatusRow<'_>], disabled: &[&str]) -> String {
     let reachable: Vec<&PppoeStatusResponse> = devices
         .iter()
-        .filter_map(|(_, status)| status.as_ref().ok())
+        .filter_map(|device| device.status.as_ref().ok())
         .collect();
     let fleet = LineTotals::of(reachable.iter().flat_map(|status| &status.multidial));
     let mut device_count = if reachable.len() == devices.len() {
@@ -332,15 +376,18 @@ pub fn format_status_report(
         fleet.total,
         fleet.speeds()
     );
-    for (name, status) in devices {
+    for device in devices {
         msg.push('\n');
-        match status {
-            Ok(status) => push_device_status(&mut msg, name, status),
+        match &device.status {
+            Ok(status) => push_device_status(&mut msg, device.name, status),
             Err(error) => msg.push_str(&format!(
                 "🔴 <b>{}</b> · 无法获取状态\n  原因: {}",
-                escape_html(name),
+                escape_html(device.name),
                 describe_error(error)
             )),
+        }
+        if let Some(remaining) = device.cooldown_remaining {
+            msg.push_str(&format!("\n  ⏸️ {}", describe_cooldown(remaining)));
         }
     }
     for name in disabled {
@@ -467,16 +514,19 @@ fn fit_telegram_limit(text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        TELEGRAM_TEXT_LIMIT, describe_error, escape_html, format_duration, format_manual_complete,
-        format_relogin_summary, format_speed, format_status_report, render,
+        StatusRow, TELEGRAM_TEXT_LIMIT, describe_error, escape_html, format_duration,
+        format_manual_complete, format_relogin_summary, format_speed, format_status_report, render,
     };
     use crate::api::types::{PppoeStatusResponse, SrunApiError};
     use crate::error::OtMonError;
+    use crate::monitor::cooldown::CooldownPolicy;
     use crate::monitor::relogin::{ReloginError, ReloginSummary};
     use crate::notify::events::{DisconnectedLine, NotifyMessage};
     use crate::test_support::TestServer;
     use std::time::Duration;
     use tokio::net::TcpListener;
+
+    const MINUTE: Duration = Duration::from_secs(60);
 
     fn device_rejected(code: i32, message: &str) -> OtMonError {
         OtMonError::DeviceRejected {
@@ -531,6 +581,7 @@ mod tests {
             failed_logins,
             config_uploaded,
             error,
+            started_cooldown: None,
         }
     }
 
@@ -598,19 +649,83 @@ mod tests {
 
     #[test]
     fn disconnect_alert_lists_each_line_with_its_streak() {
-        let message = render(&NotifyMessage::LineDisconnected {
-            device_name: "device <A>".to_string(),
-            lines: vec![DisconnectedLine {
-                key: "wan<1>".to_string(),
-                macaddr: "00:00:00:00:00:01".to_string(),
-                ipaddr: "10.0.0.2".to_string(),
-                status: "disconnected".to_string(),
-                consecutive_disconnects: 3,
-            }],
-        });
+        let alert = |cooldown_remaining| {
+            render(&NotifyMessage::LineDisconnected {
+                device_name: "device <A>".to_string(),
+                lines: vec![DisconnectedLine {
+                    key: "wan<1>".to_string(),
+                    macaddr: "00:00:00:00:00:01".to_string(),
+                    ipaddr: "10.0.0.2".to_string(),
+                    status: "disconnected".to_string(),
+                    consecutive_disconnects: 3,
+                }],
+                cooldown_remaining,
+            })
+        };
+        let lines = "🔴 <b>device &lt;A&gt;</b>: 检测到 1 条线路断线\n  wan&lt;1&gt; (00:00:00:00:00:01) [10.0.0.2]: disconnected (连续断线 3次)";
+
+        assert_eq!(alert(None), lines);
         assert_eq!(
-            message,
-            "🔴 <b>device &lt;A&gt;</b>: 检测到 1 条线路断线\n  wan&lt;1&gt; (00:00:00:00:00:01) [10.0.0.2]: disconnected (连续断线 3次)"
+            alert(Some(57 * MINUTE)),
+            format!("{lines}\n⏸️ 自动重拨冷却中，剩余 57m，暂不重拨")
+        );
+    }
+
+    fn hourly_policy(limit: u32) -> CooldownPolicy {
+        CooldownPolicy {
+            limit,
+            window: 60 * MINUTE,
+            cooldown: 60 * MINUTE,
+        }
+    }
+
+    #[test]
+    fn a_relogin_that_starts_a_cooldown_says_so() {
+        let mut value = summary(1, 0, true, None);
+        value.new_macs = vec!["02:00:00:00:00:01".to_string()];
+        value.started_cooldown = Some(hourly_policy(5));
+        assert_eq!(
+            format_relogin_summary(&value),
+            "✅ <b>test-device</b>: 重拨完成\n替换: 1/2 条线路\n配置上传: 成功\n\
+             ⏸️ 1h 内已自动重拨 5 次，暂停自动重拨 1h (手动重拨不受影响)\n\
+             新MAC:\n  <code>02:00:00:00:00:01</code>"
+        );
+
+        // A failed attempt counts toward the limit as well.
+        let no_macs = OtMonError::SrunOperationFailed {
+            operation: "login/random count=2".to_string(),
+            message: "经过 4 个批次仍未获得可用 MAC".to_string(),
+        };
+        let mut value = summary(0, 2, false, Some(ReloginError::Login(no_macs)));
+        value.started_cooldown = Some(hourly_policy(3));
+        let message = format_daily_complete(vec![value]);
+        assert!(message.ends_with(
+            "\n  登录失败: 2 条\n  错误: 批量登录失败，经过 4 个批次仍未获得可用 MAC\n  \
+             ⏸️ 1h 内已自动重拨 3 次，暂停自动重拨 1h (手动重拨不受影响)"
+        ));
+    }
+
+    #[test]
+    fn a_relogin_skipped_for_the_cooldown_says_how_long_is_left() {
+        let paused = || {
+            let error = ReloginError::CoolingDown {
+                remaining: 35 * MINUTE,
+            };
+            ReloginSummary {
+                total_lines: 0,
+                ..summary(0, 0, false, Some(error))
+            }
+        };
+
+        assert_eq!(
+            format_relogin_summary(&paused()),
+            "⏸️ <b>test-device</b>: 跳过重拨\n自动重拨冷却中，剩余 35m"
+        );
+        assert_eq!(
+            format_daily_complete(vec![summary(2, 0, true, None), paused()]),
+            "📋 <b>每日重拨完成</b>\n总替换: 2/2 条线路\n状态: 部分失败 ❌\n\n\
+             ✅ <b>test-device</b>: 2/2 条\n\n\
+             ⏸️ <b>test-device</b>: 0/0 条\n  错误: 自动重拨冷却中，剩余 35m"
         );
     }
 
@@ -657,8 +772,9 @@ mod tests {
             .timeout(Duration::from_millis(200))
             .build()
             .unwrap();
+        let refused_client = reqwest::Client::builder().build().unwrap();
 
-        let refused = client
+        let refused = refused_client
             .get(closed_port_url().await)
             .send()
             .await
@@ -667,7 +783,7 @@ mod tests {
             describe_error(&device_api(refused)),
             "设备连接失败 (连接被拒绝)"
         );
-        let refused = client
+        let refused = refused_client
             .get(closed_port_url().await)
             .send()
             .await
@@ -765,6 +881,14 @@ mod tests {
         serde_json::from_value(serde_json::json!({ "multidial": lines })).unwrap()
     }
 
+    fn row(name: &str, status: Result<PppoeStatusResponse, OtMonError>) -> StatusRow<'_> {
+        StatusRow {
+            name,
+            status,
+            cooldown_remaining: None,
+        }
+    }
+
     fn line(tag: &str, status: &str, mac: &str, down: i64, up: i64) -> serde_json::Value {
         serde_json::json!({
             "tag": tag, "status": status, "macaddr": mac, "downspeed": down, "upspeed": up,
@@ -789,10 +913,16 @@ mod tests {
         ]));
         let report = format_status_report(
             &[
-                ("设备1", Ok(healthy)),
-                ("设备2", Ok(degraded)),
-                ("设备3", Err(device_rejected(10016, "登录过期"))),
-                ("设备4", Ok(pppoe_status(serde_json::json!([])))),
+                row("设备1", Ok(healthy)),
+                StatusRow {
+                    cooldown_remaining: Some(35 * MINUTE),
+                    ..row("设备2", Ok(degraded))
+                },
+                StatusRow {
+                    cooldown_remaining: Some(5 * MINUTE),
+                    ..row("设备3", Err(device_rejected(10016, "登录过期")))
+                },
+                row("设备4", Ok(pppoe_status(serde_json::json!([])))),
             ],
             &[],
         );
@@ -811,8 +941,10 @@ mod tests {
                 "  🔴 wan5 断线",
                 "  🔴 wan6 断线 <code>02:00:00:00:00:16</code>",
                 "  … 另有 1 条断线",
+                "  ⏸️ 自动重拨冷却中，剩余 35m",
                 "🔴 <b>设备3</b> · 无法获取状态",
                 "  原因: 设备返回错误 <code>10016</code>: 登录过期",
+                "  ⏸️ 自动重拨冷却中，剩余 5m",
                 "ℹ️ <b>设备4</b> · 没有线路",
             ]
             .join("\n")
@@ -822,7 +954,7 @@ mod tests {
     #[test]
     fn status_report_of_a_fully_reachable_fleet_counts_devices_only() {
         let report = format_status_report(
-            &[(
+            &[row(
                 "设备1",
                 Ok(pppoe_status(serde_json::json!([line(
                     "wan1",
@@ -846,7 +978,7 @@ mod tests {
         const MIB: i64 = 1_048_576;
         let report = format_status_report(
             &[
-                (
+                row(
                     "设备1",
                     Ok(pppoe_status(serde_json::json!([line(
                         "wan1",
@@ -856,7 +988,7 @@ mod tests {
                         0
                     )]))),
                 ),
-                ("设备2", Err(device_rejected(10016, "登录过期"))),
+                row("设备2", Err(device_rejected(10016, "登录过期"))),
             ],
             &["设备<3>", "设备4"],
         );
@@ -894,8 +1026,8 @@ mod tests {
         let devices: Vec<_> = names
             .iter()
             .map(|name| {
-                (
-                    name.as_str(),
+                row(
+                    name,
                     Ok(pppoe_status(serde_json::Value::Array(down.clone()))),
                 )
             })

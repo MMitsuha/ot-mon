@@ -6,8 +6,10 @@ use crate::api::srun::SrunClient;
 use crate::config::{Config, DeviceConfig, MongoConfig, MonitorConfig, SrunConfig, TelegramConfig};
 use crate::context::AppContext;
 use crate::db::mongo::MongoStore;
+use crate::monitor::cooldown::{CooldownPolicy, ReloginCooldown};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -265,6 +267,17 @@ pub async fn app_context(
         device_client: DeviceClient::with_port(device_api.port),
         srun: SrunClient::new(&config.srun),
         mongo: MongoStore::connect(&config.mongodb).await.unwrap(),
+        relogin_cooldown: ReloginCooldown::new(None),
         config,
     }
+}
+
+/// A cooldown that pauses a device's automatic relogins for an hour once
+/// `limit` of them ran within an hour.
+pub fn hourly_cooldown(limit: u32) -> ReloginCooldown {
+    ReloginCooldown::new(Some(CooldownPolicy {
+        limit,
+        window: Duration::from_secs(3600),
+        cooldown: Duration::from_secs(3600),
+    }))
 }

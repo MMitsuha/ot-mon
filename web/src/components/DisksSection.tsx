@@ -28,6 +28,8 @@ interface DisksSectionProps {
   /** The series every disk's charts plot. */
   shown: ReadonlySet<DiskSeriesKey>;
   onToggle: (key: DiskSeriesKey) => void;
+  /** The series combines every device's disks. */
+  allDevices: boolean;
   dimmed: boolean;
 }
 
@@ -35,6 +37,7 @@ export default function DisksSection({
   disks,
   shown,
   onToggle,
+  allDevices,
   dimmed,
 }: DisksSectionProps) {
   return (
@@ -45,7 +48,9 @@ export default function DisksSection({
         </h2>
         {disks ? (
           <span className={section.note}>
-            {disks.length} {disks.length === 1 ? "disk" : "disks"}
+            {allDevices
+              ? "Combined across devices"
+              : `${disks.length} ${disks.length === 1 ? "disk" : "disks"}`}
           </span>
         ) : null}
         <div className={`${styles.series} ${section.end}`}>
@@ -82,7 +87,9 @@ export default function DisksSection({
 
       {disks?.length === 0 ? (
         <p className={section.empty}>
-          No disks reported by this device in the selected range.
+          {allDevices
+            ? "No disks reported by any device in the selected range."
+            : "No disks reported by this device in the selected range."}
         </p>
       ) : null}
 
@@ -132,7 +139,11 @@ export default function DisksSection({
                 </div>
                 <TimeChart
                   model={chart.model}
-                  title={`Disk ${disk.sn} ${chart.title.toLowerCase()}`}
+                  title={
+                    allDevices
+                      ? `All devices ${chart.title.toLowerCase()}`
+                      : `Disk ${disk.sn} ${chart.title.toLowerCase()}`
+                  }
                   height={disk.charts.length > 1 ? "150px" : "200px"}
                   dimmed={dimmed}
                 />

@@ -96,6 +96,8 @@ export interface YesterdayTotal {
 export interface ReloginEvent {
   id: string;
   timestamp: string;
+  /** The device the event belongs to, shown when the whole fleet is selected. */
+  device_name: string;
   /** Line key, e.g. "line3". */
   tag: string;
   /** "auto_disconnect" | "daily_schedule" | "manual" */

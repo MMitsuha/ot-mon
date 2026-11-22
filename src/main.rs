@@ -12,8 +12,10 @@ mod test_support;
 use crate::config::Config;
 use crate::context::AppContext;
 use crate::db::mongo::MongoStore;
+use crate::monitor::cooldown::CooldownPolicy;
 use crate::monitor::{poller, scheduler};
 use crate::notify::events::Notifier;
+use crate::notify::messages::format_duration;
 use crate::notify::telegram;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,6 +52,15 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or("disabled"),
         "ℹ️ ot-mon 启动"
     );
+    match CooldownPolicy::from_config(&config.monitor) {
+        Some(policy) => tracing::info!(
+            limit = policy.limit,
+            window = %format_duration(policy.window),
+            cooldown = %format_duration(policy.cooldown),
+            "ℹ️ 自动重拨冷却已启用"
+        ),
+        None => tracing::info!("ℹ️ relogin_limit 未配置，自动重拨不限次数"),
+    }
     for device in config.devices.iter().filter(|device| device.disable) {
         tracing::info!(device = %device.name, "ℹ️ 设备已禁用，不监控也不重拨");
     }

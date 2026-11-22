@@ -33,11 +33,11 @@ The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram
 
 ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. The daemon watches network devices for disconnected lines, automatically re-dials them through srun-auto-dial, persists time-series status to MongoDB, and sends notifications through Telegram.
 
-`src/main.rs` builds one shared `AppContext` (`src/context.rs`: config, `DeviceClient`, `SrunClient`, `MongoStore`), replaces the `devices` collection with the configured devices and their `dry`/`disable` flags (`MongoStore::sync_devices`), and runs three concurrent Tokio tasks. A device with `disable = true` is left out of all of them: it is never polled, relogged, or queried, and only listed as disabled.
+`src/main.rs` builds one shared `AppContext` (`src/context.rs`: config, `DeviceClient`, `SrunClient`, `MongoStore`, and the `ReloginCooldown`), replaces the `devices` collection with the configured devices and their `dry`/`disable` flags (`MongoStore::sync_devices`), and runs three concurrent Tokio tasks. A device with `disable = true` is left out of all of them: it is never polled, relogged, or queried, and only listed as disabled.
 
-1. **Poller** (`src/monitor/poller.rs`) polls each `Config::monitored_devices()` device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`.
-2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_fleet` with `ReloginScope::All` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` or `disable = true` are skipped.
-3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`. `/status` lists disabled devices without querying them, and the relogin commands refuse a disabled device by name. On startup it publishes those commands as the configured chat's command menu (`setMyCommands` scoped to `telegram.chat_id`), retrying in the background until Telegram accepts it. Commands are answered by `serve_commands`, which rebuilds the teloxide dispatcher every 30 s while Telegram is unreachable or rejects the token; it calls `Dispatcher::try_dispatch_with_listener`, because `Dispatcher::dispatch` panics when its startup `getMe` fails.
+1. **Poller** (`src/monitor/poller.rs`) polls each `Config::monitored_devices()` device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`. While the device is in relogin cooldown, a line is instead alerted once, on the poll that takes it to the threshold, and not relogged; its streak carries on, so the first poll after the cooldown relogins the lines still down.
+2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_fleet` with `ReloginScope::All` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` or `disable = true` are skipped, and a device in relogin cooldown shows up in the summary as skipped.
+3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`. `/status` lists disabled devices without querying them and shows the cooldown left on paused devices, and the relogin commands refuse a disabled device by name. On startup it publishes those commands as the configured chat's command menu (`setMyCommands` scoped to `telegram.chat_id`), retrying in the background until Telegram accepts it. Commands are answered by `serve_commands`, which rebuilds the teloxide dispatcher every 30 s while Telegram is unreachable or rejects the token; it calls `Dispatcher::try_dispatch_with_listener`, because `Dispatcher::dispatch` panics when its startup `getMe` fails.
 
 ### Relogin Flow (`src/monitor/relogin.rs`)
 
@@ -48,6 +48,10 @@ ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. Th
 - `All`: every line on the device. Used by the daily schedule and `/reloginall`.
 
 Lines that receive a new MAC are uploaded as minimal entries; all other lines are uploaded as full entries to preserve existing config. The workflow calls `SrunClient::login_random_until_success`, forwarding `devices[].userinfo_path` to srun-auto-dial when configured, encrypts the network-line payload with `crypto::encrypt_request`, uploads it through `DeviceClient::set_network_config`, and writes `ReloginEventDoc` records to MongoDB. The whole read/login/upload sequence holds the srun client's relogin workflow lock. A failed relogin records a `ReloginError` naming the step that failed and keeping the underlying `OtMonError`.
+
+### Relogin Cooldown (`src/monitor/cooldown.rs`)
+
+`ReloginCooldown` keeps, per device IP and in memory only, the start times of recent automatic relogins (`ReloginTrigger::AutoDisconnect` and `DailySchedule`, see `ReloginTrigger::is_automatic`). Under the workflow lock, `relogin_device` refuses an automatic relogin of a paused device with `ReloginError::CoolingDown`, before contacting anything, and counts every automatic relogin that goes on to log in, whether it then succeeds or not. The one that reaches `monitor.relogin_limit` within `relogin_window_secs` still runs, pauses the device for `relogin_cooldown_secs`, and sets `ReloginSummary::started_cooldown`, which its Telegram summary announces; the count then starts over. Manual relogins neither count nor wait. Without `relogin_limit` no device is ever paused, and a restart clears every cooldown.
 
 ### Crypto (`src/crypto.rs`)
 
@@ -80,10 +84,10 @@ Next.js dashboard          -> MongoDB read APIs + /manage/:deviceIp device rever
 
 - `src/api/` - HTTP clients: `DeviceClient`, `SrunClient`, and request/response structs in `types.rs`.
 - `src/config.rs` - TOML config deserialization, per-section validation, defaults for monitor, MongoDB, the per-device `dry`/`disable` flags, and `userinfo_path`, plus the `monitored_devices()` and `relogin_devices()` filters.
-- `src/context.rs` - `AppContext`, the config and clients shared by all tasks.
+- `src/context.rs` - `AppContext`, the config, clients, and relogin cooldown shared by all tasks.
 - `src/crypto.rs` - AES/RSA encryption and request signing for device config upload.
 - `src/db/` - MongoDB storage, document schemas and their constructors, indexes, and inserts.
-- `src/monitor/` - poller, scheduler, and relogin workflows.
+- `src/monitor/` - poller, scheduler, relogin workflows, and the per-device relogin cooldown.
 - `src/notify/events.rs` - cross-module notification events and the best-effort `Notifier` sender.
 - `src/notify/messages.rs` - Telegram HTML rendering for notifications, relogin summaries, and `/status`, including the operator-facing wording for errors.
 - `src/notify/telegram/` - bot state, commands, and sender loop.
@@ -97,24 +101,26 @@ The dashboard uses Bun, Next.js App Router, TypeScript, SWR, and plain CSS, with
 Motion is a token-driven garnish, never information: `--ease-out` and the `--motion-*` durations in `globals.css` set a staggered rise on first load, an ink wipe on the charts, figure and meter changes, and the dialog's fade; the theme toggle cross-fades through a view transition (`web/src/lib/motion.ts`). Components animate opacity and a few pixels of transform only, never layout, and `prefers-reduced-motion: reduce` turns all of it off.
 
 - `web/src/app/api/devices/route.ts` - every device in `pppoe_status` or the daemon's `devices` collection, with its name and `dry`/`disable` flags; the configured entry wins over the latest sample, so disabled devices, which write no status, are listed too. The dashboard marks them disabled, opens on a monitored device by default, and offers no Manage link for them.
-- `web/src/app/api/speed/route.ts` - time-bucketed upload/download speed aggregation.
-- `web/src/app/api/yesterday-total/route.ts` - yesterday traffic estimate from sampled speeds.
-- `web/src/app/api/hardware/route.ts` - CPU, memory, aggregate disk, and IO aggregation.
-- `web/src/app/api/disks/route.ts` - per-disk capacity and IO series.
-- `web/src/app/api/relogin-events/route.ts` - a device's `relogin_events` in the selected range, newest first, capped at 1000 with a `truncated` flag.
-- `web/src/lib/pipelines.ts` - the MongoDB aggregation pipelines behind those routes, built from `mongo-aggregation.ts` expression helpers; route handlers only parse the query and run them.
+- `web/src/lib/all-devices.ts` - the `all` sentinel and label for the dashboard's fleet view. The speed, hardware, disk, yesterday, and event routes accept `?device=all`; `parseDeviceTarget` still rejects it, so the manage proxy cannot use it.
+- `web/src/app/api/speed/route.ts` - time-bucketed upload/download speed aggregation; `device=all` adds up each device's own bucket value (mean speeds, latest line counts).
+- `web/src/app/api/yesterday-total/route.ts` - yesterday traffic estimate from sampled speeds; `device=all` returns the fleet's total traffic.
+- `web/src/app/api/hardware/route.ts` - CPU, memory, aggregate disk, and IO aggregation; `device=all` adds up every device's own bucket value, including the CPU and IO utilization percentages, which can exceed 100.
+- `web/src/app/api/disks/route.ts` - per-disk capacity and IO series; `device=all` returns one `All disks` series that adds up every device's disk field, including waits and utilization.
+- `web/src/app/api/relogin-events/route.ts` - a device's `relogin_events` in the selected range, newest first, capped at 1000 with a `truncated` flag. With `device=all` it first reads the device list and only returns events for those devices, naming each one.
+- `web/src/lib/pipelines.ts` - the MongoDB aggregation pipelines behind those routes, including their fleet-total variants, built from `mongo-aggregation.ts` expression helpers; route handlers only parse the query and run them. The daemon polls devices one after another and a round can outlast a bucket, so a device with no sample in a fleet bucket counts with its latest bucket from the previous `FLEET_LOOKBACK_MS` (five minutes); carried values never make a bucket on their own.
 - `web/src/lib/time-range.ts` - dashboard time ranges, their `?range=` values, and the hours-to-bucket mapping shared by the API and the charts.
 - `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - reverse proxy to any device UI; the target only has to be a routable IPv4 address plus port, not a monitored device.
 - `web/src/proxy.ts` - enforces web authentication, exempts internal-network clients, and rewrites relative assets back into the managed device route.
 - `web/src/app/layout.tsx` - loads Cormorant Garamond (headings), Lora (text), EB Garamond (figures), and Newsreader (small figures) through `next/font` and runs `web/src/lib/theme.ts`'s inline script, which applies the stored or system light/dark theme before the first paint.
-- `web/src/app/page.tsx` - passes `?device=`, `?range=`, whether a session cookie exists, and the device list to `Dashboard`, which keeps the URL in sync with `history.replaceState`. The list (waited for up to a second, else left to the browser) lets the first render and the page title show the device's name instead of its IP.
+- `web/src/app/page.tsx` - passes `?device=`, `?range=`, whether a session cookie exists, and the device list to `Dashboard`, which keeps the URL in sync with `history.replaceState`. The list (waited for up to a second, else left to the browser) lets the first render and the page title show the device's name instead of its IP. `?device=all` selects the fleet view and titles it `All devices`.
 - `web/src/hooks/use-dashboard-data.ts` - SWR loading and refresh cadence. Every response is a snapshot of the query it answers and its fetch time, and charts end at the fetch time. While another device or range loads, sections hold the previous snapshot and change together once all of the new one has arrived; they dim only if that takes longer than `--wait-delay` (500 ms), and the header keeps its line status while only the range changes. A 401 sends the browser to `/auth`.
-- `web/src/components/Dashboard.tsx` - derives the figures and chart models and composes `TopNav`, `DeviceHeader`, `StatFigures`, `SpeedSection` (its fullscreen view is a native modal `<dialog>`), `UsageSections`, `DisksSection`, and `EventsSection`.
+- `web/src/components/Dashboard.tsx` - derives the figures and chart models and composes `TopNav`, `DeviceHeader`, `StatFigures`, `SpeedSection` (its fullscreen view is a native modal `<dialog>`), `UsageSections`, `DisksSection`, and `EventsSection`; the `ALL_DEVICES` selection renders their fleet totals. CPU totals can exceed 100%, so that chart drops its fixed scale for the fleet view.
 - `web/src/components/TimeChart.tsx` - the SVG time chart with average lines, hatched sampling gaps, a crosshair tooltip, and arrow-key reading. Its model comes from `web/src/lib/chart.ts`: pure, tested code that positions samples by time, finds gaps, and rounds the scale.
 - `web/src/lib/disk-charts.ts` - the disk series grouped by unit: throughput (read, write), latency (r/w await, svctm), and utilization (used space, util), each listed gold, ink, then blue. Every unit gets a chart of its own instead of a second axis, and only while one of its series is shown; the Disks section toggles a series for all disks at once, starting with read and write.
+- `web/src/lib/speed-unit.ts` - the unit network speeds are read in: bytes (`MB/s`, counted in 1024s, the default) or bits (`Mbps`, counted in 1000s, as line rates are quoted, so 1 Mbps is 125,000 bytes/s). The Speed section's switch, also in its fullscreen view, changes the Download and Upload figures and the speed chart's scale and labels; the samples stay in bytes/s, and disk throughput and traffic totals stay in bytes. `web/src/hooks/use-speed-unit.ts` keeps the choice in `localStorage`, like the theme, and follows a change made in another tab; the server renders the default, and a stored choice takes over on hydration, before any speed has loaded.
 - `web/src/lib/mongodb.ts` - HMR-safe MongoDB client singleton, the collection names (`devices`, `pppoe_status`, `hardware_status`, `relogin_events`), and a typed `aggregate` helper. It is server-only, so pipelines that reach another collection take its name as a parameter.
 - `web/src/lib/device-auth.ts` - server-only device target validation and `site_cookie` generation.
-- `web/src/lib/device-target.ts` - IPv4 and port validation for `/manage/:deviceIp` and the `device` query parameter.
+- `web/src/lib/device-target.ts` - IPv4 and port validation for `/manage/:deviceIp`; the dashboard's `device=all` is handled before this check, so it never reaches the manage proxy.
 - `web/src/lib/ipv4.ts` - IPv4 address and CIDR parsing shared by the target and network checks.
 - `web/src/lib/trusted-network.ts` - fail-closed check for the four LAN networks that may skip login, plus its trusted-proxy configuration.
 
@@ -127,6 +133,7 @@ Key daemon options:
 - `monitor.poll_interval_secs` - poll interval in seconds, default `60`.
 - `monitor.daily_relogin_time` - optional `HH:MM`; omit to disable daily full relogin.
 - `monitor.disconnect_threshold` - consecutive disconnect polls before relogin, default `1`.
+- `monitor.relogin_limit` - optional; automatic relogins of one device allowed within `monitor.relogin_window_secs` (default `3600`) before its automatic relogins pause for `monitor.relogin_cooldown_secs` (default `3600`). Omit to never pause.
 - `devices[].dry` - monitor-only when `true`.
 - `devices[].disable` - when `true`, never polled or relogged, automatically or by command; Telegram and the dashboard show it as disabled. Takes precedence over `dry`.
 - `devices[].userinfo_path` - optional credentials JSON path forwarded to srun-auto-dial `/api/login/random`; do not mix provider-specific files.

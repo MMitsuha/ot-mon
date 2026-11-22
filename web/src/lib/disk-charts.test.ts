@@ -89,6 +89,18 @@ describe("buildDiskCharts", () => {
     ]);
   });
 
+  test("lets summed fleet utilization exceed a fixed 100% scale", () => {
+    const [chart] = buildDiskCharts(
+      samples({ util: 250 }),
+      new Set(["util"]),
+      { ...RANGE, allDevices: true },
+    );
+    expect(chart.model.samples[0].values).toEqual([250]);
+    expect(Number(chart.model.yTicks.at(-1)?.label.replace("%", ""))).toBeGreaterThan(
+      100,
+    );
+  });
+
   test("labels latency ticks as precisely as they need", () => {
     expect(ticks(["rAwait"], { rAwait: 0.3 })).toEqual([
       "0.1ms",

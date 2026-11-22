@@ -31,6 +31,8 @@ interface EventsSectionProps {
   /** Identifies the device and range the response answers. */
   view: string;
   rangeLabel: string;
+  /** The response interleaves every device. */
+  allDevices: boolean;
   dry: boolean;
   disable: boolean;
   dimmed: boolean;
@@ -40,6 +42,7 @@ export default function EventsSection({
   response,
   view,
   rangeLabel,
+  allDevices,
   dry,
   disable,
   dimmed,
@@ -72,7 +75,9 @@ export default function EventsSection({
       emptyText =
         "This device runs in dry mode: it is monitored only and never relogged.";
     } else if (events.length === 0) {
-      emptyText = `No relogins recorded in the last ${rangeLabel}.`;
+      emptyText = allDevices
+        ? `No relogins recorded on any device in the last ${rangeLabel}.`
+        : `No relogins recorded in the last ${rangeLabel}.`;
     } else {
       emptyText = `No events match this filter in the last ${rangeLabel}.`;
     }
@@ -104,12 +109,20 @@ export default function EventsSection({
       {rows.length > 0 ? (
         <>
           <div className={styles.scroller}>
-            <table className={`table ${styles.table}`}>
+            <table
+              className={`table ${styles.table}`}
+              data-all={allDevices ? "" : undefined}
+            >
               <thead>
                 <tr>
                   <th scope="col" className={styles.time}>
                     Time
                   </th>
+                  {allDevices ? (
+                    <th scope="col" className={styles.device}>
+                      Device
+                    </th>
+                  ) : null}
                   <th scope="col" className={styles.line}>
                     Line
                   </th>
@@ -132,6 +145,11 @@ export default function EventsSection({
                       <td className={`${styles.nowrap} ${styles.figures}`}>
                         {formatDateTime(Date.parse(event.timestamp))}
                       </td>
+                      {allDevices ? (
+                        <td className={styles.nowrap}>
+                          {event.device_name || "—"}
+                        </td>
+                      ) : null}
                       <td className={`${styles.nowrap} ${styles.figures}`}>
                         {event.tag || "—"}
                       </td>

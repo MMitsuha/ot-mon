@@ -24,6 +24,8 @@ describe("parseDeviceTarget", () => {
 
   test.each([
     "",
+    "all",
+    "all:8080",
     "http://192.168.1.1",
     "router.lan",
     "999.1.1.1",

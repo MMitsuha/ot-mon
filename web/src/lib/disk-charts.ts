@@ -139,14 +139,18 @@ export const DEFAULT_DISK_SERIES: ReadonlySet<DiskSeriesKey> = new Set([
 export function buildDiskCharts(
   points: readonly DiskDataPoint[],
   shown: ReadonlySet<DiskSeriesKey>,
-  range: { hours: number; now: number },
+  range: { hours: number; now: number; allDevices?: boolean },
 ): DiskChart[] {
+  const { allDevices = false, ...timeRange } = range;
   return DISK_CHARTS.flatMap(({ key, title, series, ...scale }) => {
     const visible = series.filter((item) => shown.has(item.key));
     if (visible.length === 0) return [];
+    // The fleet sums utilization across disks, so it can exceed 100%.
+    const summedUtil = allDevices && key === "utilization" && shown.has("util");
     const model = buildChart({
       ...scale,
-      ...range,
+      ...(summedUtil ? { max: undefined } : {}),
+      ...timeRange,
       points,
       time: (point) => Date.parse(point.timestamp),
       series: visible,
