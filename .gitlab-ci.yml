@@ -121,8 +121,13 @@ default:
 
       # Import the default-branch image as an optional cross-pipeline build cache.
       docker pull "${image_ref}:latest" || true
+      # BuildKit >= 0.32 attests provenance as an OCI artifact whose subject is
+      # the image manifest, and the GitLab registry rejects the resulting index
+      # while that manifest is new ("blob unknown to registry"). Publish a
+      # plain image manifest instead.
       docker build \
         --pull \
+        --provenance=false \
         --build-arg BUILDKIT_INLINE_CACHE=1 \
         --cache-from "${image_ref}:latest" \
         --label "org.opencontainers.image.revision=${CI_COMMIT_SHA}" \
