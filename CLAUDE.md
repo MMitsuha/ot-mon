@@ -43,7 +43,7 @@ ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. Th
 
 `relogin_device` runs one workflow for every caller and refuses `disable` and `dry` devices before contacting anything; `relogin_fleet` runs it for each `Config::relogin_devices()` device, i.e. neither dry nor disabled. A `ReloginScope` picks the lines to replace:
 
-- `Disconnected`: offline lines with non-empty MAC addresses (`DialStatus::needs_relogin`). Used by `/relogin`.
+- `Disconnected`: offline lines with non-empty MAC addresses (`DialStatus::needs_relogin`). Used by `/relogin`, which also probes connected lines currently below the speed threshold and adds those without a public IP.
 - `Selected`: the lines the poller selected — offline lines over their threshold, plus connected lines the outbound probe confirmed have no public IP. The scope also carries that confirmed set, so a line that reconnects before the relogin is skipped.
 - `All`: every line on the device. Used by the daily schedule and `/reloginall`.
 

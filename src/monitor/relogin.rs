@@ -1,3 +1,4 @@
+use crate::api::probe::{ProbeOutcome, ProbeTarget};
 use crate::api::types::{DialStatus, NetworkLineConfig, NetworkLineEntry, NetworkLineMinimal};
 use crate::config::DeviceConfig;
 use crate::context::AppContext;
@@ -167,9 +168,18 @@ impl ReloginScope<'_> {
         }
     }
 
-    fn includes(self, line: &DialStatus) -> bool {
+    /// Whether this relogin replaces the line. `probed_no_public_ip` holds the
+    /// connected lines the manual outbound probe just found without a public
+    /// IP; `Selected` carries the poller's own confirmed set.
+    fn includes(self, line: &DialStatus, probed_no_public_ip: &HashSet<String>) -> bool {
         match self {
-            Self::Disconnected => line.needs_relogin(),
+            Self::Disconnected => {
+                let key = line.line_key();
+                line.needs_relogin()
+                    || (!line.macaddr.is_empty()
+                        && !line.disable
+                        && probed_no_public_ip.contains(&key))
+            }
             // The status is re-read under the workflow lock, so a line that
             // reconnected since the poll is skipped unless the probe had just
             // confirmed it still has no public IP.
@@ -241,8 +251,49 @@ pub async fn relogin_device(
         }
     };
 
+    // 手动 /relogin 先看速度: 已连接且当前上行低于阈值的线路立即做出网探测,
+    // 查不到公网 IP 的与断线一样替换; 速度正常的线路不探测。自动重拨使用
+    // 轮询器已经做过的探测结果 (Selected)。
+    let mut probed_no_public_ip = HashSet::new();
+    if matches!(scope, ReloginScope::Disconnected) && app.outbound_probe.enabled() {
+        let dead_line_upspeed = app.config.monitor.dead_line_upspeed_bytes_per_sec;
+        let candidates: Vec<(String, ProbeTarget)> = lines
+            .iter()
+            .filter(|line| line.is_upspeed_low(dead_line_upspeed) && !line.macaddr.is_empty())
+            .map(|line| (line.line_key(), ProbeTarget::from(line)))
+            .collect();
+        if !candidates.is_empty() {
+            tracing::info!(
+                device = %device.name,
+                lines = candidates.len(),
+                "🔄 手动重拨前出网探测..."
+            );
+            let targets: Vec<ProbeTarget> = candidates
+                .iter()
+                .map(|(_, target)| target.clone())
+                .collect();
+            match app.outbound_probe.probe(&device.ip, &targets).await {
+                Ok(outcomes) => {
+                    for ((key, _), outcome) in candidates.iter().zip(outcomes) {
+                        if matches!(outcome, Some(ProbeOutcome::NoPublicIp(_))) {
+                            probed_no_public_ip.insert(key.clone());
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    device = %device.name,
+                    %error,
+                    "⚠️ 出网探测失败，只重拨状态断线的线路"
+                ),
+            }
+        }
+    }
+
     let total = lines.len();
-    let replace_count = lines.iter().filter(|line| scope.includes(line)).count();
+    let replace_count = lines
+        .iter()
+        .filter(|line| scope.includes(line, &probed_no_public_ip))
+        .count();
     if replace_count == 0 {
         // A full relogin covers every line, so only an empty device gets here.
         let error = matches!(scope, ReloginScope::All).then_some(ReloginError::NoLines);
@@ -280,12 +331,16 @@ pub async fn relogin_device(
 
     // 分配到新 MAC 的线路使用精简格式 (设备据此重建该线路); 其余线路 (不在本次
     // 范围内或没拿到新 MAC) 用完整格式保留原配置, 避免上传更短的列表导致线路被删除。
-    let entries = build_network_entries(&lines, &new_macs, |line| scope.includes(line));
+    let entries = build_network_entries(&lines, &new_macs, |line| {
+        scope.includes(line, &probed_no_public_ip)
+    });
     let upload_error = upload_config(app, device, &entries).await.err();
     drop(workflow_guard);
 
     let upload_error_text = upload_error.as_ref().map(ToString::to_string);
-    let replaced_lines = lines.iter().filter(|line| scope.includes(line));
+    let replaced_lines = lines
+        .iter()
+        .filter(|line| scope.includes(line, &probed_no_public_ip));
     for (line, mac) in replaced_lines.zip(&new_macs) {
         let event = build_relogin_event(device, line, mac, trigger, upload_error_text.as_deref());
         if let Err(error) = app.mongo.insert_relogin_event(event).await {
@@ -487,16 +542,26 @@ mod tests {
         let mut probe_dead = line("connected", "00:00:00:00:00:03", "eth3");
         probe_dead.tag = "wan3".to_string();
 
-        assert!(!scope.includes(&below_threshold));
-        assert!(scope.includes(&over_threshold));
-        assert!(!scope.includes(&selected_without_mac));
-        assert!(!scope.includes(&recovered));
-        assert!(scope.includes(&probe_dead));
+        let manual_probe = HashSet::new();
+        assert!(!scope.includes(&below_threshold, &manual_probe));
+        assert!(scope.includes(&over_threshold, &manual_probe));
+        assert!(!scope.includes(&selected_without_mac, &manual_probe));
+        assert!(!scope.includes(&recovered, &manual_probe));
+        assert!(scope.includes(&probe_dead, &manual_probe));
         assert!(!probe_dead.needs_relogin());
         probe_dead.disable = true;
-        assert!(!scope.includes(&probe_dead));
-        assert!(ReloginScope::Disconnected.includes(&below_threshold));
-        assert!(ReloginScope::All.includes(&line("connected", "", "eth3")));
+        assert!(!scope.includes(&probe_dead, &manual_probe));
+
+        // A manual relogin replaces offline lines and the connected lines its
+        // own probe confirmed have no public IP.
+        let none = HashSet::new();
+        assert!(ReloginScope::Disconnected.includes(&below_threshold, &none));
+        let mut connected = line("connected", "00:00:00:00:00:05", "eth5");
+        connected.tag = "wan5".to_string();
+        assert!(!ReloginScope::Disconnected.includes(&connected, &none));
+        let probed = HashSet::from(["wan5".to_string()]);
+        assert!(ReloginScope::Disconnected.includes(&connected, &probed));
+        assert!(ReloginScope::All.includes(&line("connected", "", "eth3"), &none));
     }
 
     #[test]
@@ -630,14 +695,16 @@ mod workflow_tests {
     use super::{
         ReloginError, ReloginScope, ReloginSummary, ReloginTrigger, relogin_device, relogin_fleet,
     };
+    use crate::api::probe::{NoPublicIp, ProbeError, ProbeOutcome};
     use crate::config::DeviceConfig;
     use crate::error::OtMonError;
     use crate::test_support::{
-        PPPOE_STATUS_PATH, RANDOM_LOGIN_PATH, Response, SET_CONFIG_PATH, TestServer, app_context,
-        failing_srun, fake_device, fake_mac, fake_srun, hourly_cooldown, ok,
+        FakeProbe, PPPOE_STATUS_PATH, RANDOM_LOGIN_PATH, Response, SET_CONFIG_PATH, TestServer,
+        app_context, failing_srun, fake_device, fake_mac, fake_srun, hourly_cooldown, ok,
     };
     use serde_json::json;
     use std::collections::HashSet;
+    use std::sync::Arc;
 
     const UPLOAD_OK: &str = r#"{"code":0,"message":"ok"}"#;
 
@@ -653,6 +720,14 @@ mod workflow_tests {
 
     fn line(tag: &str, status: &str, macaddr: &str) -> serde_json::Value {
         json!({"tag": tag, "status": status, "macaddr": macaddr, "nic": format!("nic-{tag}")})
+    }
+
+    fn speed_line(tag: &str, macaddr: &str, upspeed: i64) -> serde_json::Value {
+        json!({
+            "tag": tag, "status": "connected", "macaddr": macaddr,
+            "nic": format!("nic-{tag}"), "upspeed": upspeed,
+            "ipaddr": "10.150.1.2", "practicnic": format!("macvlan4vr{tag}"),
+        })
     }
 
     async fn run_disconnected(
@@ -749,6 +824,112 @@ mod workflow_tests {
         assert!(!summary.config_uploaded);
         assert!(srun_api.requests().is_empty());
         assert!(device_api.requests_to(SET_CONFIG_PATH).is_empty());
+    }
+
+    #[tokio::test]
+    async fn manual_relogin_probes_low_speed_lines_and_replaces_the_dead_ones() {
+        let device_api = upload_ok_device(json!([
+            speed_line("wan1", "00:00:00:00:00:01", 500),
+            speed_line("wan2", "00:00:00:00:00:02", 5_000_000),
+        ]))
+        .await;
+        let srun_api = fake_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        let probe = Arc::new(FakeProbe::new(vec![Ok(vec![Some(
+            ProbeOutcome::NoPublicIp(NoPublicIp::NoEcho("200".to_string())),
+        )])]));
+        app.outbound_probe = probe.clone();
+
+        let summary = relogin_device(
+            &app,
+            &device,
+            ReloginScope::Disconnected,
+            ReloginTrigger::Manual,
+        )
+        .await;
+
+        // Only the slow line was probed and, with no public IP, replaced.
+        assert_eq!(probe.calls(), 1);
+        assert_eq!(summary.total_lines, 2);
+        assert_eq!(summary.replaced_count, 1);
+        assert!(summary.config_uploaded);
+        assert_eq!(
+            srun_api.requests_to(RANDOM_LOGIN_PATH)[0].json()["count"],
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_relogin_does_not_probe_lines_with_a_normal_speed() {
+        let device_api =
+            upload_ok_device(json!([speed_line("wan1", "00:00:00:00:00:01", 5_000_000)])).await;
+        let srun_api = fake_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        let probe = Arc::new(FakeProbe::new(Vec::new()));
+        app.outbound_probe = probe.clone();
+
+        let summary = relogin_device(
+            &app,
+            &device,
+            ReloginScope::Disconnected,
+            ReloginTrigger::Manual,
+        )
+        .await;
+
+        assert!(summary.is_noop());
+        assert_eq!(probe.calls(), 0);
+        assert!(srun_api.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn manual_relogin_keeps_a_low_speed_line_that_still_has_a_public_ip() {
+        let device_api =
+            upload_ok_device(json!([speed_line("wan1", "00:00:00:00:00:01", 500)])).await;
+        let srun_api = fake_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        let probe = Arc::new(FakeProbe::new(vec![Ok(vec![Some(
+            ProbeOutcome::PublicIp("183.157.180.153".to_string()),
+        )])]));
+        app.outbound_probe = probe.clone();
+
+        let summary = relogin_device(
+            &app,
+            &device,
+            ReloginScope::Disconnected,
+            ReloginTrigger::Manual,
+        )
+        .await;
+
+        assert_eq!(probe.calls(), 1);
+        assert!(summary.is_noop());
+        assert!(srun_api.requests().is_empty());
+        assert!(device_api.requests_to(SET_CONFIG_PATH).is_empty());
+    }
+
+    #[tokio::test]
+    async fn manual_relogin_does_not_replace_lines_when_the_probe_fails() {
+        let device_api =
+            upload_ok_device(json!([speed_line("wan1", "00:00:00:00:00:01", 500)])).await;
+        let srun_api = fake_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        let probe = Arc::new(FakeProbe::new(vec![Err(ProbeError::Timeout)]));
+        app.outbound_probe = probe.clone();
+
+        let summary = relogin_device(
+            &app,
+            &device,
+            ReloginScope::Disconnected,
+            ReloginTrigger::Manual,
+        )
+        .await;
+
+        assert_eq!(probe.calls(), 1);
+        assert!(summary.is_noop());
+        assert!(srun_api.requests().is_empty());
     }
 
     #[tokio::test]

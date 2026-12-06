@@ -4,6 +4,7 @@
 //! 接近 0。这里沿用 pcdn_check.py 的做法: 用 curl 绑定线路接口访问公网 IP
 //! 查询服务, 拿不到有效公网 IPv4 的线路才算真正不可用。
 
+use crate::api::types::DialStatus;
 use crate::config::ProbeConfig;
 use russh::client;
 use russh::keys::PublicKeyOrCertificate;
@@ -49,6 +50,19 @@ pub struct ProbeTarget {
     /// `macvlan4vrN` 之类的线路接口名; 为空时由设备按 `ipaddr` 查找。
     pub interface: String,
     pub ipaddr: String,
+}
+
+impl From<&DialStatus> for ProbeTarget {
+    fn from(line: &DialStatus) -> Self {
+        Self {
+            interface: if line.practicnic.is_empty() {
+                line.logicnic.clone()
+            } else {
+                line.practicnic.clone()
+            },
+            ipaddr: line.ipaddr.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

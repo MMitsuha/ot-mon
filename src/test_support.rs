@@ -2,12 +2,14 @@
 //! for exercising the daemon workflows in tests.
 
 use crate::api::device::DeviceClient;
+use crate::api::probe::{ProbeClient, ProbeError, ProbeFuture, ProbeOutcome, ProbeTarget};
 use crate::api::srun::SrunClient;
 use crate::config::{Config, DeviceConfig, MongoConfig, MonitorConfig, SrunConfig, TelegramConfig};
 use crate::context::AppContext;
 use crate::db::mongo::MongoStore;
 use crate::monitor::cooldown::{CooldownPolicy, ReloginCooldown};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -283,4 +285,36 @@ pub fn hourly_cooldown(limit: u32) -> ReloginCooldown {
         window: Duration::from_secs(3600),
         cooldown: Duration::from_secs(3600),
     }))
+}
+
+/// An outbound probe that returns scripted responses in order and counts how
+/// often it was called. `None` slots in a response mean "line not reported".
+pub struct FakeProbe {
+    responses: Mutex<VecDeque<Result<Vec<Option<ProbeOutcome>>, ProbeError>>>,
+    calls: AtomicUsize,
+}
+
+impl FakeProbe {
+    pub fn new(responses: Vec<Result<Vec<Option<ProbeOutcome>>, ProbeError>>) -> Self {
+        Self {
+            responses: Mutex::new(VecDeque::from(responses)),
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl ProbeClient for FakeProbe {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn probe<'a>(&'a self, _device_ip: &'a str, targets: &'a [ProbeTarget]) -> ProbeFuture<'a> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let response = self.responses.lock().unwrap().pop_front();
+        Box::pin(async move { response.unwrap_or_else(|| Ok(vec![None; targets.len()])) })
+    }
 }

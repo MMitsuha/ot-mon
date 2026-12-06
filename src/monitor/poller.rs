@@ -317,17 +317,7 @@ async fn probe_slow_lines(
 ) {
     let targets: Vec<ProbeTarget> = candidates
         .iter()
-        .map(|&index| {
-            let line = &lines[index];
-            ProbeTarget {
-                interface: if line.practicnic.is_empty() {
-                    line.logicnic.clone()
-                } else {
-                    line.practicnic.clone()
-                },
-                ipaddr: line.ipaddr.clone(),
-            }
-        })
+        .map(|&index| ProbeTarget::from(&lines[index]))
         .collect();
     let keys: Vec<String> = candidates
         .iter()
@@ -601,21 +591,18 @@ mod tests {
 #[cfg(test)]
 mod workflow_tests {
     use super::{DeviceState, poll_network_status};
-    use crate::api::probe::{
-        NoPublicIp, ProbeClient, ProbeError, ProbeFuture, ProbeOutcome, ProbeTarget,
-    };
+    use crate::api::probe::{NoPublicIp, ProbeError, ProbeOutcome};
     use crate::config::DeviceConfig;
     use crate::context::AppContext;
     use crate::notify::events::{Notifier, NotifyMessage};
     use crate::notify::messages;
     use crate::test_support::{
-        LOGIN_INFO_PATH, RANDOM_LOGIN_PATH, TestServer, app_context, fake_device, fake_srun,
-        hourly_cooldown, ok,
+        FakeProbe, LOGIN_INFO_PATH, RANDOM_LOGIN_PATH, TestServer, app_context, fake_device,
+        fake_srun, hourly_cooldown, ok,
     };
     use serde_json::json;
-    use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc;
 
@@ -664,37 +651,6 @@ mod workflow_tests {
                 sent.push(messages::render(&message));
             }
             sent
-        }
-    }
-
-    /// An outbound probe that returns scripted results and counts its calls.
-    struct FakeProbe {
-        outcomes: Mutex<VecDeque<Result<Vec<Option<ProbeOutcome>>, ProbeError>>>,
-        calls: AtomicUsize,
-    }
-
-    impl FakeProbe {
-        fn new(outcomes: Vec<Result<Vec<Option<ProbeOutcome>>, ProbeError>>) -> Self {
-            Self {
-                outcomes: Mutex::new(VecDeque::from(outcomes)),
-                calls: AtomicUsize::new(0),
-            }
-        }
-
-        fn calls(&self) -> usize {
-            self.calls.load(Ordering::SeqCst)
-        }
-    }
-
-    impl ProbeClient for FakeProbe {
-        fn enabled(&self) -> bool {
-            true
-        }
-
-        fn probe<'a>(&'a self, _device_ip: &'a str, targets: &'a [ProbeTarget]) -> ProbeFuture<'a> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let response = self.outcomes.lock().unwrap().pop_front();
-            Box::pin(async move { response.unwrap_or_else(|| Ok(vec![None; targets.len()])) })
         }
     }
 
