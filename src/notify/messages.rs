@@ -1,3 +1,4 @@
+use crate::api::probe::NoPublicIp;
 use crate::api::types::{DialStatus, PppoeStatusResponse, SrunApiError};
 use crate::error::OtMonError;
 use crate::monitor::cooldown::CooldownPolicy;
@@ -47,19 +48,41 @@ fn format_disconnect(
         lines.len()
     );
     for line in lines {
+        let detail = match &line.probe_failure {
+            Some(reason) => format!("已连接但查不到公网 IP ({})", describe_no_public_ip(reason)),
+            None => format!(
+                "{} (连续断线 {}次)",
+                escape_html(&line.status),
+                line.consecutive_disconnects
+            ),
+        };
         msg.push_str(&format!(
-            "\n  {} ({}) [{}]: {} (连续断线 {}次)",
+            "\n  {} ({}) [{}]: {}",
             escape_html(&line.key),
             escape_html(&line.macaddr),
             escape_html(&line.ipaddr),
-            escape_html(&line.status),
-            line.consecutive_disconnects
+            detail
         ));
     }
     if let Some(remaining) = cooldown_remaining {
         msg.push_str(&format!("\n⏸️ {}，暂不重拨", describe_cooldown(remaining)));
     }
     msg
+}
+
+/// Telegram wording for why a connected line has no public IP. Returns HTML.
+fn describe_no_public_ip(reason: &NoPublicIp) -> String {
+    match reason {
+        NoPublicIp::MissingAddress => "线路接口没有内网 IP".to_string(),
+        NoPublicIp::Unreachable => "线路不通，外网连接全部失败".to_string(),
+        NoPublicIp::NoEcho(code) if code.is_empty() || code == "000" => {
+            "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页）".to_string()
+        }
+        NoPublicIp::NoEcho(code) => format!(
+            "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页，HTTP {}）",
+            escape_html(code)
+        ),
+    }
 }
 
 /// How long a paused device still waits for its automatic relogins.
@@ -462,7 +485,7 @@ impl LineTotals {
             if line.is_connected() {
                 totals.online += 1;
                 totals.download += line.downspeed;
-                totals.upload += line.upspeed;
+                totals.upload += line.upspeed.unwrap_or(0);
             }
         }
         totals
@@ -517,6 +540,7 @@ mod tests {
         StatusRow, TELEGRAM_TEXT_LIMIT, describe_error, escape_html, format_duration,
         format_manual_complete, format_relogin_summary, format_speed, format_status_report, render,
     };
+    use crate::api::probe::NoPublicIp;
     use crate::api::types::{PppoeStatusResponse, SrunApiError};
     use crate::error::OtMonError;
     use crate::monitor::cooldown::CooldownPolicy;
@@ -658,6 +682,7 @@ mod tests {
                     ipaddr: "10.0.0.2".to_string(),
                     status: "disconnected".to_string(),
                     consecutive_disconnects: 3,
+                    probe_failure: None,
                 }],
                 cooldown_remaining,
             })
@@ -668,6 +693,45 @@ mod tests {
         assert_eq!(
             alert(Some(57 * MINUTE)),
             format!("{lines}\n⏸️ 自动重拨冷却中，剩余 57m，暂不重拨")
+        );
+    }
+
+    #[test]
+    fn a_probe_confirmed_dead_line_says_it_has_no_public_ip() {
+        let message = render(&NotifyMessage::LineDisconnected {
+            device_name: "设备1".to_string(),
+            lines: vec![DisconnectedLine {
+                key: "line3".to_string(),
+                macaddr: "d6:cc:14:98:06:f6".to_string(),
+                ipaddr: "10.150.240.222".to_string(),
+                status: "connected".to_string(),
+                consecutive_disconnects: 0,
+                probe_failure: Some(NoPublicIp::NoEcho("200".to_string())),
+            }],
+            cooldown_remaining: None,
+        });
+
+        assert_eq!(
+            message,
+            "🔴 <b>设备1</b>: 检测到 1 条线路断线\n  \
+             line3 (d6:cc:14:98:06:f6) [10.150.240.222]: 已连接但查不到公网 IP \
+             (能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页，HTTP 200）)"
+        );
+    }
+
+    #[test]
+    fn no_public_ip_reasons_are_rendered_in_chinese() {
+        assert_eq!(
+            super::describe_no_public_ip(&NoPublicIp::MissingAddress),
+            "线路接口没有内网 IP"
+        );
+        assert_eq!(
+            super::describe_no_public_ip(&NoPublicIp::Unreachable),
+            "线路不通，外网连接全部失败"
+        );
+        assert_eq!(
+            super::describe_no_public_ip(&NoPublicIp::NoEcho("<b>".to_string())),
+            "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页，HTTP &lt;b&gt;）"
         );
     }
 

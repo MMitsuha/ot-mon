@@ -6,6 +6,7 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 
 - **状态轮询**：定时轮询设备 PPPoE 多拨状态，以及 CPU、内存、磁盘、IO 等硬件状态。
 - **断线阈值**：同一线路连续断线达到 `monitor.disconnect_threshold` 后才触发重拨，减少网络抖动误操作。
+- **假连接判定**：已连接线路的实时上行低于 `monitor.dead_line_upspeed_bytes_per_sec`（默认 10 KiB/s）且持续 `monitor.dead_line_low_speed_secs`（默认 10 分钟）后，daemon 才通过 SSH（`[monitor.probe]`）登录设备，用 curl 绑定该线路接口访问公网 IP 查询服务。查不到公网 IP 的线路按断线处理并重拨；仍能查到公网 IP 的线路视为暂时没跑量，不做处理。低速只是探测的触发条件，避免把空闲线路误判为断线。同一设备两次探测至少间隔一个低速窗口，不会频繁连接设备。未启用探测时只累计低速，不会自动重拨。探测确认的线路由轮询自动重拨；`/relogin` 只处理状态断线的线路，需要立即处理此类线路时可用 `/reloginall` 全量重拨。
 - **自动重拨**：断线重拨只替换离线线路 MAC；每日定时重拨可按配置全量替换非 dry、未禁用设备的线路 MAC。
 - **重拨冷却**：同一设备在 `monitor.relogin_window_secs` 内自动重拨（断线重拨、每日重拨）达到 `monitor.relogin_limit` 次后，暂停该设备的自动重拨 `monitor.relogin_cooldown_secs` 秒，并在触发冷却的那次重拨通知中说明。每次真正开始拨号的自动重拨都计数，无论成功与否；没有可替换线路的检查不计数。冷却期间断线仍会告警，但每条线路只在达到阈值时告警一次，且不重拨；冷却结束后的首轮轮询会重拨仍断线的线路；冷却中的设备会跳过每日重拨，并在汇总中标出。`/status` 显示冷却剩余时间。手动命令既不计数，也不受冷却限制。冷却状态只保存在内存中，daemon 重启后清零。
 - **设备不可达告警**：设备从可达到不可达时只通知一次，恢复后发送恢复通知和断连时长。
@@ -26,6 +27,7 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 - [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial)：随机 MAC 登录/登出服务。
 - Telegram Bot Token 和 Chat ID：用于通知和命令。
 - 目标设备 HTTP API：PPPoE 状态、硬件状态和加密配置上传。
+- 目标设备 SSH（可选）：启用假连接判定时，daemon 登录设备并从每条线路接口查询公网 IP；设备端需要 `bash`、`curl`、`awk`、`ip`。
 
 ## 快速开始
 
@@ -131,9 +133,19 @@ poll_interval_secs = 60
 daily_relogin_time = "04:00"    # daemon 本地时区；省略该项可禁用每日重拨调度器
 log_level = "info"
 disconnect_threshold = 3
+dead_line_upspeed_bytes_per_sec = 10240   # 持续低于该上行速率（字节/秒）才触发探测；0 关闭
+dead_line_low_speed_secs = 600            # 连续低速多久（秒）后出网探测，也是两次探测的最小间隔
 relogin_limit = 5               # 省略该项则不限制自动重拨次数
 relogin_window_secs = 3600
 relogin_cooldown_secs = 3600
+
+[monitor.probe]                 # 假连接判定：SSH 到设备查每条线路的公网 IP
+enabled = false                 # 填写用户名/密码后改为 true
+port = 22
+username = "xyuser"
+password = "REPLACE_WITH_DEVICE_SSH_PASSWORD"
+# echo_services = ["http://myip.ipip.net", "http://cip.cc"]
+timeout_secs = 30
 
 [srun]
 url = "http://192.168.1.100:3000"
@@ -172,6 +184,13 @@ disable = true
 | `monitor.daily_relogin_time` | 未启用 | 每日全量重拨时间，格式 `HH:MM`，使用 daemon 进程的本地时区 |
 | `monitor.log_level` | `info` | `tracing` 日志级别，也可用 `RUST_LOG` 覆盖 |
 | `monitor.disconnect_threshold` | `1` | 同一线路连续断线多少次后触发重拨，必须大于 `0` |
+| `monitor.dead_line_upspeed_bytes_per_sec` | `10240` | 已连接线路的上行速率低于该值（字节/秒）时开始累计低速时长；`0` 关闭该检查。设备未上报 `upspeed` 时不判定 |
+| `monitor.dead_line_low_speed_secs` | `600` | 连续低速多久（秒）后才 SSH 上机做出网探测，也是同一设备两次探测的最小间隔，必须大于 `0` |
+| `monitor.probe.enabled` | `false` | 启用 SSH 出网探测。未启用时只累计低速，不会自动重拨 |
+| `monitor.probe.port` | `22` | 设备 SSH 端口 |
+| `monitor.probe.username` / `password` | 必填（启用时） | 设备 SSH 凭据；密码明文保存在 gitignored 的 `config.toml` 中。与 `pcdn_check.py` 一致，不校验设备 SSH 主机密钥 |
+| `monitor.probe.echo_services` | `myip.ipip.net`、`cip.cc` | 公网 IP 查询服务，按顺序尝试；必须是 http(s) URL |
+| `monitor.probe.timeout_secs` | `30` | 单台设备的探测超时（秒），包含 SSH 连接与远端命令 |
 | `monitor.relogin_limit` | 不限制 | 同一设备在 `relogin_window_secs` 内最多自动重拨（断线重拨、每日重拨）的次数，配置后必须大于 `0`；达到该次数的那次重拨照常执行，之后暂停该设备的自动重拨 `relogin_cooldown_secs` 秒，冷却结束后重新计数。手动重拨不计数也不受限制 |
 | `monitor.relogin_window_secs` | `3600` | 统计自动重拨次数的时间窗口，单位秒，必须大于 `0` |
 | `monitor.relogin_cooldown_secs` | `3600` | 达到 `relogin_limit` 后暂停自动重拨的时长，单位秒，必须大于 `0` |

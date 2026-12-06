@@ -3,11 +3,27 @@ poll_interval_secs = 60         # 轮询间隔（秒）
 daily_relogin_time = "04:00"    # daemon 本地时区的每日重拨时间 (HH:MM)，省略可禁用
 log_level = "info"
 disconnect_threshold = 3        # 连续检测到断线多少次后才触发重拨（防止网络波动）
+# 假连接判定: 已连接线路的实时上行低于 dead_line_upspeed_bytes_per_sec (字节/秒)
+# 并持续 dead_line_low_speed_secs 秒后, 才 SSH 上机做出网探测; 查不到公网 IP 的线路
+# 按断线处理并重拨。低速可能只是暂时没跑量, 因此必须探测确认。设为 0 关闭该检查。
+dead_line_upspeed_bytes_per_sec = 10240
+dead_line_low_speed_secs = 600
 # 重拨冷却: 同一设备在 relogin_window_secs 内自动重拨 (断线重拨、每日重拨) 达到 relogin_limit 次后,
 # 暂停该设备的自动重拨 relogin_cooldown_secs 秒。省略 relogin_limit 则不限制。手动重拨不计数也不受限制。
 relogin_limit = 5
 relogin_window_secs = 3600      # 统计窗口（秒），默认 3600
 relogin_cooldown_secs = 3600    # 暂停时长（秒），默认 3600
+
+[monitor.probe]
+# 出网探测: SSH 登录设备, 用 curl 绑定每条线路接口查询公网 IP。
+# 设备端需要 bash / curl / awk / ip (与 pcdn_check.py 相同), 建议使用普通用户。
+# 同一设备两次探测至少间隔 dead_line_low_speed_secs, 不会频繁连接。
+enabled = false
+port = 22
+username = "xyuser"
+password = "replace-with-the-device-ssh-password"
+# echo_services = ["http://myip.ipip.net", "http://cip.cc"]   # 按顺序尝试
+timeout_secs = 30               # 单台设备探测超时（秒）
 
 [srun]
 url = "http://192.168.1.100:3000"   # srun-auto-dial 地址

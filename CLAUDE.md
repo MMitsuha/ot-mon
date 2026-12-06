@@ -35,7 +35,7 @@ ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. Th
 
 `src/main.rs` builds one shared `AppContext` (`src/context.rs`: config, `DeviceClient`, `SrunClient`, `MongoStore`, and the `ReloginCooldown`), replaces the `devices` collection with the configured devices and their `dry`/`disable` flags (`MongoStore::sync_devices`), and runs three concurrent Tokio tasks. A device with `disable = true` is left out of all of them: it is never polled, relogged, or queried, and only listed as disabled.
 
-1. **Poller** (`src/monitor/poller.rs`) polls each `Config::monitored_devices()` device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`. While the device is in relogin cooldown, a line is instead alerted once, on the poll that takes it to the threshold, and not relogged; its streak carries on, so the first poll after the cooldown relogins the lines still down.
+1. **Poller** (`src/monitor/poller.rs`) polls each `Config::monitored_devices()` device's PPPoE and hardware status and writes `pppoe_status` and `hardware_status`. A per-device `DeviceState` tracks consecutive disconnects per line key and the unreachable/recovered transitions, so device alerts are edge-triggered. Lines that reach the configured threshold are relogged with `ReloginScope::Selected`. While the device is in relogin cooldown, a line is instead alerted once, on the poll that takes it to the threshold, and not relogged; its streak carries on, so the first poll after the cooldown relogins the lines still down. A connected line whose reported `upspeed` stays below `monitor.dead_line_upspeed_bytes_per_sec` for `monitor.dead_line_low_speed_secs` is then checked by the outbound probe (`src/api/probe.rs`), which SSHes into the device and curls public-IP echo services bound to that line's interface. Only a line that cannot obtain a public IP joins the relogin candidates; a low-speed line that still has a public IP is left alone. Probes are spaced at least one slow window apart per device, and a failed probe never relogs anything.
 2. **Daily Scheduler** (`src/monitor/scheduler.rs`) uses `tokio-cron-scheduler` to run `relogin_fleet` with `ReloginScope::All` at `monitor.daily_relogin_time`. If that field is omitted, the scheduler waits for cancellation and does no work. Devices with `dry = true` or `disable = true` are skipped, and a device in relogin cooldown shows up in the summary as skipped.
 3. **Telegram Bot** (`src/notify/telegram/`) consumes `NotifyMessage` events through the `Notifier` channel, renders them with `notify::messages::render`, and handles `/status`, `/relogin [device]`, and `/reloginall [device]`. `/status` lists disabled devices without querying them and shows the cooldown left on paused devices, and the relogin commands refuse a disabled device by name. On startup it publishes those commands as the configured chat's command menu (`setMyCommands` scoped to `telegram.chat_id`), retrying in the background until Telegram accepts it. Commands are answered by `serve_commands`, which rebuilds the teloxide dispatcher every 30 s while Telegram is unreachable or rejects the token; it calls `Dispatcher::try_dispatch_with_listener`, because `Dispatcher::dispatch` panics when its startup `getMe` fails.
 
@@ -44,7 +44,7 @@ ot-mon is a PPPoE multi-dial monitoring daemon plus an operational dashboard. Th
 `relogin_device` runs one workflow for every caller and refuses `disable` and `dry` devices before contacting anything; `relogin_fleet` runs it for each `Config::relogin_devices()` device, i.e. neither dry nor disabled. A `ReloginScope` picks the lines to replace:
 
 - `Disconnected`: offline lines with non-empty MAC addresses (`DialStatus::needs_relogin`). Used by `/relogin`.
-- `Selected`: the disconnected lines the poller found over its threshold.
+- `Selected`: the lines the poller selected — offline lines over their threshold, plus connected lines the outbound probe confirmed have no public IP. The scope also carries that confirmed set, so a line that reconnects before the relogin is skipped.
 - `All`: every line on the device. Used by the daily schedule and `/reloginall`.
 
 Lines that receive a new MAC are uploaded as minimal entries; all other lines are uploaded as full entries to preserve existing config. The workflow calls `SrunClient::login_random_until_success`, forwarding `devices[].userinfo_path` to srun-auto-dial when configured, encrypts the network-line payload with `crypto::encrypt_request`, uploads it through `DeviceClient::set_network_config`, and writes `ReloginEventDoc` records to MongoDB. The whole read/login/upload sequence holds the srun client's relogin workflow lock. A failed relogin records a `ReloginError` naming the step that failed and keeping the underlying `OtMonError`.
@@ -74,6 +74,7 @@ Daemon logs mirror the Telegram messages: each `tracing` message starts with a s
 
 ```text
 DeviceClient (HTTP :8080) <-> devices (PPPoE status / hardware status / config upload)
+OutboundProbe (SSH)       -> devices (curl per line interface -> public IP echo services)
 SrunClient   (HTTP)       <-> srun-auto-dial (random MAC login/logout)
 MongoStore                <-> MongoDB (devices + pppoe_status + hardware_status + relogin_events)
 NotifyMessage channel      -> Telegram sender and command handlers
@@ -82,7 +83,7 @@ Next.js dashboard          -> MongoDB read APIs + /manage/:deviceIp device rever
 
 ### Module Layout
 
-- `src/api/` - HTTP clients: `DeviceClient`, `SrunClient`, and request/response structs in `types.rs`.
+- `src/api/` - `DeviceClient`, `SrunClient`, the SSH `OutboundProbe` for per-line public-IP checks, and request/response structs in `types.rs`.
 - `src/config.rs` - TOML config deserialization, per-section validation, defaults for monitor, MongoDB, the per-device `dry`/`disable` flags, and `userinfo_path`, plus the `monitored_devices()` and `relogin_devices()` filters.
 - `src/context.rs` - `AppContext`, the config, clients, and relogin cooldown shared by all tasks.
 - `src/crypto.rs` - AES/RSA encryption and request signing for device config upload.
@@ -133,6 +134,9 @@ Key daemon options:
 - `monitor.poll_interval_secs` - poll interval in seconds, default `60`.
 - `monitor.daily_relogin_time` - optional `HH:MM`; omit to disable daily full relogin.
 - `monitor.disconnect_threshold` - consecutive disconnect polls before relogin, default `1`.
+- `monitor.dead_line_upspeed_bytes_per_sec` - connected lines below this real-time upstream speed (bytes/s) start the slow-speed timer; `0` disables the check. Default `10240`.
+- `monitor.dead_line_low_speed_secs` - how long a line must stay slow before the SSH public-IP probe, and the minimum gap between probes of one device. Default `600`.
+- `monitor.probe.*` - SSH credentials, port, echo services, and timeout for the outbound probe; disabled unless `enabled = true`.
 - `monitor.relogin_limit` - optional; automatic relogins of one device allowed within `monitor.relogin_window_secs` (default `3600`) before its automatic relogins pause for `monitor.relogin_cooldown_secs` (default `3600`). Omit to never pause.
 - `devices[].dry` - monitor-only when `true`.
 - `devices[].disable` - when `true`, never polled or relogged, automatically or by command; Telegram and the dashboard show it as disabled. Takes precedence over `dry`.

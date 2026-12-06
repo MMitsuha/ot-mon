@@ -268,6 +268,9 @@ pub async fn app_context(
         srun: SrunClient::new(&config.srun),
         mongo: MongoStore::connect(&config.mongodb).await.unwrap(),
         relogin_cooldown: ReloginCooldown::new(None),
+        outbound_probe: Arc::new(crate::api::probe::OutboundProbe::new(
+            config.monitor.probe.clone(),
+        )),
         config,
     }
 }

@@ -27,6 +27,19 @@ pub struct MonitorConfig {
     /// 连续检测到断线多少次后才触发重拨（防止网络波动误触发）
     #[serde(default = "default_disconnect_threshold")]
     pub disconnect_threshold: u32,
+    /// 已连接线路的实时上行速率低于该值 (字节/秒) 时开始累计低速时长;
+    /// 连续低速达到 `dead_line_low_speed_secs` 后才 SSH 上机做出网探测,
+    /// 探测查不到公网 IP 才按断线处理。`0` 关闭该检查; 设备没有上报
+    /// `upspeed` 时不判定。
+    #[serde(default = "default_dead_line_upspeed")]
+    pub dead_line_upspeed_bytes_per_sec: u64,
+    /// 已连接线路连续低速多久 (秒) 后才做一次出网探测。同一设备两次探测
+    /// 至少间隔这么久, 避免频繁连接设备。默认 600 (10 分钟)。
+    #[serde(default = "default_low_speed_secs")]
+    pub dead_line_low_speed_secs: u64,
+    /// SSH 出网探测配置; 未配置或 `enabled = false` 时只累计低速, 不判定。
+    #[serde(default)]
+    pub probe: ProbeConfig,
     /// 同一设备在 `relogin_window_secs` 内最多自动重拨 (断线重拨、每日重拨) 多少次;
     /// 达到后暂停该设备的自动重拨 `relogin_cooldown_secs` 秒。省略则不限制。
     /// 手动重拨既不计数, 也不受冷却限制。
@@ -45,9 +58,45 @@ impl Default for MonitorConfig {
             daily_relogin_time: None,
             log_level: default_log_level(),
             disconnect_threshold: default_disconnect_threshold(),
+            dead_line_upspeed_bytes_per_sec: default_dead_line_upspeed(),
+            dead_line_low_speed_secs: default_low_speed_secs(),
+            probe: ProbeConfig::default(),
             relogin_limit: None,
             relogin_window_secs: default_relogin_window(),
             relogin_cooldown_secs: default_relogin_cooldown(),
+        }
+    }
+}
+
+/// SSH 出网探测: 登录设备后从每条线路接口访问公网 IP 查询服务。
+#[derive(Debug, Deserialize, Clone)]
+pub struct ProbeConfig {
+    /// 启用后, 持续低速的已连接线路才会被探测并可能重拨。
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_probe_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    /// 公网 IP 查询服务, 按顺序尝试。
+    #[serde(default = "default_echo_services")]
+    pub echo_services: Vec<String>,
+    /// 单台设备的探测超时 (秒), 包含 SSH 连接与远端命令。
+    #[serde(default = "default_probe_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_probe_port(),
+            username: String::new(),
+            password: String::new(),
+            echo_services: default_echo_services(),
+            timeout_secs: default_probe_timeout(),
         }
     }
 }
@@ -125,6 +174,29 @@ pub struct DeviceConfig {
 
 fn default_disconnect_threshold() -> u32 {
     1
+}
+
+fn default_dead_line_upspeed() -> u64 {
+    10 * 1024
+}
+
+fn default_low_speed_secs() -> u64 {
+    10 * 60
+}
+
+fn default_probe_port() -> u16 {
+    22
+}
+
+fn default_probe_timeout() -> u64 {
+    30
+}
+
+fn default_echo_services() -> Vec<String> {
+    vec![
+        "http://myip.ipip.net".to_string(),
+        "http://cip.cc".to_string(),
+    ]
 }
 
 fn default_relogin_window() -> u64 {
@@ -206,6 +278,10 @@ impl MonitorConfig {
         if self.disconnect_threshold == 0 {
             anyhow::bail!("monitor.disconnect_threshold 必须大于 0");
         }
+        if self.dead_line_low_speed_secs == 0 {
+            anyhow::bail!("monitor.dead_line_low_speed_secs 必须大于 0");
+        }
+        self.probe.validate()?;
         if self.relogin_limit == Some(0) {
             anyhow::bail!("monitor.relogin_limit 配置后必须大于 0");
         }
@@ -218,6 +294,37 @@ impl MonitorConfig {
         if let Some(time) = self.daily_relogin_time.as_deref() {
             daily_relogin_cron(time)
                 .with_context(|| format!("monitor.daily_relogin_time 配置无效: {time}"))?;
+        }
+        Ok(())
+    }
+}
+
+impl ProbeConfig {
+    fn validate(&self) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.username.trim().is_empty() || self.username != self.username.trim() {
+            anyhow::bail!("monitor.probe.username 启用探测后不能为空或包含首尾空白");
+        }
+        if self.password.is_empty() {
+            anyhow::bail!("monitor.probe.password 启用探测后不能为空");
+        }
+        if self.port == 0 {
+            anyhow::bail!("monitor.probe.port 必须大于 0");
+        }
+        if self.timeout_secs == 0 {
+            anyhow::bail!("monitor.probe.timeout_secs 必须大于 0");
+        }
+        if self.echo_services.is_empty() {
+            anyhow::bail!("monitor.probe.echo_services 启用探测后不能为空");
+        }
+        for service in &self.echo_services {
+            if !(service.starts_with("http://") || service.starts_with("https://"))
+                || service.chars().any(char::is_whitespace)
+            {
+                anyhow::bail!("monitor.probe.echo_services 中的地址必须是 http(s) URL: {service}");
+            }
         }
         Ok(())
     }
@@ -307,6 +414,129 @@ mod tests {
             "#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn dead_line_defaults_match_the_ten_minute_probe_window() {
+        let config = MonitorConfig::default();
+        assert_eq!(config.dead_line_upspeed_bytes_per_sec, 10 * 1024);
+        assert_eq!(config.dead_line_low_speed_secs, 10 * 60);
+        assert!(!config.probe.enabled);
+        assert_eq!(config.probe.port, 22);
+        assert_eq!(config.probe.timeout_secs, 30);
+        assert_eq!(
+            config.probe.echo_services,
+            ["http://myip.ipip.net", "http://cip.cc"]
+        );
+
+        let config: MonitorConfig = toml::from_str("dead_line_upspeed_bytes_per_sec = 0").unwrap();
+        assert_eq!(config.dead_line_upspeed_bytes_per_sec, 0);
+
+        let config: MonitorConfig =
+            toml::from_str("dead_line_upspeed_bytes_per_sec = 2048\ndead_line_low_speed_secs = 60")
+                .unwrap();
+        assert_eq!(config.dead_line_upspeed_bytes_per_sec, 2048);
+        assert_eq!(config.dead_line_low_speed_secs, 60);
+    }
+
+    #[test]
+    fn full_config_nests_the_probe_under_monitor() {
+        let config: Config = toml::from_str(
+            r#"
+                [monitor.probe]
+                enabled = true
+                username = "probe-user"
+                password = "probe-pass"
+
+                [srun]
+                url = "http://127.0.0.1:3000"
+                parent_interface = "eth0"
+
+                [telegram]
+                bot_token = "test-token"
+                chat_id = "1234"
+
+                [[devices]]
+                name = "test-device"
+                ip = "192.0.2.1"
+            "#,
+        )
+        .unwrap();
+
+        assert!(config.monitor.probe.enabled);
+        assert_eq!(config.monitor.probe.username, "probe-user");
+        assert_eq!(config.monitor.dead_line_low_speed_secs, 600);
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn probe_config_parses_and_validates_only_when_enabled() {
+        let config: MonitorConfig = toml::from_str(
+            r#"
+                [probe]
+                enabled = true
+                username = "xyuser"
+                password = "secret"
+                port = 2222
+                timeout_secs = 45
+                echo_services = ["http://myip.ipip.net"]
+            "#,
+        )
+        .unwrap();
+        assert!(config.probe.enabled);
+        assert_eq!(config.probe.username, "xyuser");
+        assert_eq!(config.probe.password, "secret");
+        assert_eq!(config.probe.port, 2222);
+        assert_eq!(config.probe.timeout_secs, 45);
+        assert_eq!(config.probe.echo_services, ["http://myip.ipip.net"]);
+
+        // A disabled probe may keep placeholder credentials.
+        let config: MonitorConfig = toml::from_str("[probe]\nenabled = false").unwrap();
+        assert!(config.probe.username.is_empty());
+    }
+
+    #[test]
+    fn config_rejects_invalid_slow_line_and_probe_settings() {
+        let valid_probe = || super::ProbeConfig {
+            enabled: true,
+            username: "xyuser".to_string(),
+            password: "secret".to_string(),
+            ..super::ProbeConfig::default()
+        };
+        let rejection = |config: Config| config.validate().unwrap_err().to_string();
+        let rejected_probe = |probe: super::ProbeConfig| {
+            let mut config = valid_config();
+            config.monitor.probe = probe;
+            rejection(config)
+        };
+
+        let mut config = valid_config();
+        config.monitor.dead_line_low_speed_secs = 0;
+        assert!(rejection(config).contains("dead_line_low_speed_secs"));
+
+        let mut probe = valid_probe();
+        probe.username = " ".to_string();
+        assert!(rejected_probe(probe).contains("username"));
+
+        let mut probe = valid_probe();
+        probe.password.clear();
+        assert!(rejected_probe(probe).contains("password"));
+
+        let mut probe = valid_probe();
+        probe.port = 0;
+        assert!(rejected_probe(probe).contains("port"));
+
+        let mut probe = valid_probe();
+        probe.timeout_secs = 0;
+        assert!(rejected_probe(probe).contains("timeout_secs"));
+
+        let mut probe = valid_probe();
+        probe.echo_services.clear();
+        assert!(rejected_probe(probe).contains("echo_services"));
+
+        let mut probe = valid_probe();
+        probe.echo_services = vec!["ftp://example.com".to_string()];
+        assert!(rejected_probe(probe).contains("http"));
     }
 
     #[test]

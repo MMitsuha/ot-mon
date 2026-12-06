@@ -84,7 +84,8 @@ impl From<&DialStatus> for DialStatusDoc {
             nic: line.nic.clone(),
             lineid: line.lineid,
             downspeed: line.downspeed,
-            upspeed: line.upspeed,
+            // 设备没有上报速率时按 0 入库，保持仪表盘读取的字段类型不变。
+            upspeed: line.upspeed.unwrap_or(0),
             errcode: line.errcode,
             errmsg: line.errmsg.clone(),
             proto: line.proto.clone(),

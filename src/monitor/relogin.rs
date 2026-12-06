@@ -148,8 +148,13 @@ impl ReloginTrigger {
 pub enum ReloginScope<'a> {
     /// 断线重拨: every disconnected line that still has a MAC address.
     Disconnected,
-    /// 断线重拨 limited to the named lines (the poller's over-threshold set).
-    Selected(&'a HashSet<String>),
+    /// 断线重拨 limited to `lines` (the poller's over-threshold set).
+    /// `no_public_ip` names the connected lines the outbound probe confirmed
+    /// have no public IP; only those may be replaced while still connected.
+    Selected {
+        lines: &'a HashSet<String>,
+        no_public_ip: &'a HashSet<String>,
+    },
     /// 全量重拨: every line on the device.
     All,
 }
@@ -157,7 +162,7 @@ pub enum ReloginScope<'a> {
 impl ReloginScope<'_> {
     fn label(self) -> &'static str {
         match self {
-            Self::Disconnected | Self::Selected(_) => "断线重拨",
+            Self::Disconnected | Self::Selected { .. } => "断线重拨",
             Self::All => "全量重拨",
         }
     }
@@ -165,7 +170,19 @@ impl ReloginScope<'_> {
     fn includes(self, line: &DialStatus) -> bool {
         match self {
             Self::Disconnected => line.needs_relogin(),
-            Self::Selected(lines) => line.needs_relogin() && lines.contains(&line.line_key()),
+            // The status is re-read under the workflow lock, so a line that
+            // reconnected since the poll is skipped unless the probe had just
+            // confirmed it still has no public IP.
+            Self::Selected {
+                lines,
+                no_public_ip,
+            } => {
+                let key = line.line_key();
+                lines.contains(&key)
+                    && !line.macaddr.is_empty()
+                    && !line.disable
+                    && (line.needs_relogin() || no_public_ip.contains(&key))
+            }
             Self::All => true,
         }
     }
@@ -449,17 +466,35 @@ mod tests {
 
     #[test]
     fn automatic_relogin_selects_only_lines_over_their_threshold() {
-        let selected = HashSet::from(["wan2".to_string()]);
+        let selected = HashSet::from(["wan2".to_string(), "wan3".to_string()]);
+        let no_public_ip = HashSet::from(["wan3".to_string()]);
+        let scope = ReloginScope::Selected {
+            lines: &selected,
+            no_public_ip: &no_public_ip,
+        };
+
         let mut below_threshold = line("disconnected", "00:00:00:00:00:01", "eth0");
         below_threshold.tag = "wan1".to_string();
         let mut over_threshold = line("disconnected", "00:00:00:00:00:02", "eth1");
         over_threshold.tag = "wan2".to_string();
         let mut selected_without_mac = line("disconnected", "", "eth2");
         selected_without_mac.tag = "wan2".to_string();
+        // A line that reconnected between the poll and the relogin is skipped.
+        let mut recovered = line("connected", "00:00:00:00:00:04", "eth4");
+        recovered.tag = "wan2".to_string();
+        // A connected line the probe confirmed has no public IP is selected
+        // even though it does not count as a status-level disconnect.
+        let mut probe_dead = line("connected", "00:00:00:00:00:03", "eth3");
+        probe_dead.tag = "wan3".to_string();
 
-        assert!(!ReloginScope::Selected(&selected).includes(&below_threshold));
-        assert!(ReloginScope::Selected(&selected).includes(&over_threshold));
-        assert!(!ReloginScope::Selected(&selected).includes(&selected_without_mac));
+        assert!(!scope.includes(&below_threshold));
+        assert!(scope.includes(&over_threshold));
+        assert!(!scope.includes(&selected_without_mac));
+        assert!(!scope.includes(&recovered));
+        assert!(scope.includes(&probe_dead));
+        assert!(!probe_dead.needs_relogin());
+        probe_dead.disable = true;
+        assert!(!scope.includes(&probe_dead));
         assert!(ReloginScope::Disconnected.includes(&below_threshold));
         assert!(ReloginScope::All.includes(&line("connected", "", "eth3")));
     }
@@ -627,7 +662,11 @@ mod workflow_tests {
         selected: Option<&HashSet<String>>,
     ) -> ReloginSummary {
         let app = app_context(device_api, srun_api, vec![device.clone()]).await;
-        let scope = selected.map_or(ReloginScope::Disconnected, ReloginScope::Selected);
+        let no_public_ip = HashSet::new();
+        let scope = selected.map_or(ReloginScope::Disconnected, |lines| ReloginScope::Selected {
+            lines,
+            no_public_ip: &no_public_ip,
+        });
         relogin_device(&app, device, scope, ReloginTrigger::Manual).await
     }
 

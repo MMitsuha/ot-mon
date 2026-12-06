@@ -52,6 +52,16 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or("disabled"),
         "ℹ️ ot-mon 启动"
     );
+    if config.monitor.probe.enabled {
+        tracing::info!(
+            slow_window = %format_duration(std::time::Duration::from_secs(
+                config.monitor.dead_line_low_speed_secs
+            )),
+            "ℹ️ 低速线路出网探测已启用"
+        );
+    } else {
+        tracing::info!("ℹ️ 未启用出网探测，持续低速线路不会被自动判定为重拨");
+    }
     match CooldownPolicy::from_config(&config.monitor) {
         Some(policy) => tracing::info!(
             limit = policy.limit,

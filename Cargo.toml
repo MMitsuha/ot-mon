@@ -29,3 +29,14 @@ rand = "0.9"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 jsonwebtoken = "9"
+# 出网探测：SSH 登录设备，从每条线路接口查询公网 IP。
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-ecdh",
+    "kex-dh",
+    "key-ecdsa",
+    "key-rsa",
+    "hash-sha1",
+] }

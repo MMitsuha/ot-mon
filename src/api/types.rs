@@ -83,8 +83,10 @@ pub struct DialStatus {
     pub errcode: i32,
     #[serde(default)]
     pub errmsg: String,
+    /// 设备上报的实时上行速率 (字节/秒)。用 `Option` 区分"没上报"和"上报 0"，
+    /// 没上报的固件不能触发低速探测。
     #[serde(default)]
-    pub upspeed: i64,
+    pub upspeed: Option<i64>,
     #[serde(default)]
     pub downspeed: i64,
     #[serde(default)]
@@ -133,6 +135,18 @@ impl DialStatus {
     /// 是否属于需要重拨的断线: 未连接且已有 MAC 地址。
     pub fn needs_relogin(&self) -> bool {
         !self.is_connected() && !self.macaddr.is_empty()
+    }
+
+    /// 已连接, 但设备上报的实时上行速率低于 `threshold` 字节/秒。
+    /// 这只是出网探测的触发条件, 线路是否真的不可用由探测结果决定。
+    /// 没有上报 `upspeed` 的固件不参与判定。
+    pub fn is_upspeed_low(&self, threshold: u64) -> bool {
+        self.is_connected()
+            && !self.disable
+            && threshold > 0
+            && self
+                .upspeed
+                .is_some_and(|speed| (speed.max(0) as u64) < threshold)
     }
 
     /// 线路身份标识。部分固件 (xymm) 不返回 `tag`,此时回退到 `lineid`,
@@ -649,5 +663,47 @@ mod tests {
 
         let error = response.data.unwrap().results.remove(0).error.unwrap();
         assert!(error.requires_manual_intervention());
+    }
+
+    fn line(status: &str, macaddr: &str, upspeed: Option<i64>) -> DialStatus {
+        DialStatus {
+            status: status.to_string(),
+            macaddr: macaddr.to_string(),
+            upspeed,
+            ..DialStatus::default()
+        }
+    }
+
+    #[test]
+    fn relogin_only_covers_offline_lines_with_a_mac() {
+        let mac = "00:00:00:00:00:01";
+
+        assert!(line("disconnected", mac, None).needs_relogin());
+        assert!(line("connecting", mac, None).needs_relogin());
+        // A connected line is never relogged on its own: its slow speed only
+        // triggers an outbound probe.
+        assert!(!line("connected", mac, Some(224)).needs_relogin());
+        assert!(!line("connected", mac, Some(0)).needs_relogin());
+        assert!(!line("disconnected", "", None).needs_relogin());
+    }
+
+    #[test]
+    fn low_upspeed_needs_a_connected_line_and_a_reported_speed() {
+        const DEAD: u64 = 10 * 1024;
+
+        assert!(line("connected", "m", Some(224)).is_upspeed_low(DEAD));
+        assert!(line("connected", "m", Some(968)).is_upspeed_low(DEAD));
+        assert!(line("connected", "m", Some(0)).is_upspeed_low(DEAD));
+        assert!(!line("connected", "m", Some(DEAD as i64)).is_upspeed_low(DEAD));
+        assert!(!line("connected", "m", Some(5_000_000)).is_upspeed_low(DEAD));
+        // A firmware without the field must not be probed every round.
+        assert!(!line("connected", "m", None).is_upspeed_low(DEAD));
+        // Disconnected or administratively disabled lines are not idle lines.
+        assert!(!line("disconnected", "m", Some(0)).is_upspeed_low(DEAD));
+        let mut disabled = line("connected", "m", Some(0));
+        disabled.disable = true;
+        assert!(!disabled.is_upspeed_low(DEAD));
+        // `0` turns the slow-speed trigger off.
+        assert!(!line("connected", "m", Some(0)).is_upspeed_low(0));
     }
 }

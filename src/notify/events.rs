@@ -1,3 +1,4 @@
+use crate::api::probe::NoPublicIp;
 use crate::error::OtMonError;
 use crate::monitor::relogin::ReloginSummary;
 use std::time::Duration;
@@ -32,13 +33,17 @@ pub enum NotifyMessage {
     },
 }
 
-/// A line that stayed disconnected for the configured number of polls.
+/// A line that should be replaced: offline past its threshold, or connected
+/// but confirmed by the outbound probe to have no public IP.
 pub struct DisconnectedLine {
     pub key: String,
     pub macaddr: String,
     pub ipaddr: String,
     pub status: String,
     pub consecutive_disconnects: u32,
+    /// Set when an outbound probe found this connected line without a public
+    /// IP. `None` for a line that is simply offline.
+    pub probe_failure: Option<NoPublicIp>,
 }
 
 /// Sending half of the notification channel. Delivery is best effort: if the
