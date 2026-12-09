@@ -1,4 +1,28 @@
 services:
+  # The stack's only MongoDB, at a fixed address for the daemon and web
+  # containers. Published on the host loopback so local development
+  # (cargo run, bun run dev) and host tools such as mongosh can use it.
+  # Data lives in the mongo-data named volume.
+  mongodb:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok' | grep -q 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - ot-mon
+
   daemon:
     build:
       context: .
@@ -7,8 +31,15 @@ services:
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      # Fixed: the daemon's MongoDB is the bundled service. config.toml does
+      # not configure it; these override the localhost defaults in the binary.
+      MONGODB_URI: mongodb://mongodb:27017
+      MONGODB_DATABASE: ot_mon
     volumes:
       - ./config.toml:/etc/ot-mon/config.toml:ro
+    depends_on:
+      mongodb:
+        condition: service_healthy
     networks:
       - ot-mon
 
@@ -26,16 +57,22 @@ services:
     # {"userland-proxy": false} in /etc/docker/daemon.json (then restart
     # Docker) so DNAT preserves the client address; no compose change needed.
     environment:
-      MONGODB_URI: ${MONGODB_URI:?MONGODB_URI must be set}
-      MONGODB_DATABASE: ${MONGODB_DATABASE:-ot_mon}
+      MONGODB_URI: mongodb://mongodb:27017
+      MONGODB_DATABASE: ot_mon
       WEB_AUTH_USERNAME: ${WEB_AUTH_USERNAME:-}
       WEB_AUTH_PASSWORD: ${WEB_AUTH_PASSWORD:-}
       WEB_AUTH_SECRET: ${WEB_AUTH_SECRET:-}
       WEB_AUTH_SESSION_TTL_SECONDS: ${WEB_AUTH_SESSION_TTL_SECONDS:-}
       WEB_AUTH_LAN_BYPASS: ${WEB_AUTH_LAN_BYPASS:-}
       WEB_AUTH_TRUSTED_PROXIES: ${WEB_AUTH_TRUSTED_PROXIES:-}
+    depends_on:
+      mongodb:
+        condition: service_healthy
     networks:
       - ot-mon
+
+volumes:
+  mongo-data:
 
 networks:
   ot-mon:

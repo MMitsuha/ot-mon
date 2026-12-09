@@ -24,10 +24,10 @@ bun run build
 # Containers
 docker build -t ot-mon .
 docker build -t ot-mon-web ./web
-docker compose up -d --build
+docker compose up -d --build   # self-contained stack: daemon + web + a bundled MongoDB service
 ```
 
-The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram credentials. The web dashboard needs MongoDB read access and, for `/manage/:deviceIp`, network access to each device on port `8080`.
+The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram credentials. The web dashboard needs MongoDB read access and, for `/manage/:deviceIp`, network access to each device on port `8080`. The checked-in `docker-compose.yml` is self-contained: it starts the stack's only MongoDB, a `mongo:7` service (named volume `mongo-data`, published on `127.0.0.1:27017` for local development and host tooling), and pins both containers to it with fixed `MONGODB_URI`/`MONGODB_DATABASE` environment variables. There is no external-MongoDB option.
 
 ## Architecture
 
@@ -127,7 +127,7 @@ Motion is a token-driven garnish, never information: `--ease-out` and the `--mot
 
 ## Configuration
 
-Copy `config.example.toml` to `config.toml`. Sections are `[monitor]`, `[srun]`, `[mongodb]`, `[telegram]`, and `[[devices]]`. `config.toml` is gitignored.
+Copy `config.example.toml` to `config.toml`. Sections are `[monitor]`, `[srun]`, `[telegram]`, and `[[devices]]`. `config.toml` is gitignored. The MongoDB connection is not a config item: the daemon defaults to `mongodb://localhost:27017` / `ot_mon`, and `MONGODB_URI`/`MONGODB_DATABASE` override them (empty values count as unset); the Compose stack sets fixed values pointing at its bundled service.
 
 Key daemon options:
 
@@ -159,13 +159,11 @@ GitHub Actions and GitLab CI run the same gates on the same Rust toolchain. The 
 
 GitHub Actions builds both images on pull requests without pushing them, and on pushes to the default branch publishes `ghcr.io/<owner>/<repo>` (daemon) and `ghcr.io/<owner>/<repo>-web` (dashboard), tagged with the commit SHA and `latest`.
 
-GitLab CI publishes `CI_REGISTRY_IMAGE/daemon` and `CI_REGISTRY_IMAGE/web` from the default branch and tags, then deploys automatically: the production job writes `config.toml` from `OT_MON_CONFIG_FILE` and `.env` from Mongo/Web variables before running Docker Compose.
+GitLab CI publishes `CI_REGISTRY_IMAGE/daemon` and `CI_REGISTRY_IMAGE/web` from the default branch and tags, then deploys automatically: the production job writes `config.toml` from `OT_MON_CONFIG_FILE` and `.env` from the web variables before running Docker Compose.
 
 Required GitLab deployment variables:
 
 - `OT_MON_CONFIG_FILE` (File): full daemon TOML config.
-- `MONGODB_URI`: MongoDB URI exposed to the web container.
-- `MONGODB_DATABASE`: optional database name, default `ot_mon`.
 - `WEB_PORT`: optional host port, default `3000`.
 
 ## Rust Edition

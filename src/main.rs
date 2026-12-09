@@ -9,7 +9,7 @@ mod notify;
 #[cfg(test)]
 mod test_support;
 
-use crate::config::Config;
+use crate::config::{Config, MongoConfig};
 use crate::context::AppContext;
 use crate::db::mongo::MongoStore;
 use crate::monitor::cooldown::CooldownPolicy;
@@ -75,8 +75,10 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(device = %device.name, "ℹ️ 设备已禁用，不监控也不重拨");
     }
 
-    // 连接 MongoDB
-    let mongo = MongoStore::connect(&config.mongodb).await?;
+    // 连接 MongoDB。连接方式不在 config.toml 里: Compose 栈通过
+    // MONGODB_URI / MONGODB_DATABASE 环境变量把它固定到栈内自带的服务,
+    // 本机直接运行时使用 localhost 默认值。
+    let mongo = MongoStore::connect(&MongoConfig::from_env()).await?;
     mongo.ensure_indexes().await?;
     // Web 从这里得知各设备的设置, 包括不写入任何状态的已禁用设备。
     // 同步失败只影响 Web 展示, 不影响监控本身, 因此只记日志。

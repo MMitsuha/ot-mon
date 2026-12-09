@@ -21,7 +21,7 @@ Use a current Rust toolchain that supports edition 2024. Both CI pipelines and t
 - `cd web && bun run dev` starts the dashboard at `http://localhost:3000`.
 - `cd web && bun run test`, `cd web && bun run lint`, `cd web && bunx tsc --noEmit`, and `cd web && bun run build` match the web CI checks.
 - `docker build -t ot-mon-web ./web` builds the dashboard image.
-- `docker compose up -d --build` starts the repository Compose stack; provide `MONGODB_URI` because the checked-in Compose file expects an external MongoDB.
+- `docker compose up -d --build` starts the repository Compose stack, which is self-contained: it runs the stack's only MongoDB 7 service (named volume, published on `127.0.0.1:27017` for local development and host tooling). There is no external-MongoDB option.
 
 ## Coding Style & Naming Conventions
 Follow rustfmt defaults and keep Rust idiomatic: `snake_case` for modules, files, and functions; `PascalCase` for structs and enums. Mirror existing names such as `DeviceClient`, `SrunClient`, `MongoStore`, and `ReloginEventDoc`. Prefer small async functions, explicit error propagation with `?`, and structured `tracing` fields instead of ad hoc string logs. Log messages follow the Telegram notification style: a status emoji that matches the level, then a short Chinese phrase that reuses the Telegram wording for the same event (`🔴 设备不可达`, `🟢 设备已恢复`, `🔄 开始全量重拨...`). Use ℹ️ for lifecycle, 🔄 for an operation starting, ✅ for success, 🟢 for recovery, ⚠️ for degraded or skipped work, 🔴 for a device or line fault, and ❌ for a failure; keep variable data in fields.

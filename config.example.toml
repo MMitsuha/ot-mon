@@ -30,9 +30,9 @@ url = "http://192.168.1.100:3000"   # srun-auto-dial 地址
 parent_interface = "eth0"            # PPPoE 父接口名（所有设备共用）
 # api_key = "replace-with-a-long-random-secret"  # 上游启用 server.api_key 时填写
 
-[mongodb]
-uri = "mongodb://localhost:27017"
-database = "ot_mon"
+# MongoDB 连接不在本文件中配置: Compose 栈通过 MONGODB_URI / MONGODB_DATABASE
+# 环境变量把 daemon 和 Web 固定到栈内自带的 MongoDB (ot_mon)，本机直接运行时
+# 使用默认值 mongodb://localhost:27017 / ot_mon。
 
 [telegram]
 bot_token = "123456789:ABCdefGHIjklMNOpqrsTUVwxyz"

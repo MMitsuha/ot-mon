@@ -255,20 +255,20 @@ pub async fn app_context(
             parent_interface: "eth0".to_string(),
             api_key: None,
         },
-        mongodb: MongoConfig {
-            uri: "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50".to_string(),
-            database: "ot_mon_test".to_string(),
-        },
         telegram: TelegramConfig {
             bot_token: "test-token".to_string(),
             chat_id: "1".to_string(),
         },
         devices,
     };
+    let mongo_config = MongoConfig {
+        uri: "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50".to_string(),
+        database: "ot_mon_test".to_string(),
+    };
     AppContext {
         device_client: DeviceClient::with_port(device_api.port),
         srun: SrunClient::new(&config.srun),
-        mongo: MongoStore::connect(&config.mongodb).await.unwrap(),
+        mongo: MongoStore::connect(&mongo_config).await.unwrap(),
         relogin_cooldown: ReloginCooldown::new(None),
         outbound_probe: Arc::new(crate::api::probe::OutboundProbe::new(
             config.monitor.probe.clone(),

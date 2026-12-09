@@ -9,8 +9,6 @@ pub struct Config {
     #[serde(default)]
     pub monitor: MonitorConfig,
     pub srun: SrunConfig,
-    #[serde(default)]
-    pub mongodb: MongoConfig,
     pub telegram: TelegramConfig,
     #[serde(default)]
     pub devices: Vec<DeviceConfig>,
@@ -110,12 +108,32 @@ pub struct SrunConfig {
     pub api_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+/// The daemon's MongoDB connection. Not part of `config.toml`: the Compose
+/// stack pins both containers to its bundled MongoDB service through the
+/// `MONGODB_URI` / `MONGODB_DATABASE` environment variables it sets, and a
+/// bare-metal run uses the localhost defaults. Empty environment values
+/// count as unset.
+#[derive(Debug, Clone)]
 pub struct MongoConfig {
-    #[serde(default = "default_mongo_uri")]
     pub uri: String,
-    #[serde(default = "default_database")]
     pub database: String,
+}
+
+impl MongoConfig {
+    pub fn from_env() -> Self {
+        let mut config = Self::default();
+        if let Ok(uri) = std::env::var("MONGODB_URI")
+            && !uri.trim().is_empty()
+        {
+            config.uri = uri;
+        }
+        if let Ok(database) = std::env::var("MONGODB_DATABASE")
+            && !database.trim().is_empty()
+        {
+            config.database = database;
+        }
+        config
+    }
 }
 
 impl Default for MongoConfig {
@@ -391,7 +409,7 @@ fn validate_devices(devices: &[DeviceConfig]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, DeviceConfig, MonitorConfig, SrunConfig, daily_relogin_cron};
+    use super::{Config, DeviceConfig, MongoConfig, MonitorConfig, SrunConfig, daily_relogin_cron};
 
     fn valid_config() -> Config {
         toml::from_str(
@@ -779,5 +797,41 @@ mod tests {
         let mut config = valid_config();
         config.monitor.daily_relogin_time = Some("24:00".to_string());
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn mongodb_config_comes_from_the_environment_with_defaults() {
+        // Safety: the environment is process-global and no other test in this
+        // crate reads MONGODB_URI or MONGODB_DATABASE.
+        unsafe {
+            std::env::remove_var("MONGODB_URI");
+            std::env::remove_var("MONGODB_DATABASE");
+        }
+
+        let config = MongoConfig::from_env();
+        assert_eq!(config.uri, "mongodb://localhost:27017");
+        assert_eq!(config.database, "ot_mon");
+
+        unsafe {
+            std::env::set_var("MONGODB_URI", "mongodb://mongo-service:27017");
+            std::env::set_var("MONGODB_DATABASE", "ot_mon_prod");
+        }
+        let config = MongoConfig::from_env();
+        assert_eq!(config.uri, "mongodb://mongo-service:27017");
+        assert_eq!(config.database, "ot_mon_prod");
+
+        // Empty values are treated as unset.
+        unsafe {
+            std::env::set_var("MONGODB_URI", "  ");
+            std::env::set_var("MONGODB_DATABASE", "");
+        }
+        let config = MongoConfig::from_env();
+        assert_eq!(config.uri, "mongodb://localhost:27017");
+        assert_eq!(config.database, "ot_mon");
+
+        unsafe {
+            std::env::remove_var("MONGODB_URI");
+            std::env::remove_var("MONGODB_DATABASE");
+        }
     }
 }

@@ -23,7 +23,7 @@ PPPoE 多拨监控守护进程。它会定时轮询设备线路和硬件状态�
 
 - Rust toolchain：支持 edition 2024；CI 与 Docker 镜像均使用 Rust 1.89。
 - Bun：用于 `web/` 仪表盘开发和构建。
-- MongoDB 5.0+：daemon 写入状态，Web 使用聚合查询读取图表数据；推荐 MongoDB 7。
+- MongoDB 5.0+：daemon 写入状态，Web 使用聚合查询读取图表数据；推荐 MongoDB 7。使用仓库 Compose 部署时无需单独准备，栈内自带 MongoDB 7。
 - [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial)：随机 MAC 登录/登出服务。
 - Telegram Bot Token 和 Chat ID：用于通知和命令。
 - 目标设备 HTTP API：PPPoE 状态、硬件状态和加密配置上传。
@@ -82,6 +82,8 @@ bun run build
 docker pull ghcr.io/mmitsuha/ot-mon:latest
 docker run --rm \
   -e TZ=Asia/Shanghai \
+  -e MONGODB_URI=mongodb://your-mongo-host:27017 \
+  -e MONGODB_DATABASE=ot_mon \
   -v /path/to/config.toml:/etc/ot-mon/config.toml:ro \
   ghcr.io/mmitsuha/ot-mon:latest
 
@@ -100,19 +102,17 @@ docker run --rm -p 127.0.0.1:3000:3000 \
 
 ### 使用仓库 Compose 文件
 
-仓库内 `docker-compose.yml` 面向外部 MongoDB 和 CI/CD 部署场景，不会自动启动 MongoDB。先准备 `.env`：
+仓库内 `docker-compose.yml` 是一套自包含的部署：除 daemon 和 Web 仪表盘外，还会启动栈内唯一的 MongoDB 7。数据保存在命名卷 `mongo-data` 中，并发布在宿主机回环地址 `127.0.0.1:27017`，本机开发（`cargo run`、`bun run dev`）和 `mongosh` 等宿主机工具直接连它即可。先准备 `.env`：
 
 ```env
-MONGODB_URI=mongodb://your-mongo-host:27017
-MONGODB_DATABASE=ot_mon
 WEB_AUTH_USERNAME=operator
 WEB_AUTH_PASSWORD=replace-with-a-random-password-at-least-12-bytes
 WEB_AUTH_SECRET=replace-with-a-random-secret-at-least-32-bytes
-WEB_AUTH_SESSION_TTL_SECONDS=43200
-WEB_BIND_ADDRESS=127.0.0.1
-WEB_PORT=3000
-IMAGE_TAG=latest
-TZ=Asia/Shanghai
+# WEB_AUTH_SESSION_TTL_SECONDS=43200
+# WEB_BIND_ADDRESS=127.0.0.1
+# WEB_PORT=3000
+# IMAGE_TAG=latest
+# TZ=Asia/Shanghai
 ```
 
 然后启动：
@@ -121,7 +121,7 @@ TZ=Asia/Shanghai
 docker compose up -d --build
 ```
 
-Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把 MongoDB 与认证配置传给 Web 容器。`daily_relogin_time` 使用 daemon 进程的本地时区；Compose 通过 `TZ` 配置该时区，默认是 `Asia/Shanghai`。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。内网免登录要求容器能看到客户端真实 IP，而 Docker 默认的 userland-proxy 会把来源改写成网桥网关；如需在局域网直连下启用免登录，请在宿主机 `/etc/docker/daemon.json` 设置 `{"userland-proxy": false}` 并重启 Docker，详见下文“内网免登录”。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
+Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把认证配置传给 Web 容器。MongoDB 连接是固定的：Compose 给两个容器写入 `MONGODB_URI=mongodb://mongodb:27017` 和 `MONGODB_DATABASE=ot_mon`，指向栈内服务；`config.toml` 不再有 `[mongodb]` 段，脱离 Compose 直接运行 daemon 时使用默认值 `mongodb://localhost:27017` / `ot_mon`。之前用过外部 MongoDB 的部署，切换后栈内数据库是空的，需要自行 `mongodump` / `mongorestore` 迁移。`daily_relogin_time` 使用 daemon 进程的本地时区；Compose 通过 `TZ` 配置该时区，默认是 `Asia/Shanghai`。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。内网免登录要求容器能看到客户端真实 IP，而 Docker 默认的 userland-proxy 会把来源改写成网桥网关；如需在局域网直连下启用免登录，请在宿主机 `/etc/docker/daemon.json` 设置 `{"userland-proxy": false}` 并重启 Docker，详见下文“内网免登录”。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
 
 ## 守护进程配置
 
@@ -151,10 +151,6 @@ timeout_secs = 30
 url = "http://192.168.1.100:3000"
 parent_interface = "eth0"
 # api_key = "replace-with-a-long-random-secret"
-
-[mongodb]
-uri = "mongodb://localhost:27017"
-database = "ot_mon"
 
 [telegram]
 bot_token = "YOUR_BOT_TOKEN"
@@ -197,8 +193,6 @@ disable = true
 | `srun.url` | 必填 | srun-auto-dial 的 HTTP(S) 服务根地址；不能包含额外路径、查询参数或片段 |
 | `srun.parent_interface` | 必填 | srun-auto-dial 使用的 Linux 父接口名 |
 | `srun.api_key` | 未设置 | srun-auto-dial 启用 `server.api_key` 时使用的非空 API Key；daemon 通过 `X-API-Key` 请求头发送 |
-| `mongodb.uri` | `mongodb://localhost:27017` | MongoDB 连接字符串 |
-| `mongodb.database` | `ot_mon` | 数据库名 |
 | `telegram.chat_id` | 必填 | 接收通知并获准执行 Bot 命令的非零 Telegram chat ID |
 | `devices[].name` | 必填 | 唯一且不含首尾空白的设备名 |
 | `devices[].ip` | 必填 | 唯一的 IPv4 地址；守护进程固定连接该地址的 `8080` 端口 |
@@ -207,6 +201,8 @@ disable = true
 | `devices[].userinfo_path` | 未设置 | 传给 srun-auto-dial `/api/login/random` 的凭据 JSON 路径 |
 
 `devices[].userinfo_path` 用于区分不同线路的拨号凭据，例如电信和联通各自一份。不要把不同线路的凭据文件混用；省略时由 srun-auto-dial 使用自身默认配置。
+
+MongoDB 连接不是配置项：Compose 栈通过 `MONGODB_URI` / `MONGODB_DATABASE` 环境变量把它固定到栈内自带的服务（`ot_mon` 数据库），脱离 Compose 单独运行 daemon 时使用默认值 `mongodb://localhost:27017` / `ot_mon`。
 
 ## Web 配置
 
@@ -325,8 +321,6 @@ GitLab 部署需要配置以下 CI/CD 变量：
 | 变量 | 类型 | 说明 |
 |------|------|------|
 | `OT_MON_CONFIG_FILE` | File | 生产 daemon `config.toml`；应设为 Protected |
-| `MONGODB_URI` | Variable | Web 容器使用的 MongoDB URI；应设为 Protected 和 Masked |
-| `MONGODB_DATABASE` | Variable | MongoDB 数据库名，默认 `ot_mon` |
 | `WEB_PORT` | Variable | Web 宿主机端口，默认 `3000` |
 | `WEB_BIND_ADDRESS` | Variable | Web 绑定地址，默认 `127.0.0.1`；局域网直连需设为 `0.0.0.0` |
 | `WEB_AUTH_USERNAME` | Variable | 生产 Web 用户名；必填并应设为 Protected |
