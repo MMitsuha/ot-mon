@@ -1,6 +1,7 @@
 use super::{send_html, send_text};
 use crate::context::AppContext;
 use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
+use crate::notify::events::NotifyMessage;
 use crate::notify::messages::{self, StatusRow};
 use crate::notify::telegram::state::BotState;
 use futures::future::join_all;
@@ -89,10 +90,10 @@ pub async fn dispatch(
         }
         Command::Status => handle_status(&bot, chat, &state.app).await,
         Command::Relogin(name) => {
-            handle_relogin(&bot, chat, &state.app, ReloginScope::Disconnected, &name).await
+            handle_relogin(&bot, chat, &state, ReloginScope::Disconnected, &name).await
         }
         Command::ReloginAll(name) => {
-            handle_relogin(&bot, chat, &state.app, ReloginScope::All, &name).await
+            handle_relogin(&bot, chat, &state, ReloginScope::All, &name).await
         }
     }
     Ok(())
@@ -141,19 +142,25 @@ async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
 /// Relogins one named device, or every device that is neither dry nor
 /// disabled when no name is given. A disabled device is refused by name. A
 /// manual relogin ignores the relogin cooldown and does not count toward it.
+/// The start message is handed to the chat feed with the results, which
+/// replaces it, so the command answers with a single message.
 async fn handle_relogin(
     bot: &Bot,
     chat: ChatId,
-    app: &AppContext,
+    state: &BotState,
     scope: ReloginScope<'_>,
     device_name: &str,
 ) {
+    let app = &state.app;
     let device_name = device_name.trim();
 
     if device_name.is_empty() {
-        send_text(bot, chat, start_message(scope, None)).await;
+        let start = send_text(bot, chat, start_message(scope, None)).await;
         let summaries = relogin::relogin_fleet(app, scope, ReloginTrigger::Manual).await;
-        send_html(bot, chat, messages::format_manual_complete(&summaries)).await;
+        state
+            .notifier
+            .send(NotifyMessage::ManualReloginComplete { summaries, start })
+            .await;
         return;
     }
 
@@ -183,9 +190,15 @@ async fn handle_relogin(
         return;
     };
 
-    send_text(bot, chat, start_message(scope, Some(&device.name))).await;
+    let start = send_text(bot, chat, start_message(scope, Some(&device.name))).await;
     let summary = relogin::relogin_device(app, device, scope, ReloginTrigger::Manual).await;
-    send_html(bot, chat, messages::format_relogin_summary(&summary)).await;
+    state
+        .notifier
+        .send(NotifyMessage::ManualReloginComplete {
+            summaries: vec![summary],
+            start,
+        })
+        .await;
 }
 
 fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
@@ -202,10 +215,13 @@ mod tests {
     use super::{chat_is_authorized, handle_relogin, handle_status, register_menu, start_message};
     use crate::config::DeviceConfig;
     use crate::monitor::relogin::ReloginScope;
+    use crate::notify::events::{Notifier, NotifyMessage};
+    use crate::notify::telegram::state::BotState;
     use crate::test_support::{
         TestServer, app_context, fake_device, fake_srun, hourly_cooldown, ok,
     };
     use serde_json::json;
+    use std::sync::Arc;
     use std::time::Duration;
     use teloxide::Bot;
     use teloxide::types::ChatId;
@@ -364,23 +380,38 @@ mod tests {
         let devices = vec![device("设备1", "127.0.0.1", true)];
         let app = app_context(&device_api, &srun_api, devices).await;
         let telegram_api = TestServer::start(|_| ok(SENT)).await;
+        let (notifier, mut notify_rx) = Notifier::channel(16);
+        let state = BotState {
+            allowed_chat_id: ChatId(42),
+            app: Arc::new(app),
+            notifier,
+        };
         let bot = bot(&telegram_api);
 
         for scope in [ReloginScope::Disconnected, ReloginScope::All] {
-            handle_relogin(&bot, ChatId(42), &app, scope, " 设备1 ").await;
+            handle_relogin(&bot, ChatId(42), &state, scope, " 设备1 ").await;
         }
         // Without a name the fleet relogin leaves it out as well.
-        handle_relogin(&bot, ChatId(42), &app, ReloginScope::All, "").await;
+        handle_relogin(&bot, ChatId(42), &state, ReloginScope::All, "").await;
 
+        // The two named attempts are refused outright; the fleet attempt
+        // only starts — its (empty) result goes to the chat feed, which
+        // replaces the start message with it.
         assert_eq!(
             sent_texts(&telegram_api),
             [
                 "⏸️ 设备 \"设备1\" 已禁用 (disable)，不支持手动重拨",
                 "⏸️ 设备 \"设备1\" 已禁用 (disable)，不支持手动重拨",
                 "🔄 开始全量重拨...",
-                "ℹ️ <b>手动重拨完成</b>\n没有可执行重拨的设备",
             ]
         );
+        let NotifyMessage::ManualReloginComplete { summaries, start } =
+            notify_rx.try_recv().unwrap()
+        else {
+            panic!("the fleet result should go to the chat feed");
+        };
+        assert!(summaries.is_empty());
+        assert!(start.is_some());
         assert!(device_api.requests().is_empty());
         assert!(srun_api.requests().is_empty());
     }

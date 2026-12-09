@@ -1,15 +1,15 @@
 mod commands;
-mod sender;
+mod feed;
 mod state;
 
 use crate::context::AppContext;
-use crate::notify::events::NotifyMessage;
+use crate::notify::events::{Notifier, NotifyMessage};
 use commands::Command;
 use state::BotState;
 use std::sync::Arc;
 use std::time::Duration;
 use teloxide::prelude::*;
-use teloxide::types::ParseMode;
+use teloxide::types::{MessageId, ParseMode};
 use teloxide::update_listeners;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -19,6 +19,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(30);
 
 pub async fn run(
     app: Arc<AppContext>,
+    notifier: Notifier,
     notify_rx: mpsc::Receiver<NotifyMessage>,
     cancel: CancellationToken,
 ) {
@@ -38,11 +39,13 @@ pub async fn run(
     let state = Arc::new(BotState {
         allowed_chat_id: chat_id,
         app,
+        notifier,
     });
 
-    // 通知发送任务: 单次发送失败只记日志、不退出 (见 sender::run),
+    // 通知投递任务: 单次发送失败只记日志、不退出 (见 feed.rs),
     // 因此 Telegram 不可达时它会持续重试后续通知。
-    let notify_handle = tokio::spawn(sender::run(bot.clone(), chat_id, notify_rx, cancel.clone()));
+    let notify_handle =
+        tokio::spawn(feed::Feed::new(bot.clone(), chat_id).run(notify_rx, cancel.clone()));
 
     // 命令菜单 (客户端输入框旁的 "/" 列表): 在后台发布, Telegram 不可达时退避重试。
     let menu_handle = tokio::spawn(commands::register_menu(
@@ -126,23 +129,53 @@ async fn serve_commands(
 }
 
 // Sending is best effort: a failure is logged rather than aborting the caller,
-// and a later message may well get through.
+// and a later message may well get through. The senders return the message's
+// ID so callers can edit that message in place afterwards.
 
-async fn send_text(bot: &Bot, chat: ChatId, text: impl Into<String>) {
-    log_send_failure(bot.send_message(chat, text).await);
+/// Sends a plain-text message; returns its ID, or `None` when it failed.
+async fn send_text(bot: &Bot, chat: ChatId, text: impl Into<String>) -> Option<MessageId> {
+    match bot.send_message(chat, text).await {
+        Ok(message) => Some(message.id),
+        Err(error) => {
+            tracing::error!(%error, "❌ 发送 Telegram 消息失败");
+            None
+        }
+    }
 }
 
-async fn send_html(bot: &Bot, chat: ChatId, text: impl Into<String>) {
-    log_send_failure(
-        bot.send_message(chat, text)
-            .parse_mode(ParseMode::Html)
-            .await,
-    );
+/// Sends a message rendered as Telegram HTML; returns its ID.
+async fn send_html(bot: &Bot, chat: ChatId, text: impl Into<String>) -> Option<MessageId> {
+    match bot
+        .send_message(chat, text)
+        .parse_mode(ParseMode::Html)
+        .await
+    {
+        Ok(message) => Some(message.id),
+        Err(error) => {
+            tracing::error!(%error, "❌ 发送 Telegram 消息失败");
+            None
+        }
+    }
 }
 
-fn log_send_failure(result: Result<Message, teloxide::RequestError>) {
-    if let Err(error) = result {
-        tracing::error!(%error, "❌ 发送 Telegram 消息失败");
+/// Replaces a sent message in place. Returns `false` when Telegram rejected
+/// the edit (the operator may have deleted the message), so the caller can
+/// send a new one instead.
+async fn edit_html(bot: &Bot, chat: ChatId, message_id: MessageId, text: &str) -> bool {
+    match bot
+        .edit_message_text(chat, message_id, text)
+        .parse_mode(ParseMode::Html)
+        .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                message_id = message_id.0,
+                "⚠️ 更新 Telegram 消息失败，将改发新消息"
+            );
+            false
+        }
     }
 }
 
@@ -150,6 +183,7 @@ fn log_send_failure(result: Result<Message, teloxide::RequestError>) {
 mod tests {
     use super::serve_commands;
     use super::state::BotState;
+    use crate::notify::events::Notifier;
     use crate::test_support::{TestServer, app_context, fake_device, fake_srun, ok};
     use serde_json::json;
     use std::sync::Arc;
@@ -206,9 +240,11 @@ mod tests {
         let bot = Bot::new("test-token").set_api_url(telegram_api.url.parse().unwrap());
         let device_api = fake_device(json!([]), ok("{}")).await;
         let srun_api = fake_srun().await;
+        let (notifier, _notify_rx) = Notifier::channel(16);
         let state = Arc::new(BotState {
             allowed_chat_id: ChatId(42),
             app: Arc::new(app_context(&device_api, &srun_api, Vec::new()).await),
+            notifier,
         });
         serve_commands(bot, state, Duration::from_millis(10), cancel).await;
     }

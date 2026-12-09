@@ -2,10 +2,11 @@ use crate::api::probe::NoPublicIp;
 use crate::error::OtMonError;
 use crate::monitor::relogin::ReloginSummary;
 use std::time::Duration;
+use teloxide::types::MessageId;
 use tokio::sync::mpsc;
 
-/// Cross-module notification events. Produced by poller/scheduler,
-/// consumed by the Telegram bot's sender loop.
+/// Cross-module notification events. Produced by poller/scheduler and by the
+/// command handlers, consumed by the Telegram bot's feed.
 pub enum NotifyMessage {
     LineDisconnected {
         device_name: String,
@@ -16,6 +17,13 @@ pub enum NotifyMessage {
     },
     ReloginComplete {
         summary: ReloginSummary,
+    },
+    /// A manual relogin from `/relogin` or `/reloginall` finished. The feed
+    /// replaces the command's start message with the result; `start` is that
+    /// message, when it was sent.
+    ManualReloginComplete {
+        summaries: Vec<ReloginSummary>,
+        start: Option<MessageId>,
     },
     DailyReloginStart,
     DailyReloginComplete {

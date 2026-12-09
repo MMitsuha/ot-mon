@@ -23,6 +23,13 @@ pub fn render(message: &NotifyMessage) -> String {
             cooldown_remaining,
         } => format_disconnect(device_name, lines, *cooldown_remaining),
         NotifyMessage::ReloginComplete { summary } => format_relogin_summary(summary),
+        NotifyMessage::ManualReloginComplete { summaries, .. } => {
+            if summaries.len() == 1 {
+                format_relogin_summary(&summaries[0])
+            } else {
+                format_manual_complete(summaries)
+            }
+        }
         NotifyMessage::DailyReloginStart => "🔄 <b>每日定时重拨开始</b>".to_string(),
         NotifyMessage::DailyReloginComplete { summaries } => {
             format_batch_relogin_complete("每日重拨完成", summaries)
@@ -311,6 +318,16 @@ pub fn format_relogin_summary(s: &ReloginSummary) -> String {
     }
 
     msg
+}
+
+/// A disconnect alert that resolves without a relogin: the lines reconnected
+/// before the relogin could replace them. Closes the alert with 🟢 like a
+/// recovery, instead of the ℹ️ a standalone no-op summary uses.
+pub fn format_self_recovered(device_name: &str) -> String {
+    format!(
+        "🟢 <b>{}</b>: 线路已恢复\n无需重拨",
+        escape_html(device_name)
+    )
 }
 
 pub fn format_manual_complete(summaries: &[ReloginSummary]) -> String {
@@ -669,6 +686,40 @@ mod tests {
         let message = format_manual_complete(&[summary(2, 0, true, None)]);
         assert!(message.contains("手动重拨完成"));
         assert!(!message.contains("每日重拨完成"));
+    }
+
+    #[test]
+    fn a_self_recovery_closes_a_disconnect_alert_with_the_recovery_icon() {
+        assert_eq!(
+            super::format_self_recovered("test-device"),
+            "🟢 <b>test-device</b>: 线路已恢复\n无需重拨"
+        );
+        assert_eq!(
+            super::format_self_recovered("device <A>"),
+            "🟢 <b>device &lt;A&gt;</b>: 线路已恢复\n无需重拨"
+        );
+    }
+
+    #[test]
+    fn manual_results_render_single_or_batched_to_match_the_command() {
+        let single = render(&NotifyMessage::ManualReloginComplete {
+            summaries: vec![summary(1, 0, true, None)],
+            start: None,
+        });
+        assert!(single.starts_with("✅ <b>test-device</b>: 重拨完成"));
+        assert!(!single.contains("手动重拨完成"));
+
+        let batch = render(&NotifyMessage::ManualReloginComplete {
+            summaries: vec![summary(1, 0, true, None), summary(2, 0, true, None)],
+            start: None,
+        });
+        assert!(batch.starts_with("📋 <b>手动重拨完成</b>"));
+
+        let empty = render(&NotifyMessage::ManualReloginComplete {
+            summaries: Vec::new(),
+            start: None,
+        });
+        assert!(empty.contains("没有可执行重拨的设备"));
     }
 
     #[test]

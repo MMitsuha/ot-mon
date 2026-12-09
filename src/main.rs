@@ -92,12 +92,16 @@ async fn main() -> anyhow::Result<()> {
     let poller_handle = tokio::spawn(poller::run(app.clone(), notifier.clone(), cancel.clone()));
 
     // Task 2: 每日定时重拨
-    let scheduler_handle = tokio::spawn(scheduler::run(app.clone(), notifier, cancel.clone()));
+    let scheduler_handle = tokio::spawn(scheduler::run(
+        app.clone(),
+        notifier.clone(),
+        cancel.clone(),
+    ));
 
     // Task 3: Telegram bot (后台运行, 不影响其余功能)
     // 连不上 Telegram 时它只会在后台持续重连, 因此特意不纳入下面的"致命退出"
     // select —— 监控轮询、每日调度与 Mongo 数据采集 (web 展示的数据源) 照常运行。
-    let _bot_handle = tokio::spawn(telegram::run(app, notify_rx, cancel.clone()));
+    let _bot_handle = tokio::spawn(telegram::run(app, notifier, notify_rx, cancel.clone()));
 
     // 等待 Ctrl+C 或核心任务 (轮询/调度) 异常退出
     tokio::select! {
