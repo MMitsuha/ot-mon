@@ -178,7 +178,6 @@ export default function Dashboard({
   );
 
   const latestHardware = hardware?.payload.at(-1);
-  const memoryTotal = latestHardware?.memTotal ?? 0;
   const [cpuModel, memoryModel] = useMemo(() => {
     const common = {
       points: hardware?.payload ?? [],
@@ -198,12 +197,12 @@ export default function Dashboard({
       buildChart({
         ...common,
         series: MEMORY_SERIES,
-        max: memoryTotal,
+        max: common.points.at(-1)?.memTotal ?? 0,
         units: [MIB, GIB],
         format: formatBytes,
       }),
     ];
-  }, [hardware, hours, memoryTotal, allDevices]);
+  }, [hardware, hours, allDevices]);
 
   const diskViews = useMemo(
     () =>
