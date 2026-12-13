@@ -200,7 +200,7 @@ impl ReloginScope<'_> {
 
 /// Replaces the MACs of the lines in `scope`: logs in fresh random MACs
 /// through srun-auto-dial, uploads the new line configuration to the device
-/// and records one event per replaced line. An automatic relogin of a device
+/// and records one event per attempted line. An automatic relogin of a device
 /// in cooldown is refused; any other that goes on to log in counts toward the
 /// relogin limit.
 pub async fn relogin_device(
@@ -309,7 +309,7 @@ pub async fn relogin_device(
     );
     let started_cooldown = count_toward_limit(app, device, trigger);
 
-    let new_macs = match app
+    let mut summary = match app
         .srun
         .login_random_until_success(
             replace_count as u32,
@@ -318,42 +318,33 @@ pub async fn relogin_device(
         )
         .await
     {
-        Ok(macs) => macs,
-        Err(error) => {
-            tracing::error!(device = %device.name, %error, "❌ 批量登录失败");
-            let error = Some(ReloginError::Login(error));
-            return ReloginSummary {
-                started_cooldown,
-                ..ReloginSummary::without_upload(device, total, replace_count, error)
-            };
+        Ok(new_macs) => {
+            // 仅拿到新 MAC 的线路使用精简格式，其余线路保留完整配置。
+            let entries = build_network_entries(&lines, &new_macs, |line| {
+                scope.includes(line, &probed_no_public_ip)
+            });
+            let upload_error = upload_config(app, device, &entries).await.err();
+            let failed_logins = replace_count - new_macs.len();
+            ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error)
         }
+        Err(error) => ReloginSummary::without_upload(
+            device,
+            total,
+            replace_count,
+            Some(ReloginError::Login(error)),
+        ),
     };
-
-    // 分配到新 MAC 的线路使用精简格式 (设备据此重建该线路); 其余线路 (不在本次
-    // 范围内或没拿到新 MAC) 用完整格式保留原配置, 避免上传更短的列表导致线路被删除。
-    let entries = build_network_entries(&lines, &new_macs, |line| {
-        scope.includes(line, &probed_no_public_ip)
-    });
-    let upload_error = upload_config(app, device, &entries).await.err();
     drop(workflow_guard);
+    summary.started_cooldown = started_cooldown;
+    log_completion(device, scope, trigger, &summary);
 
-    let upload_error_text = upload_error.as_ref().map(ToString::to_string);
-    let replaced_lines = lines
+    let attempted = lines
         .iter()
         .filter(|line| scope.includes(line, &probed_no_public_ip));
-    for (line, mac) in replaced_lines.zip(&new_macs) {
-        let event = build_relogin_event(device, line, mac, trigger, upload_error_text.as_deref());
-        if let Err(error) = app.mongo.insert_relogin_event(event).await {
-            tracing::error!(device = %device.name, %mac, %error, "❌ 保存重拨事件失败");
-        }
+    let events = build_relogin_events(device, attempted, trigger, &summary);
+    if let Err(error) = app.mongo.insert_relogin_events(events).await {
+        tracing::error!(device = %device.name, lines = replace_count, %error, "❌ 保存重拨事件失败");
     }
-
-    let failed_logins = replace_count - new_macs.len();
-    let summary = ReloginSummary {
-        started_cooldown,
-        ..ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error)
-    };
-    log_completion(device, scope, trigger, &summary);
     summary
 }
 
@@ -391,8 +382,6 @@ fn log_completion(
     let (replaced, total) = (summary.replaced_count, summary.total_lines);
     let (icon, label) = (summary.status_icon(), scope.label());
 
-    // Only reached after an upload attempt: an error means the upload failed
-    // (❌), and missing logins without one mean a partial relogin (⚠️).
     if let Some(error) = &summary.error {
         tracing::error!(%device, %trigger, replaced, total, %error, "{icon} {label}完成");
     } else if summary.failed_logins > 0 {
@@ -437,12 +426,37 @@ fn build_network_entries(
         .collect()
 }
 
+fn build_relogin_events<'a>(
+    device: &DeviceConfig,
+    attempted: impl IntoIterator<Item = &'a DialStatus>,
+    trigger: ReloginTrigger,
+    summary: &ReloginSummary,
+) -> Vec<ReloginEventDoc> {
+    let failure = summary.error.as_ref().map(ToString::to_string);
+    // Match the assignment order in build_network_entries. Unassigned lines
+    // never reached the upload stage, even if that upload also failed.
+    attempted
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let (mac, error) = match summary.new_macs.get(index) {
+                Some(mac) => (mac.as_str(), failure.as_deref()),
+                None if matches!(summary.error, Some(ReloginError::Login(_))) => {
+                    ("", failure.as_deref())
+                }
+                None => ("", Some("批量登录失败: 未获得可用 MAC")),
+            };
+            build_relogin_event(device, line, mac, trigger, error)
+        })
+        .collect()
+}
+
 fn build_relogin_event(
     device: &DeviceConfig,
     line: &DialStatus,
     mac: &str,
     trigger: ReloginTrigger,
-    upload_error: Option<&str>,
+    error: Option<&str>,
 ) -> ReloginEventDoc {
     ReloginEventDoc {
         device_ip: device.ip.clone(),
@@ -451,8 +465,8 @@ fn build_relogin_event(
         lineid: line.lineid,
         tag: line.line_key(),
         trigger: trigger.as_str().to_string(),
-        success: upload_error.is_none(),
-        error_msg: upload_error.map(str::to_string),
+        success: error.is_none(),
+        error_msg: error.map(str::to_string),
         login_data: None,
         timestamp: DateTime::now(),
     }
@@ -625,6 +639,79 @@ mod tests {
         );
         assert!(event.success);
         assert_eq!(event.error_msg, None);
+    }
+
+    #[test]
+    fn every_attempt_gets_an_event_even_if_login_is_short_or_fails() {
+        use super::{ReloginError, ReloginSummary, build_relogin_events};
+
+        let device = DeviceConfig {
+            name: "test-device".to_string(),
+            ip: "192.0.2.1".to_string(),
+            dry: false,
+            disable: false,
+            userinfo_path: None,
+        };
+        let lines = [
+            DialStatus {
+                lineid: 2,
+                ..Default::default()
+            },
+            DialStatus {
+                lineid: 4,
+                ..Default::default()
+            },
+        ];
+        let events = |summary: &ReloginSummary| {
+            build_relogin_events(&device, &lines, ReloginTrigger::AutoDisconnect, summary)
+        };
+        let failure = ReloginError::Login(OtMonError::SrunProtocol("bad response".into()));
+        let failed = events(&ReloginSummary::without_upload(
+            &device,
+            4,
+            2,
+            Some(failure),
+        ));
+        assert_eq!(failed.len(), 2);
+        for event in failed {
+            assert!(!event.success);
+            assert!(event.macaddr.is_empty());
+            assert!(event.error_msg.unwrap().contains("bad response"));
+        }
+
+        for upload_error in [None, Some(upload_rejected())] {
+            let uploaded = upload_error.is_none();
+            let results = events(&ReloginSummary::after_upload(
+                &device,
+                4,
+                vec!["new".into()],
+                1,
+                upload_error,
+            ));
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0].lineid, 2);
+            assert_eq!(results[0].macaddr, "new");
+            assert_eq!(results[0].success, uploaded);
+            if !uploaded {
+                assert!(
+                    results[0]
+                        .error_msg
+                        .as_ref()
+                        .unwrap()
+                        .contains("配置上传失败")
+                );
+            }
+            assert_eq!(results[1].lineid, 4);
+            assert!(results[1].macaddr.is_empty());
+            assert!(!results[1].success);
+            assert!(
+                results[1]
+                    .error_msg
+                    .as_ref()
+                    .unwrap()
+                    .contains("批量登录失败")
+            );
+        }
     }
 
     #[test]

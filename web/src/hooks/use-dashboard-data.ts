@@ -94,7 +94,7 @@ export function useDevices(initial?: DeviceInfo[]) {
     "/api/devices",
     fetchJson,
     {
-      revalidateOnFocus: false,
+      refreshInterval: REFRESH_INTERVAL_MS,
       // Fetched for this page load already; asking again would only repeat it.
       fallbackData: initial,
       revalidateOnMount: initial === undefined,

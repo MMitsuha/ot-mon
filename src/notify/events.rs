@@ -4,6 +4,7 @@ use crate::monitor::relogin::ReloginSummary;
 use std::time::Duration;
 use teloxide::types::MessageId;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 
 /// Cross-module notification events. Produced by poller/scheduler and by the
 /// command handlers, consumed by the Telegram bot's feed.
@@ -65,7 +66,37 @@ impl Notifier {
         (Self(sender), receiver)
     }
 
-    pub async fn send(&self, message: NotifyMessage) {
-        let _ = self.0.send(message).await;
+    pub fn send(&self, message: NotifyMessage) {
+        match self.0.try_send(message) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("⚠️ Telegram 通知队列已满，跳过本次通知");
+            }
+            Err(TrySendError::Closed(_)) => {
+                tracing::warn!("⚠️ Telegram 通知任务已停止，跳过本次通知");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Notifier, NotifyMessage};
+
+    #[test]
+    fn a_full_queue_keeps_pending_messages_and_accepts_new_ones_once_drained() {
+        let (notifier, mut receiver) = Notifier::channel(1);
+        notifier.send(NotifyMessage::DailyReloginStart);
+        notifier.send(NotifyMessage::DailyReloginComplete { summaries: vec![] });
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(NotifyMessage::DailyReloginStart)
+        ));
+        assert!(receiver.try_recv().is_err());
+
+        notifier.send(NotifyMessage::DailyReloginStart);
+        assert!(receiver.try_recv().is_ok());
+        drop(receiver);
+        notifier.send(NotifyMessage::DailyReloginStart);
     }
 }

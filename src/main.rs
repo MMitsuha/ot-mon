@@ -19,10 +19,14 @@ use crate::notify::messages::format_duration;
 use crate::notify::telegram;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 const NOTIFY_QUEUE_CAPACITY: usize = 256;
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -90,35 +94,92 @@ async fn main() -> anyhow::Result<()> {
     let (notifier, notify_rx) = Notifier::channel(NOTIFY_QUEUE_CAPACITY);
     let cancel = CancellationToken::new();
 
-    // Task 1: 状态轮询 + 自动重拨
-    let poller_handle = tokio::spawn(poller::run(app.clone(), notifier.clone(), cancel.clone()));
+    let mut core = JoinSet::new();
+    let polling = poller::run(app.clone(), notifier.clone(), cancel.clone());
+    core.spawn(async move {
+        polling.await;
+        "轮询任务"
+    });
+    let scheduling = scheduler::run(app.clone(), notifier.clone(), cancel.clone());
+    core.spawn(async move {
+        scheduling.await;
+        "调度器"
+    });
 
-    // Task 2: 每日定时重拨
-    let scheduler_handle = tokio::spawn(scheduler::run(
-        app.clone(),
-        notifier.clone(),
-        cancel.clone(),
-    ));
+    // Telegram 不参与核心任务的退出判定。
+    let bot = tokio::spawn(telegram::run(app, notifier, notify_rx, cancel.clone()));
+    supervise(core, bot, cancel, tokio::signal::ctrl_c()).await
+}
 
-    // Task 3: Telegram bot (后台运行, 不影响其余功能)
-    // 连不上 Telegram 时它只会在后台持续重连, 因此特意不纳入下面的"致命退出"
-    // select —— 监控轮询、每日调度与 Mongo 数据采集 (web 展示的数据源) 照常运行。
-    let _bot_handle = tokio::spawn(telegram::run(app, notifier, notify_rx, cancel.clone()));
-
-    // 等待 Ctrl+C 或核心任务 (轮询/调度) 异常退出
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
-            tracing::info!("ℹ️ 收到 Ctrl+C，正在关闭...");
+async fn supervise(
+    mut core: JoinSet<&'static str>,
+    mut bot: JoinHandle<()>,
+    cancel: CancellationToken,
+    shutdown: impl Future<Output = std::io::Result<()>>,
+) -> anyhow::Result<()> {
+    let result = tokio::select! {
+        biased;
+        Some(exit) = core.join_next() => {
+            tracing::error!(result = ?exit, "❌ 核心任务异常退出");
+            match exit {
+                Ok(name) => Err(anyhow::anyhow!("{name}异常退出")),
+                Err(error) => Err(error.into()),
+            }
         }
-        r = poller_handle => {
-            tracing::error!(result = ?r, "❌ 轮询任务异常退出");
+        signal = shutdown => {
+            tracing::info!(result = ?signal, "ℹ️ 正在关闭...");
+            signal.map_err(anyhow::Error::from)
         }
-        r = scheduler_handle => {
-            tracing::error!(result = ?r, "❌ 调度器任务异常退出");
-        }
-    }
+    };
 
     cancel.cancel();
+    let drain = async {
+        while core.join_next().await.is_some() {}
+        let _ = (&mut bot).await;
+    };
+    if timeout(SHUTDOWN_GRACE, drain).await.is_err() {
+        tracing::warn!("⚠️ 等待任务关闭超时，强制停止剩余任务");
+        bot.abort();
+        core.abort_all();
+    }
     tracing::info!("ℹ️ ot-mon 已关闭");
-    Ok(())
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::{pending, ready};
+
+    #[tokio::test]
+    async fn early_core_exit_is_fatal_and_waits_for_the_other_tasks() {
+        let cancel = CancellationToken::new();
+        let mut core = JoinSet::new();
+        core.spawn(async { "调度器" });
+        let token = cancel.clone();
+        let other = core.spawn(async move {
+            token.cancelled().await;
+            "轮询任务"
+        });
+        let bot = tokio::spawn(cancel.clone().cancelled_owned());
+        let error = supervise(core, bot, cancel, pending()).await.unwrap_err();
+        assert!(error.to_string().contains("调度器"));
+        assert!(other.is_finished());
+    }
+
+    #[tokio::test]
+    async fn normal_shutdown_succeeds_even_if_telegram_has_stopped() {
+        let cancel = CancellationToken::new();
+        let mut core = JoinSet::new();
+        let token = cancel.clone();
+        core.spawn(async move {
+            token.cancelled().await;
+            "轮询任务"
+        });
+        let bot = tokio::spawn(async {});
+        supervise(core, bot, cancel.clone(), ready(Ok(())))
+            .await
+            .unwrap();
+        assert!(cancel.is_cancelled());
+    }
 }

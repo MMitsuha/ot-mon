@@ -164,7 +164,13 @@ pub async fn run(app: Arc<AppContext>, notifier: Notifier, cancel: CancellationT
         }
 
         for (device, state) in &mut devices {
+            if cancel.is_cancelled() {
+                return;
+            }
             poll_network_status(&app, device, state, &notifier).await;
+            if cancel.is_cancelled() {
+                return;
+            }
             poll_hardware_status(&app, device).await;
         }
     }
@@ -179,7 +185,7 @@ async fn poll_network_status(
     let status = match app.device_client.get_pppoe_status(&device.ip).await {
         Ok(status) => status,
         Err(error) => {
-            report_unreachable(device, error, state, notifier).await;
+            report_unreachable(device, error, state, notifier);
             return;
         }
     };
@@ -190,12 +196,10 @@ async fn poll_network_status(
             outage = %format_duration(outage),
             "🟢 设备已恢复"
         );
-        notifier
-            .send(NotifyMessage::DeviceRecovered {
-                device_name: device.name.clone(),
-                outage,
-            })
-            .await;
+        notifier.send(NotifyMessage::DeviceRecovered {
+            device_name: device.name.clone(),
+            outage,
+        });
     }
 
     if let Err(error) = app
@@ -256,13 +260,11 @@ async fn poll_network_status(
             remaining = %format_duration(remaining),
             "🔴 检测到线路断线，自动重拨冷却中，暂不重拨"
         );
-        notifier
-            .send(NotifyMessage::LineDisconnected {
-                device_name: device.name.clone(),
-                lines: disconnected_lines(&status.multidial, &reached, state, &probe_failures),
-                cooldown_remaining: Some(remaining),
-            })
-            .await;
+        notifier.send(NotifyMessage::LineDisconnected {
+            device_name: device.name.clone(),
+            lines: disconnected_lines(&status.multidial, &reached, state, &probe_failures),
+            cooldown_remaining: Some(remaining),
+        });
         return;
     }
 
@@ -272,13 +274,11 @@ async fn poll_network_status(
         threshold,
         "🔴 检测到线路断线"
     );
-    notifier
-        .send(NotifyMessage::LineDisconnected {
-            device_name: device.name.clone(),
-            lines: disconnected_lines(&status.multidial, &over_threshold, state, &probe_failures),
-            cooldown_remaining: None,
-        })
-        .await;
+    notifier.send(NotifyMessage::LineDisconnected {
+        device_name: device.name.clone(),
+        lines: disconnected_lines(&status.multidial, &over_threshold, state, &probe_failures),
+        cooldown_remaining: None,
+    });
 
     let no_public_ip: HashSet<String> = probe_failures.keys().cloned().collect();
     let summary = relogin::relogin_device(
@@ -296,9 +296,7 @@ async fn poll_network_status(
     if summary.cooldown_remaining().is_none() {
         state.reset_streaks(&over_threshold);
     }
-    notifier
-        .send(NotifyMessage::ReloginComplete { summary })
-        .await;
+    notifier.send(NotifyMessage::ReloginComplete { summary });
 }
 
 /// Probes the lines that stayed slow long enough and folds the result into
@@ -397,7 +395,7 @@ fn disconnected_lines(
 
 /// Handles a failed status poll. Only the first failure of an outage notifies;
 /// repeated failures are logged without spamming the chat.
-async fn report_unreachable(
+fn report_unreachable(
     device: &DeviceConfig,
     error: OtMonError,
     state: &mut DeviceState,
@@ -409,12 +407,10 @@ async fn report_unreachable(
     }
 
     tracing::error!(device = %device.name, %error, "🔴 设备不可达");
-    notifier
-        .send(NotifyMessage::DeviceUnreachable {
-            device_name: device.name.clone(),
-            error,
-        })
-        .await;
+    notifier.send(NotifyMessage::DeviceUnreachable {
+        device_name: device.name.clone(),
+        error,
+    });
 }
 
 async fn poll_hardware_status(app: &AppContext, device: &DeviceConfig) {

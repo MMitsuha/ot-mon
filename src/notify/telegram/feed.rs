@@ -154,9 +154,7 @@ impl Feed {
                 self.edit_or_send(previous, &text).await;
                 // The device is back; a remembered failed relogin of it is
                 // stale too.
-                if let Some(stale) = self.ledger.failed.remove(device_name) {
-                    self.delete(stale).await;
-                }
+                self.update_failure(device_name, None).await;
             }
         }
     }
@@ -173,11 +171,20 @@ impl Feed {
         summary: &ReloginSummary,
     ) {
         if summary.is_successful() {
-            if let Some(stale) = self.ledger.failed.remove(device) {
-                self.delete(stale).await;
-            }
-        } else if summary.cooldown_remaining().is_none()
-            && let Some(stale) = self.ledger.failed.insert(device.to_string(), message_id)
+            self.update_failure(device, None).await;
+        } else if summary.cooldown_remaining().is_none() {
+            self.update_failure(device, Some(message_id)).await;
+        }
+    }
+
+    async fn update_failure(&mut self, device: &str, current: Option<MessageId>) {
+        let previous = match current {
+            Some(id) => self.ledger.failed.insert(device.to_string(), id),
+            None => self.ledger.failed.remove(device),
+        };
+        // A manual fleet report can still be another device's latest failure.
+        if let Some(stale) = previous
+            && !self.ledger.failed.values().any(|&id| id == stale)
         {
             self.delete(stale).await;
         }
@@ -436,6 +443,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_shared_failure_is_deleted_only_after_its_last_device_moves_on() {
+        let telegram_api = telegram_api(false).await;
+        let mut feed = feed(&telegram_api);
+        let failed = || summary(0, false, Some(upload_rejected()));
+        let second = ReloginSummary {
+            device_name: "second".to_string(),
+            ..failed()
+        };
+        feed.deliver(&NotifyMessage::ManualReloginComplete {
+            summaries: vec![failed(), second],
+            start: Some(MessageId(55)),
+        })
+        .await;
+
+        feed.deliver(&NotifyMessage::ReloginComplete { summary: failed() })
+            .await;
+        assert!(deleted_ids(&telegram_api).is_empty());
+        feed.deliver(&NotifyMessage::DeviceRecovered {
+            device_name: "second".to_string(),
+            outage: Duration::from_secs(60),
+        })
+        .await;
+        assert_eq!(deleted_ids(&telegram_api), [55]);
+        feed.deliver(&NotifyMessage::ReloginComplete {
+            summary: summary(1, true, None),
+        })
+        .await;
+        assert_eq!(deleted_ids(&telegram_api), [55, 100]);
+    }
+
+    #[tokio::test]
     async fn a_recovery_deletes_the_device_failed_relogin_message() {
         let telegram_api = telegram_api(false).await;
         let mut feed = feed(&telegram_api);
@@ -537,7 +575,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let serving = tokio::spawn(feed(&telegram_api).run(notify_rx, cancel.clone()));
 
-        notifier.send(disconnected("test-device")).await;
+        notifier.send(disconnected("test-device"));
         while telegram_api.requests_to(SEND_MESSAGE).is_empty() {
             sleep(Duration::from_millis(5)).await;
         }

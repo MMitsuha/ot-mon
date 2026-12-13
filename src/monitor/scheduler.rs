@@ -58,12 +58,10 @@ async fn start_scheduler(
 
 async fn run_daily_relogin(app: &AppContext, notifier: &Notifier) {
     tracing::info!("🔄 每日定时重拨开始");
-    notifier.send(NotifyMessage::DailyReloginStart).await;
+    notifier.send(NotifyMessage::DailyReloginStart);
 
     let summaries =
         relogin::relogin_fleet(app, ReloginScope::All, ReloginTrigger::DailySchedule).await;
 
-    notifier
-        .send(NotifyMessage::DailyReloginComplete { summaries })
-        .await;
+    notifier.send(NotifyMessage::DailyReloginComplete { summaries });
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use teloxide::prelude::*;
 use teloxide::types::{BotCommand, BotCommandScope, Recipient};
-use teloxide::utils::command::BotCommands;
+use teloxide::utils::command::{BotCommands, ParseError};
 
 /// Longest wait between attempts to publish the command menu.
 const MENU_RETRY_MAX_DELAY: Duration = Duration::from_secs(10 * 60);
@@ -21,10 +21,20 @@ pub enum Command {
     Help,
     #[command(description = "查看所有设备当前 PPPoE 状态")]
     Status,
-    #[command(description = "手动重拨断线, 用法: /relogin [设备名](省略=全部设备)")]
+    #[command(
+        description = "手动重拨断线, 用法: /relogin [设备名](省略=全部设备)",
+        parse_with = parse_device_name
+    )]
     Relogin(String),
-    #[command(description = "手动触发全量重拨, 用法: /reloginall [设备名](省略=全部设备)")]
+    #[command(
+        description = "手动触发全量重拨, 用法: /reloginall [设备名](省略=全部设备)",
+        parse_with = parse_device_name
+    )]
     ReloginAll(String),
+}
+
+fn parse_device_name(input: String) -> Result<(String,), ParseError> {
+    Ok((input,))
 }
 
 /// Publishes the commands as the allowed chat's command menu, the "/" list
@@ -159,8 +169,7 @@ async fn handle_relogin(
         let summaries = relogin::relogin_fleet(app, scope, ReloginTrigger::Manual).await;
         state
             .notifier
-            .send(NotifyMessage::ManualReloginComplete { summaries, start })
-            .await;
+            .send(NotifyMessage::ManualReloginComplete { summaries, start });
         return;
     }
 
@@ -192,13 +201,10 @@ async fn handle_relogin(
 
     let start = send_text(bot, chat, start_message(scope, Some(&device.name))).await;
     let summary = relogin::relogin_device(app, device, scope, ReloginTrigger::Manual).await;
-    state
-        .notifier
-        .send(NotifyMessage::ManualReloginComplete {
-            summaries: vec![summary],
-            start,
-        })
-        .await;
+    state.notifier.send(NotifyMessage::ManualReloginComplete {
+        summaries: vec![summary],
+        start,
+    });
 }
 
 fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
@@ -212,19 +218,23 @@ fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{chat_is_authorized, handle_relogin, handle_status, register_menu, start_message};
+    use super::{
+        Command, chat_is_authorized, handle_relogin, handle_status, register_menu, start_message,
+    };
     use crate::config::DeviceConfig;
     use crate::monitor::relogin::ReloginScope;
     use crate::notify::events::{Notifier, NotifyMessage};
     use crate::notify::telegram::state::BotState;
     use crate::test_support::{
-        TestServer, app_context, fake_device, fake_srun, hourly_cooldown, ok,
+        LOGIN_INFO_PATH, PPPOE_STATUS_PATH, TestServer, app_context, fake_device, fake_srun,
+        hourly_cooldown, ok,
     };
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
     use teloxide::Bot;
     use teloxide::types::ChatId;
+    use teloxide::utils::command::BotCommands;
     use tokio::time::timeout;
 
     const ACCEPTED: &str = r#"{"ok":true,"result":true}"#;
@@ -279,19 +289,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn relogin_commands_accept_an_empty_or_multiword_device_name() {
+        for (suffix, expected) in [("", ""), (" 设备 A", "设备 A")] {
+            assert!(matches!(
+                Command::parse(&format!("/relogin{suffix}"), "ot_mon_bot"),
+                Ok(Command::Relogin(name)) if name == expected
+            ));
+            assert!(matches!(
+                Command::parse(&format!("/reloginall{suffix}"), "ot_mon_bot"),
+                Ok(Command::ReloginAll(name)) if name == expected
+            ));
+        }
+    }
+
+    // Two virtual hosts on one fixture, independent of concurrent request order.
+    async fn status_device_api() -> TestServer {
+        TestServer::start(|request| match request.path.as_str() {
+            LOGIN_INFO_PATH => ok(r#"{"code":0,"result":{"sn":"SN-0001"}}"#),
+            PPPOE_STATUS_PATH
+                if request
+                    .header("host")
+                    .is_some_and(|h| h.starts_with("localhost:")) =>
+            {
+                ok(json!({"multidial": [{"tag": "wan1", "status": "connected",
+                    "macaddr": "02:00:00:00:00:01", "downspeed": 1_048_576}]})
+                .to_string())
+            }
+            PPPOE_STATUS_PATH => ("503 Service Unavailable", "{}".to_string()),
+            _ => ("404 Not Found", "{}".to_string()),
+        })
+        .await
+    }
+
     #[tokio::test]
     async fn status_replies_with_one_message_for_the_whole_fleet() {
-        let device_api = fake_device(
-            json!([{"tag": "wan1", "status": "connected", "macaddr": "02:00:00:00:00:01",
-                    "downspeed": 1_048_576}]),
-            ok("{}"),
-        )
-        .await;
+        let device_api = status_device_api().await;
         let srun_api = fake_srun().await;
-        // Nothing listens on 127.0.0.2, so the second device is unreachable.
         let devices = vec![
-            device("设备1", "127.0.0.1", false),
-            device("设备2", "127.0.0.2", false),
+            device("设备1", "localhost", false),
+            device("设备2", "127.0.0.1", false),
         ];
         let app = app_context(&device_api, &srun_api, devices).await;
         let telegram_api = TestServer::start(|_| ok(SENT)).await;
@@ -312,31 +349,33 @@ mod tests {
             body["text"],
             "📊 <b>PPPoE 状态总览</b>\n1/2 台设备可达 · 1/1 条线路在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s\n\n\
              🟢 <b>设备1</b> · 1/1 在线 · ↓ 1.0 MB/s ↑ 0.0 KB/s\n\
-             🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备连接失败 (连接被拒绝)"
+             🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备返回 HTTP 503"
         );
     }
 
     #[tokio::test]
     async fn status_lists_disabled_devices_without_querying_them() {
-        let device_api = fake_device(json!([]), ok("{}")).await;
+        let device_api = status_device_api().await;
         let srun_api = fake_srun().await;
-        // The disabled device sits where the fake device API listens, so a
-        // query would show up there; the monitored one is unreachable.
         let devices = vec![
-            device("设备1", "127.0.0.1", true),
-            device("设备2", "127.0.0.2", false),
+            device("设备1", "localhost", true),
+            device("设备2", "127.0.0.1", false),
         ];
         let app = app_context(&device_api, &srun_api, devices).await;
         let telegram_api = TestServer::start(|_| ok(SENT)).await;
 
         handle_status(&bot(&telegram_api), ChatId(42), &app).await;
 
-        assert!(device_api.requests().is_empty());
+        let monitored_host = format!("127.0.0.1:{}", device_api.port);
+        assert_eq!(device_api.requests_to(PPPOE_STATUS_PATH).len(), 1);
+        for request in device_api.requests() {
+            assert_eq!(request.header("host"), Some(monitored_host.as_str()));
+        }
         assert_eq!(
             sent_texts(&telegram_api),
             ["📊 <b>PPPoE 状态总览</b>\n\
               0/1 台设备可达 (另有 1 台已禁用) · 0/0 条线路在线 · ↓ 0.0 KB/s ↑ 0.0 KB/s\n\n\
-              🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备连接失败 (连接被拒绝)\n\
+              🔴 <b>设备2</b> · 无法获取状态\n  原因: 设备返回 HTTP 503\n\
               ⏸️ <b>设备1</b> · 已禁用 (disable)"]
         );
     }

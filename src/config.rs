@@ -121,13 +121,17 @@ pub struct MongoConfig {
 
 impl MongoConfig {
     pub fn from_env() -> Self {
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let mut config = Self::default();
-        if let Ok(uri) = std::env::var("MONGODB_URI")
+        if let Some(uri) = lookup("MONGODB_URI")
             && !uri.trim().is_empty()
         {
             config.uri = uri;
         }
-        if let Ok(database) = std::env::var("MONGODB_DATABASE")
+        if let Some(database) = lookup("MONGODB_DATABASE")
             && !database.trim().is_empty()
         {
             config.database = database;
@@ -801,37 +805,24 @@ mod tests {
 
     #[test]
     fn mongodb_config_comes_from_the_environment_with_defaults() {
-        // Safety: the environment is process-global and no other test in this
-        // crate reads MONGODB_URI or MONGODB_DATABASE.
-        unsafe {
-            std::env::remove_var("MONGODB_URI");
-            std::env::remove_var("MONGODB_DATABASE");
-        }
-
-        let config = MongoConfig::from_env();
+        let config = MongoConfig::from_lookup(|_| None);
         assert_eq!(config.uri, "mongodb://localhost:27017");
         assert_eq!(config.database, "ot_mon");
 
-        unsafe {
-            std::env::set_var("MONGODB_URI", "mongodb://mongo-service:27017");
-            std::env::set_var("MONGODB_DATABASE", "ot_mon_prod");
-        }
-        let config = MongoConfig::from_env();
+        let config = MongoConfig::from_lookup(|key| match key {
+            "MONGODB_URI" => Some("mongodb://mongo-service:27017".into()),
+            "MONGODB_DATABASE" => Some("ot_mon_prod".into()),
+            _ => None,
+        });
         assert_eq!(config.uri, "mongodb://mongo-service:27017");
         assert_eq!(config.database, "ot_mon_prod");
 
         // Empty values are treated as unset.
-        unsafe {
-            std::env::set_var("MONGODB_URI", "  ");
-            std::env::set_var("MONGODB_DATABASE", "");
-        }
-        let config = MongoConfig::from_env();
+        let config = MongoConfig::from_lookup(|key| match key {
+            "MONGODB_URI" => Some("  ".into()),
+            _ => Some(String::new()),
+        });
         assert_eq!(config.uri, "mongodb://localhost:27017");
         assert_eq!(config.database, "ot_mon");
-
-        unsafe {
-            std::env::remove_var("MONGODB_URI");
-            std::env::remove_var("MONGODB_DATABASE");
-        }
     }
 }

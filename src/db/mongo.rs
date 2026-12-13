@@ -89,8 +89,11 @@ impl MongoStore {
         Ok(())
     }
 
-    pub async fn insert_relogin_event(&self, doc: ReloginEventDoc) -> Result<()> {
-        self.relogin_collection().insert_one(doc).await?;
+    pub async fn insert_relogin_events(&self, events: Vec<ReloginEventDoc>) -> Result<()> {
+        self.relogin_collection()
+            .insert_many(events)
+            .ordered(false)
+            .await?;
         Ok(())
     }
 
