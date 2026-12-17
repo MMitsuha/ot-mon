@@ -121,7 +121,7 @@ WEB_AUTH_SECRET=replace-with-a-random-secret-at-least-32-bytes
 docker compose up -d --build
 ```
 
-Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把认证配置传给 Web 容器。MongoDB 连接是固定的：Compose 给两个容器写入 `MONGODB_URI=mongodb://mongodb:27017` 和 `MONGODB_DATABASE=ot_mon`，指向栈内服务；`config.toml` 不再有 `[mongodb]` 段，脱离 Compose 直接运行 daemon 时使用默认值 `mongodb://localhost:27017` / `ot_mon`。之前用过外部 MongoDB 的部署，切换后栈内数据库是空的，需要自行 `mongodump` / `mongorestore` 迁移。`daily_relogin_time` 使用 daemon 进程的本地时区；Compose 通过 `TZ` 配置该时区，默认是 `Asia/Shanghai`。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。内网免登录要求容器能看到客户端真实 IP，而 Docker 默认的 userland-proxy 会把来源改写成网桥网关；如需在局域网直连下启用免登录，请在宿主机 `/etc/docker/daemon.json` 设置 `{"userland-proxy": false}` 并重启 Docker，详见下文“内网免登录”。GitLab CI 部署时还会写入 `CI_REGISTRY_IMAGE` 和提交短 SHA 对应的 `IMAGE_TAG`。
+Compose 会挂载当前目录的 `config.toml` 到 daemon 容器，并把认证配置传给 Web 容器。MongoDB 连接是固定的：Compose 给两个容器写入 `MONGODB_URI=mongodb://mongodb:27017` 和 `MONGODB_DATABASE=ot_mon`，指向栈内服务；`config.toml` 不再有 `[mongodb]` 段，脱离 Compose 直接运行 daemon 时使用默认值 `mongodb://localhost:27017` / `ot_mon`。之前用过外部 MongoDB 的部署，切换后栈内数据库是空的，需要自行 `mongodump` / `mongorestore` 迁移。`daily_relogin_time` 使用 daemon 进程的本地时区；Compose 通过 `TZ` 配置该时区，默认是 `Asia/Shanghai`。Web 端口默认只绑定宿主机回环地址，适合由同机 `cloudflared` 转发且避免绕过 Tunnel；确需从局域网直接访问时可显式设置 `WEB_BIND_ADDRESS=0.0.0.0`。内网免登录要求容器能看到客户端真实 IP，而 Docker 默认的 userland-proxy 会把来源改写成网桥网关；如需在局域网直连下启用免登录，请在宿主机 `/etc/docker/daemon.json` 设置 `{"userland-proxy": false}` 并重启 Docker，详见下文“内网免登录”。
 
 ## 守护进程配置
 
@@ -314,23 +314,31 @@ daemon 启动后会把这些命令注册到 Telegram 客户端的命令菜单（
 
 ## CI/CD
 
-GitHub Actions 与 GitLab CI 使用同一套检查和同一 Rust 版本（1.89，与 Dockerfile 一致）：Rust 格式检查、clippy 与测试，Web 测试、lint、类型检查与构建；两项检查都通过后才构建镜像。GitHub Actions 在 PR 中只验证镜像能否构建，推送到默认分支后发布到 ghcr.io。GitLab CI 会对分支、Merge Request 和 tag 执行完整的 Rust/Web 验证；默认分支和 tag 验证通过后，将 daemon/web 镜像发布到项目 registry。默认分支会自动部署到 production，受保护的 tag 也可触发自动部署；部署使用提交短 SHA 对应的提交专用镜像，并通过 GitLab resource group 串行执行。
+GitHub Actions 和 GitLab CI 并行检查 Rust 1.89、Web 和 Kubernetes 清单。可在仓库根目录运行 `sh k8s/deploy.sh check`，用示例配置离线渲染并检查镜像引用。GitHub 在 PR 中试构建，推送时发布到 GHCR。GitLab 在默认分支和 tag 上并行构建并推送 daemon、web 两个镜像。只有受保护的默认分支和受保护的 tag 会自动部署到 Kubernetes，使用完整提交 SHA 和 `production` 资源组串行发布。
 
-GitLab 部署需要配置以下 CI/CD 变量：
+### Kubernetes 生产部署
 
-| 变量 | 类型 | 说明 |
+验证和构建使用 `docker, amd64` Runner，镜像构建需要 Docker daemon。部署使用 `deploy, arm64` Shell Runner，需要安装带 Kustomize 的 `kubectl` 并能访问集群 API。应用镜像使用 AMD64，调度到能拉取私有镜像的 `r540-1-debian-k8s` 节点。更换集群时同步调整 `k8s/apps.yaml` 和 `k8s/mongodb.yaml` 的节点选择器。确认 Pod 网络能访问设备、拨号服务和 Telegram。首次迁移可用 `git push -o ci.variable=HOLD_DEPLOY=true` 让该次默认分支流水线等待手动发布。
+
+1. 创建专用命名空间 `ot-mon`，准备默认 StorageClass 和支持 NetworkPolicy 的网络插件。MongoDB 7 使用单副本 StatefulSet 和 10Gi PVC，未启用数据库认证，依赖网络策略仅允许同命名空间的两个应用访问。限制该命名空间的工作负载创建权限。
+2. 在该命名空间创建名为 `ot-mon-registry` 的 `kubernetes.io/dockerconfigjson` Secret，使用具有 `read_registry` 权限的 GitLab Deploy Token，避免使用随任务结束失效的 CI 密码。
+3. 管理员执行 `kubectl -n ot-mon apply -f k8s/ci-access.yaml` 创建专用身份和命名空间角色。使用 `ot-mon-ci` 的凭据生成 kubeconfig，定期轮换。在 GitLab 设置下列 Protected 变量，环境范围限定为 `production`。
+
+| 变量 | 类型 | 用途 |
 |------|------|------|
-| `OT_MON_CONFIG_FILE` | File | 生产 daemon `config.toml`；应设为 Protected |
-| `WEB_PORT` | Variable | Web 宿主机端口，默认 `3000` |
-| `WEB_BIND_ADDRESS` | Variable | Web 绑定地址，默认 `127.0.0.1`；局域网直连需设为 `0.0.0.0` |
-| `WEB_AUTH_USERNAME` | Variable | 生产 Web 用户名；必填并应设为 Protected |
-| `WEB_AUTH_PASSWORD` | Variable | 生产 Web 随机密码；必填并应设为 Protected 和 Masked |
-| `WEB_AUTH_SECRET` | Variable | 会话签名密钥；必填并应设为 Protected 和 Masked |
-| `WEB_AUTH_SESSION_TTL_SECONDS` | Variable | 可选，会话秒数，默认 `43200` |
+| `KUBE_CONFIG_FILE` | File | 生产 kubeconfig，使用文件内当前上下文 |
+| `KUBE_NAMESPACE` | Variable | 可选，默认 `ot-mon` |
+| `OT_MON_CONFIG_FILE` | File | 完整的 daemon `config.toml` |
+| `WEB_AUTH_USERNAME` | Variable | Web 用户名 |
+| `WEB_AUTH_PASSWORD` | Variable | 随机密码，至少 12 字节，设为 Masked |
+| `WEB_AUTH_SECRET` | Variable | 独立的随机签名密钥，至少 32 字节，设为 Masked |
+| `WEB_AUTH_SESSION_TTL_SECONDS` | Variable | 可选，默认 `43200` |
+| `WEB_AUTH_LAN_BYPASS` | Variable | 默认 `off`，确认代理正确传递客户端地址后再按需开启 |
+| `WEB_AUTH_TRUSTED_PROXIES` | Variable | 可信代理 IPv4 或 CIDR 列表，默认 `127.0.0.0/8` |
 
-GitLab Runner 需要提供两组 tag：`docker, arm64` 用于容器化验证和镜像构建（镜像任务还需访问 Docker daemon），`deploy, arm64` 用于生产部署并需安装 Docker Compose v2。
+**首次从 Compose 迁移**时，在触发自动部署前停止旧 daemon 和 Web，保留旧 MongoDB 和数据卷。用 `mongodump` 备份 `ot_mon`，在目标集群执行 `kubectl -n ot-mon apply --server-side -f k8s/mongodb.yaml`，等待数据库就绪，通过 `kubectl -n ot-mon port-forward pod/ot-mon-mongodb-0 27018:27017` 和 `mongorestore` 恢复到新实例并核对数据。CI 不会复制旧卷或停止旧服务。
 
-当部署变量设为 Protected 时，默认分支和用于生产部署的 tag 也必须配置为受保护的 ref；未受保护的 tag 只会验证并发布镜像，不会部署到 production。
+部署任务先等待 MongoDB 就绪，再应用配置并检查两个 Deployment 的发布状态。daemon 使用单副本 Recreate，更新时会短暂停止轮询。配置变化会生成带哈希的新 Secret 并触发更新，定期清理超出回滚保留期的旧 Secret。发布失败时检查 Pod 事件，修复后重跑流水线，或重新部署已验证的版本。Web 仅提供 ClusterIP 服务 `ot-mon-web:3000`，需将集群内 Ingress 或 Tunnel 指向该服务。可用 `kubectl -n ot-mon port-forward svc/ot-mon-web 3000:3000` 验证登录和历史数据。
 
 ## 安全注意事项
 

@@ -1,4 +1,7 @@
 target/
+.docker-ci/
+.cache/
+k8s/
 .git/
 .github/
 .claude/

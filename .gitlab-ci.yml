@@ -1,21 +1,3 @@
-# GitLab CI for the Rust daemon and Next.js dashboard.
-#
-# Runner requirements:
-#   - `docker`, `arm64`: container jobs plus access to a Docker daemon for image jobs.
-#   - `deploy`, `arm64`: production host with Docker Compose v2 installed.
-#
-# Required protected CI/CD variables for production deployment:
-#   OT_MON_CONFIG_FILE  File      Complete daemon config.toml.
-#   WEB_AUTH_USERNAME   Variable  Basic Auth username.
-#   WEB_AUTH_PASSWORD   Variable  Random password with at least 12 bytes.
-#   WEB_AUTH_SECRET     Variable  Random session-signing secret with at least 32 bytes.
-# Optional deployment variables:
-#   WEB_PORT            Variable  Defaults to 3000.
-#   WEB_BIND_ADDRESS    Variable  Defaults to 127.0.0.1.
-#   WEB_AUTH_SESSION_TTL_SECONDS Variable  Defaults to 43200 (12 hours).
-#   WEB_AUTH_LAN_BYPASS Variable  "off" disables the LAN login exemption; defaults to "on".
-#   WEB_AUTH_TRUSTED_PROXIES Variable  Extra reverse-proxy IPv4 or CIDR list; defaults to 127.0.0.0/8.
-
 workflow:
   rules:
     # Prefer a merge-request pipeline over a duplicate branch pipeline.
@@ -33,7 +15,7 @@ stages:
 default:
   tags:
     - docker
-    - arm64
+    - amd64
   interruptible: true
 
 .verify-job:
@@ -97,7 +79,21 @@ default:
     - bunx tsc --noEmit
     - bun run build
 
-.docker-publish:
+"k8s:verify":
+  extends: .verify-job
+  image: alpine:3.23
+  before_script:
+    - apk add --no-cache kubectl
+  script:
+    - sh k8s/deploy.sh check
+
+"image:publish":
+  parallel:
+    matrix:
+      - IMAGE_NAME: daemon
+        BUILD_CONTEXT: "."
+      - IMAGE_NAME: web
+        BUILD_CONTEXT: "./web"
   stage: publish
   image: docker:27
   timeout: 45m
@@ -115,7 +111,7 @@ default:
       set -eu
 
       image_ref="${CI_REGISTRY_IMAGE}/${IMAGE_NAME}"
-      commit_ref="${image_ref}:${CI_COMMIT_SHORT_SHA}"
+      commit_ref="${image_ref}:${CI_COMMIT_SHA}"
 
       # Import the default-branch image as an optional cross-pipeline build cache.
       docker pull "${image_ref}:latest" || true
@@ -154,82 +150,20 @@ default:
   after_script:
     - docker logout "$CI_REGISTRY" >/dev/null 2>&1 || true
 
-"image:daemon":
-  extends: .docker-publish
-  variables:
-    IMAGE_NAME: daemon
-    BUILD_CONTEXT: .
-
-"image:web":
-  extends: .docker-publish
-  variables:
-    IMAGE_NAME: web
-    BUILD_CONTEXT: ./web
-
 "deploy:production":
   stage: deploy
-  tags:
-    - deploy
-    - arm64
-  timeout: 15m
+  tags: [deploy, arm64]
+  timeout: 20m
   interruptible: false
   resource_group: production
   needs:
-    - job: "image:daemon"
-      artifacts: false
-    - job: "image:web"
+    - job: "image:publish"
       artifacts: false
   rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"'
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $HOLD_DEPLOY == "true"'
+      when: manual
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_TAG)'
   environment:
     name: production
-  variables:
-    DOCKER_CONFIG: "$CI_PROJECT_DIR/.docker-ci"
-  before_script:
-    - |
-      set -eu
-      : "${OT_MON_CONFIG_FILE:?Configure OT_MON_CONFIG_FILE as a protected file variable}"
-      : "${WEB_AUTH_USERNAME:?Configure WEB_AUTH_USERNAME as a protected variable}"
-      : "${WEB_AUTH_PASSWORD:?Configure WEB_AUTH_PASSWORD as a protected and masked variable}"
-      : "${WEB_AUTH_SECRET:?Configure WEB_AUTH_SECRET as a protected and masked variable}"
-      test -f "$OT_MON_CONFIG_FILE"
-      printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
-    - |
-      set -eu
-      umask 077
-
-      cp "$OT_MON_CONFIG_FILE" config.toml
-      chmod 600 config.toml
-
-      write_env() {
-        escaped_value="$(printf '%s' "$2" | sed "s/'/\\\\\\'/g")"
-        printf "%s='%s'\n" "$1" "$escaped_value"
-      }
-
-      {
-        write_env CI_REGISTRY_IMAGE "$CI_REGISTRY_IMAGE"
-        write_env IMAGE_TAG "$CI_COMMIT_SHORT_SHA"
-        write_env WEB_PORT "${WEB_PORT:-3000}"
-        write_env WEB_BIND_ADDRESS "${WEB_BIND_ADDRESS:-127.0.0.1}"
-        write_env WEB_AUTH_USERNAME "${WEB_AUTH_USERNAME:-}"
-        write_env WEB_AUTH_PASSWORD "${WEB_AUTH_PASSWORD:-}"
-        write_env WEB_AUTH_SECRET "${WEB_AUTH_SECRET:-}"
-        write_env WEB_AUTH_SESSION_TTL_SECONDS "${WEB_AUTH_SESSION_TTL_SECONDS:-}"
-        write_env WEB_AUTH_LAN_BYPASS "${WEB_AUTH_LAN_BYPASS:-}"
-        write_env WEB_AUTH_TRUSTED_PROXIES "${WEB_AUTH_TRUSTED_PROXIES:-}"
-      } > .env
-
-      # Validate the persisted dotenv values before changing the running stack.
-      (
-        unset CI_REGISTRY_IMAGE IMAGE_TAG WEB_PORT WEB_BIND_ADDRESS
-        unset WEB_AUTH_USERNAME WEB_AUTH_PASSWORD WEB_AUTH_SECRET WEB_AUTH_SESSION_TTL_SECONDS
-        unset WEB_AUTH_LAN_BYPASS WEB_AUTH_TRUSTED_PROXIES
-        docker compose config >/dev/null
-      )
-      docker compose pull
-      docker compose up -d --no-build --remove-orphans --force-recreate
-      docker compose ps
-  after_script:
-    - docker logout "$CI_REGISTRY" >/dev/null 2>&1 || true
+    - sh k8s/deploy.sh deploy

@@ -53,9 +53,16 @@ jobs:
       - run: bunx tsc --noEmit
       - run: bun run build
 
+  kubernetes:
+    name: Kubernetes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh k8s/deploy.sh check
+
   image:
     name: Image (${{ matrix.name }})
-    needs: [rust, web]
+    needs: [rust, web, kubernetes]
     runs-on: ubuntu-latest
     permissions:
       contents: read

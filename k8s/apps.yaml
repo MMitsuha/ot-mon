@@ -1,0 +1,78 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ot-mon-daemon
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  minReadySeconds: 15
+  selector:
+    matchLabels: {app: ot-mon-daemon}
+  template:
+    metadata:
+      labels: {app: ot-mon-daemon}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        kubernetes.io/hostname: r540-1-debian-k8s
+      imagePullSecrets:
+        - name: ot-mon-registry
+      containers:
+        - name: daemon
+          image: ot-mon-daemon
+          envFrom:
+            - configMapRef:
+                name: ot-mon-db
+          env:
+            - name: TZ
+              value: Asia/Shanghai
+          volumeMounts:
+            - name: config
+              mountPath: /etc/ot-mon
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: ot-mon-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ot-mon-web
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: ot-mon-web}
+  template:
+    metadata:
+      labels: {app: ot-mon-web}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        kubernetes.io/hostname: r540-1-debian-k8s
+      imagePullSecrets:
+        - name: ot-mon-registry
+      containers:
+        - name: web
+          image: ot-mon-web
+          envFrom:
+            - configMapRef:
+                name: ot-mon-db
+            - secretRef:
+                name: ot-mon-auth
+          readinessProbe:
+            httpGet:
+              path: /auth
+              port: 3000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ot-mon-web
+spec:
+  selector: {app: ot-mon-web}
+  ports:
+    - port: 3000

@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - apps.yaml
+configMapGenerator:
+  - name: ot-mon-db
+    literals:
+      - MONGODB_URI=mongodb://ot-mon-mongodb:27017
+      - MONGODB_DATABASE=ot_mon
+secretGenerator:
+  - name: ot-mon-config
+    files:
+      - config.toml
+  - name: ot-mon-auth
+    files:
+      - WEB_AUTH_USERNAME
+      - WEB_AUTH_PASSWORD
+      - WEB_AUTH_SECRET
+      - WEB_AUTH_SESSION_TTL_SECONDS
+      - WEB_AUTH_LAN_BYPASS
+      - WEB_AUTH_TRUSTED_PROXIES
+images:
+  - name: ot-mon-daemon
+    newName: REGISTRY_IMAGE/daemon
+    newTag: "COMMIT_SHA"
+  - name: ot-mon-web
+    newName: REGISTRY_IMAGE/web
+    newTag: "COMMIT_SHA"
