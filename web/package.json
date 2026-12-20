@@ -10,8 +10,8 @@
     "test": "bun test"
   },
   "dependencies": {
-    "mongodb": "^7.10.0",
-    "next": "16.5.1",
+    "mongodb": "^7.10.1",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "swr": "^2.5.1"
@@ -22,7 +22,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.39.5",
-    "eslint-config-next": "16.5.1",
+    "eslint-config-next": "16.5.3",
     "typescript": "^5.9.3"
   },
   "ignoreScripts": [
