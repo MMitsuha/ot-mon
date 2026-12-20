@@ -1,5 +1,9 @@
 workflow:
   rules:
+    # Pipelines started by hand from the "Run pipeline" button always run,
+    # whether the ref is a branch or a tag and even when a branch has an open
+    # merge request.
+    - if: '$CI_PIPELINE_SOURCE == "web"'
     # Prefer a merge-request pipeline over a duplicate branch pipeline.
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_TAG'

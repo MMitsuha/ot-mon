@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 # A newer push to a pull request supersedes its running checks. Default-branch
 # runs always finish so every commit gets its images.
