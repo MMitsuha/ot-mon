@@ -25,6 +25,8 @@ const DEFAULT_TRUSTED_PROXIES = ["127.0.0.0/8"] as const;
  * Presence alone disqualifies the bypass: these headers mean the request
  * crossed a CDN, tunnel, or an unknown proxy, so its socket peer is not the
  * client we would be exempting. A remote attacker cannot strip them.
+ * `x-forwarded-server` is deliberately absent: proxies such as Traefik add it
+ * to every proxied request, including LAN traffic that never left the network.
  */
 const EXTERNAL_HOP_HEADERS = [
   "forwarded",
@@ -34,7 +36,6 @@ const EXTERNAL_HOP_HEADERS = [
   "cf-ipcountry",
   "cf-ray",
   "cf-worker",
-  "x-forwarded-server",
 ] as const;
 
 /**

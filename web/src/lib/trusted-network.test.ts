@@ -113,11 +113,19 @@ describe("spoofed internal addresses", () => {
     "cdn-loop",
     "via",
     "forwarded",
-    "x-forwarded-server",
   ])("rejects a request carrying %s", (header) => {
     expect(
       internal({ "x-forwarded-for": "192.168.1.20", [header]: "192.168.1.20" }),
     ).toBe(false);
+  });
+
+  test("accepts x-forwarded-server, which Traefik adds to every proxied request", () => {
+    expect(
+      internal({
+        "x-forwarded-for": "192.168.1.20",
+        "x-forwarded-server": "traefik-757b4c947c-fl482",
+      }),
+    ).toBe(true);
   });
 
   test("requires every client-address header to stay internal", () => {

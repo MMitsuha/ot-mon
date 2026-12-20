@@ -247,7 +247,7 @@ Basic Auth 的凭据只是 Base64 编码而非加密，公网访问必须经过 
 
 客户端地址取自 `x-forwarded-for`：该请求头缺失时 Next.js 用 TCP 对端地址填充，存在反代时由反代追加。判定失败关闭，同时满足以下全部条件才免登录：
 
-- 请求不带 `forwarded`、`via`、`cdn-loop`、`cf-connecting-ip`、`cf-ipcountry`、`cf-ray`、`cf-worker`、`x-forwarded-server` 中的任何一个；出现其一即说明请求经过了 CDN 或隧道。
+- 请求不带 `forwarded`、`via`、`cdn-loop`、`cf-connecting-ip`、`cf-ipcountry`、`cf-ray`、`cf-worker` 中的任何一个；出现其一即说明请求经过了 CDN 或隧道。`x-forwarded-server` 不在此列，因为 Traefik 等反代会给所有经它转发的请求加上这个头。
 - `x-forwarded-for` 链上每一跳都是上述内网地址或可信反代（默认 `127.0.0.0/8`，可用 `WEB_AUTH_TRUSTED_PROXIES` 追加），且不超过 16 跳。
 - 链上最靠近本服务的非反代跳落在内网网段内。
 - 同时出现的 `x-real-ip`、`true-client-ip`、`x-client-ip`、`x-cluster-client-ip`、`fastly-client-ip`、`fly-client-ip` 也都指向内网地址。
