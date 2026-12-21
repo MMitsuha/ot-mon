@@ -1,13 +1,15 @@
 import "server-only";
 
 import { type Document, MongoClient } from "mongodb";
+import { devicesPipeline } from "@/lib/pipelines";
+import type { DeviceInfo } from "@/lib/types";
 
 const uri = process.env.MONGODB_URI || "mongodb://localhost:27017";
 const dbName = process.env.MONGODB_DATABASE || "ot_mon";
 
 // Collections written by the daemon: its configured devices at startup, then
 // the poller's samples and the relogin workflow's events.
-export const DEVICES_COLLECTION = "devices";
+const DEVICES_COLLECTION = "devices";
 export const PPPOE_STATUS_COLLECTION = "pppoe_status";
 export const HARDWARE_STATUS_COLLECTION = "hardware_status";
 export const RELOGIN_EVENTS_COLLECTION = "relogin_events";
@@ -54,4 +56,12 @@ export async function aggregate<T extends Document>(
 ): Promise<T[]> {
   const db = await getDb();
   return db.collection(collection).aggregate<T>(pipeline).toArray();
+}
+
+/** The same list drives the selector, initial page render, and fleet events. */
+export function listDevices() {
+  return aggregate<DeviceInfo>(
+    PPPOE_STATUS_COLLECTION,
+    devicesPipeline(DEVICES_COLLECTION),
+  );
 }

@@ -15,74 +15,60 @@ pub struct Config {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
 pub struct MonitorConfig {
-    #[serde(default = "default_poll_interval")]
     pub poll_interval_secs: u64,
-    #[serde(default)]
     pub daily_relogin_time: Option<String>,
-    #[serde(default = "default_log_level")]
     pub log_level: String,
     /// 连续检测到断线多少次后才触发重拨（防止网络波动误触发）
-    #[serde(default = "default_disconnect_threshold")]
     pub disconnect_threshold: u32,
     /// 已连接线路的实时上行速率低于该值 (字节/秒) 时开始累计低速时长;
     /// 连续低速达到 `dead_line_low_speed_secs` 后才 SSH 上机做出网探测,
     /// 探测查不到公网 IP 才按断线处理。`0` 关闭该检查; 设备没有上报
     /// `upspeed` 时不判定。
-    #[serde(default = "default_dead_line_upspeed")]
     pub dead_line_upspeed_bytes_per_sec: u64,
     /// 已连接线路连续低速多久 (秒) 后才做一次出网探测。同一设备两次探测
     /// 至少间隔这么久, 避免频繁连接设备。默认 600 (10 分钟)。
-    #[serde(default = "default_low_speed_secs")]
     pub dead_line_low_speed_secs: u64,
     /// SSH 出网探测配置; 未配置或 `enabled = false` 时只累计低速, 不判定。
-    #[serde(default)]
     pub probe: ProbeConfig,
     /// 同一设备在 `relogin_window_secs` 内最多自动重拨 (断线重拨、每日重拨) 多少次;
     /// 达到后暂停该设备的自动重拨 `relogin_cooldown_secs` 秒。省略则不限制。
     /// 手动重拨既不计数, 也不受冷却限制。
-    #[serde(default)]
     pub relogin_limit: Option<u32>,
-    #[serde(default = "default_relogin_window")]
     pub relogin_window_secs: u64,
-    #[serde(default = "default_relogin_cooldown")]
     pub relogin_cooldown_secs: u64,
 }
 
 impl Default for MonitorConfig {
     fn default() -> Self {
         Self {
-            poll_interval_secs: default_poll_interval(),
+            poll_interval_secs: 60,
             daily_relogin_time: None,
-            log_level: default_log_level(),
-            disconnect_threshold: default_disconnect_threshold(),
-            dead_line_upspeed_bytes_per_sec: default_dead_line_upspeed(),
-            dead_line_low_speed_secs: default_low_speed_secs(),
+            log_level: "info".to_string(),
+            disconnect_threshold: 1,
+            dead_line_upspeed_bytes_per_sec: 10 * 1024,
+            dead_line_low_speed_secs: 10 * 60,
             probe: ProbeConfig::default(),
             relogin_limit: None,
-            relogin_window_secs: default_relogin_window(),
-            relogin_cooldown_secs: default_relogin_cooldown(),
+            relogin_window_secs: 60 * 60,
+            relogin_cooldown_secs: 60 * 60,
         }
     }
 }
 
 /// SSH 出网探测: 登录设备后从每条线路接口访问公网 IP 查询服务。
 #[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
 pub struct ProbeConfig {
     /// 启用后, 持续低速的已连接线路才会被探测并可能重拨。
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_probe_port")]
     pub port: u16,
-    #[serde(default)]
     pub username: String,
-    #[serde(default)]
     pub password: String,
     /// 公网 IP 查询服务, 按顺序尝试。
-    #[serde(default = "default_echo_services")]
     pub echo_services: Vec<String>,
     /// 单台设备的探测超时 (秒), 包含 SSH 连接与远端命令。
-    #[serde(default = "default_probe_timeout")]
     pub timeout_secs: u64,
 }
 
@@ -90,11 +76,14 @@ impl Default for ProbeConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            port: default_probe_port(),
+            port: 22,
             username: String::new(),
             password: String::new(),
-            echo_services: default_echo_services(),
-            timeout_secs: default_probe_timeout(),
+            echo_services: vec![
+                "http://myip.ipip.net".to_string(),
+                "http://cip.cc".to_string(),
+            ],
+            timeout_secs: 30,
         }
     }
 }
@@ -125,26 +114,10 @@ impl MongoConfig {
     }
 
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
-        let mut config = Self::default();
-        if let Some(uri) = lookup("MONGODB_URI")
-            && !uri.trim().is_empty()
-        {
-            config.uri = uri;
-        }
-        if let Some(database) = lookup("MONGODB_DATABASE")
-            && !database.trim().is_empty()
-        {
-            config.database = database;
-        }
-        config
-    }
-}
-
-impl Default for MongoConfig {
-    fn default() -> Self {
+        let non_empty = |key: &str| lookup(key).filter(|value| !value.trim().is_empty());
         Self {
-            uri: default_mongo_uri(),
-            database: default_database(),
+            uri: non_empty("MONGODB_URI").unwrap_or_else(|| "mongodb://localhost:27017".into()),
+            database: non_empty("MONGODB_DATABASE").unwrap_or_else(|| "ot_mon".into()),
         }
     }
 }
@@ -160,7 +133,7 @@ impl TelegramConfig {
         let chat_id = self
             .chat_id
             .parse::<i64>()
-            .with_context(|| "telegram.chat_id 必须是非零整数".to_string())?;
+            .context("telegram.chat_id 必须是非零整数")?;
         if chat_id == 0 {
             anyhow::bail!("telegram.chat_id 必须是非零整数");
         }
@@ -194,54 +167,6 @@ pub struct DeviceConfig {
     pub userinfo_path: Option<String>,
 }
 
-fn default_disconnect_threshold() -> u32 {
-    1
-}
-
-fn default_dead_line_upspeed() -> u64 {
-    10 * 1024
-}
-
-fn default_low_speed_secs() -> u64 {
-    10 * 60
-}
-
-fn default_probe_port() -> u16 {
-    22
-}
-
-fn default_probe_timeout() -> u64 {
-    30
-}
-
-fn default_echo_services() -> Vec<String> {
-    vec![
-        "http://myip.ipip.net".to_string(),
-        "http://cip.cc".to_string(),
-    ]
-}
-
-fn default_relogin_window() -> u64 {
-    60 * 60
-}
-
-fn default_relogin_cooldown() -> u64 {
-    60 * 60
-}
-
-fn default_poll_interval() -> u64 {
-    60
-}
-fn default_log_level() -> String {
-    "info".to_string()
-}
-fn default_mongo_uri() -> String {
-    "mongodb://localhost:27017".to_string()
-}
-fn default_database() -> String {
-    "ot_mon".to_string()
-}
-
 pub(crate) fn daily_relogin_cron(time: &str) -> Result<String> {
     let bytes = time.as_bytes();
     if bytes.len() != 5
@@ -264,8 +189,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let content =
             std::fs::read_to_string(path).with_context(|| format!("读取配置文件失败: {path:?}"))?;
-        let config: Config =
-            toml::from_str(&content).with_context(|| "解析配置文件失败".to_string())?;
+        let config: Config = toml::from_str(&content).context("解析配置文件失败")?;
         config.validate()?;
         Ok(config)
     }
@@ -354,8 +278,7 @@ impl ProbeConfig {
 
 impl SrunConfig {
     fn validate(&self) -> Result<()> {
-        let url = reqwest::Url::parse(&self.url)
-            .with_context(|| "srun.url 必须是有效的绝对 URL".to_string())?;
+        let url = reqwest::Url::parse(&self.url).context("srun.url 必须是有效的绝对 URL")?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             anyhow::bail!("srun.url 必须是带主机名的 http 或 https URL");
         }
@@ -376,7 +299,7 @@ impl SrunConfig {
                 anyhow::bail!("srun.api_key 配置后不能为空");
             }
             reqwest::header::HeaderValue::from_str(api_key)
-                .with_context(|| "srun.api_key 包含不能用于 HTTP 请求头的字符".to_string())?;
+                .context("srun.api_key 包含不能用于 HTTP 请求头的字符")?;
         }
         Ok(())
     }
@@ -485,9 +408,20 @@ mod tests {
         )
         .unwrap();
 
-        assert!(config.monitor.probe.enabled);
-        assert_eq!(config.monitor.probe.username, "probe-user");
-        assert_eq!(config.monitor.dead_line_low_speed_secs, 600);
+        let monitor = &config.monitor;
+        assert!(monitor.probe.enabled);
+        assert_eq!(monitor.probe.username, "probe-user");
+        assert_eq!(monitor.probe.port, 22);
+        assert_eq!(monitor.probe.timeout_secs, 30);
+        assert_eq!(
+            monitor.probe.echo_services,
+            ["http://myip.ipip.net", "http://cip.cc"]
+        );
+        assert_eq!(monitor.poll_interval_secs, 60);
+        assert_eq!(monitor.disconnect_threshold, 1);
+        assert_eq!(monitor.log_level, "info");
+        assert_eq!(monitor.dead_line_low_speed_secs, 600);
+        assert_eq!(monitor.relogin_limit, None);
         config.validate().unwrap();
     }
 
@@ -593,6 +527,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.api_key.as_deref(), Some("secret"));
+    }
+
+    #[test]
+    fn example_config_passes_validation() {
+        let config: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        config.validate().unwrap();
     }
 
     #[test]

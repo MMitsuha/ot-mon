@@ -33,41 +33,38 @@ function deviceMatch(deviceIp: string) {
   return deviceIp === ALL_DEVICES ? { $gt: "" } : deviceIp;
 }
 
-function matchHistory({ deviceIp, startDate }: HistoryQuery) {
-  return {
-    $match: {
-      device_ip: deviceMatch(deviceIp),
-      timestamp: { $gte: startDate },
-    },
-  };
+/**
+ * Keep the fleet timestamp match separate so the TTL index bounds the scan.
+ * A combined match can favor the device-first index and scan all history.
+ */
+function sampleMatches(
+  deviceIp: string,
+  timestamp: { $gte: Date; $lt?: Date },
+): Document[] {
+  if (deviceIp === ALL_DEVICES) {
+    return [
+      { $match: { timestamp } },
+      { $match: { device_ip: { $gt: "" } } },
+    ];
+  }
+  return [{ $match: { device_ip: deviceIp, timestamp } }];
 }
 
-/**
- * Fleet samples, in two matches on purpose: the timestamp TTL index bounds
- * the scan and supplies the order, while the device filter removes malformed
- * records. Combining them lets the planner choose the leading (device_ip,
- * timestamp) index instead, which scans every retained sample and needs a
- * blocking sort before the groups can take $last. The scan starts one
- * lookback before the range, so the first buckets can count devices that
- * last reported just before it.
- */
-function fleetHistoryStages(query: HistoryQuery): Document[] {
-  const since = new Date(query.startDate.getTime() - FLEET_LOOKBACK_MS);
+/** Include recent fleet samples before the range to seed the first bucket. */
+function historyStages({ deviceIp, startDate }: HistoryQuery): Document[] {
+  const since =
+    deviceIp === ALL_DEVICES
+      ? new Date(startDate.getTime() - FLEET_LOOKBACK_MS)
+      : startDate;
   return [
-    { $match: { timestamp: { $gte: since } } },
-    { $match: { device_ip: { $gt: "" } } },
+    ...sampleMatches(deviceIp, { $gte: since }),
     { $sort: { timestamp: 1 } },
   ];
 }
 
-/** How a fleet bucket combines its members' values. */
-type FleetCombine = "$sum" | "$avg";
-
 /**
- * Turns fleet samples into one document per bucket. Each member, a device or
- * one of its disks, first gets one value per field and bucket from
- * `perMember`; `combine` then joins the members' values, so a total counts
- * each member once however many samples it has in the bucket.
+ * Sum one value per device or disk per bucket, including percentage fields.
+ * Each member contributes once regardless of how often it was sampled.
  *
  * A member with no sample in a bucket counts with its most recent earlier
  * bucket, if its last sample there is less than FLEET_LOOKBACK_MS before
@@ -75,15 +72,16 @@ type FleetCombine = "$sum" | "$avg";
  * are kept, so carried values never extend the series past the newest sample
  * or across an outage of the whole fleet.
  */
-function fleetBucketStages<Field extends string>(
+function fleetBucketStages(
   query: HistoryQuery,
   member: Document,
-  perMember: Record<Field, Document>,
-  combine: Record<Field, FleetCombine>,
+  perMember: Record<string, Document>,
 ): Document[] {
-  const fields = Object.keys(perMember) as Field[];
-  const each = (accumulator: (field: Field) => Document) =>
-    Object.fromEntries(fields.map((field) => [field, accumulator(field)]));
+  const fields = Object.keys(perMember);
+  const each = (operator: "$first" | "$sum") =>
+    Object.fromEntries(
+      fields.map((field) => [field, { [operator]: `$${field}` }]),
+    );
   const bucketMs = query.intervalMinutes * 60_000;
 
   return [
@@ -126,14 +124,14 @@ function fleetBucketStages<Field extends string>(
       $group: {
         _id: { $mergeObjects: ["$_id", { bucket: "$_covers" }] },
         reported: { $max: { $eq: ["$_stepsBack", 0] } },
-        ...each((field) => ({ $first: `$${field}` })),
+        ...each("$first"),
       },
     },
     {
       $group: {
         _id: "$_id.bucket",
         reported: { $max: "$reported" },
-        ...each((field) => ({ [combine[field]]: `$${field}` })),
+        ...each("$sum"),
       },
     },
     {
@@ -144,6 +142,20 @@ function fleetBucketStages<Field extends string>(
         },
       },
     },
+    { $sort: { _id: 1 } },
+  ];
+}
+
+/** Speed and hardware use the same per-device fields in both views. */
+function deviceBucketStages(
+  query: HistoryQuery,
+  fields: Record<string, Document>,
+): Document[] {
+  if (query.deviceIp === ALL_DEVICES) {
+    return fleetBucketStages(query, { device: "$device_ip" }, fields);
+  }
+  return [
+    { $group: { _id: minuteBucket(query.intervalMinutes), ...fields } },
     { $sort: { _id: 1 } },
   ];
 }
@@ -255,67 +267,30 @@ const SPEED_BUCKET_FIELDS = {
   totalLine: { $last: "$totalline" },
 };
 
-/** The speed DTO projection shared by one device and the fleet total. */
-function speedProjection() {
-  return {
-    _id: 0,
-    timestamp: isoTimestamp("$_id"),
-    totalDownSpeed: { $round: ["$down", 0] },
-    totalUpSpeed: { $round: ["$up", 0] },
-    connectedLine: 1,
-    totalLine: 1,
-  };
-}
-
-/**
- * Bucketed average download/upload speed and the latest line counts. With
- * `deviceIp = all`, each bucket adds up the devices' own bucket values: the
- * fleet's combined speed and its connected and total lines.
- */
 export function speedPipeline(query: HistoryQuery): Document[] {
-  if (query.deviceIp === ALL_DEVICES) {
-    return [
-      ...fleetHistoryStages(query),
-      addLineSpeedTotals(),
-      ...fleetBucketStages(
-        query,
-        { device: "$device_ip" },
-        SPEED_BUCKET_FIELDS,
-        {
-          down: "$sum",
-          up: "$sum",
-          connectedLine: "$sum",
-          totalLine: "$sum",
-        },
-      ),
-      { $project: speedProjection() },
-    ];
-  }
-
   return [
-    matchHistory(query),
-    { $sort: { timestamp: 1 } },
+    ...historyStages(query),
     addLineSpeedTotals(),
+    ...deviceBucketStages(query, SPEED_BUCKET_FIELDS),
     {
-      $group: {
-        _id: minuteBucket(query.intervalMinutes),
-        ...SPEED_BUCKET_FIELDS,
+      $project: {
+        _id: 0,
+        timestamp: isoTimestamp("$_id"),
+        totalDownSpeed: { $round: ["$down", 0] },
+        totalUpSpeed: { $round: ["$up", 0] },
+        connectedLine: 1,
+        totalLine: 1,
       },
     },
-    { $sort: { _id: 1 } },
-    { $project: speedProjection() },
   ];
 }
 
 /** How long each sample's speed counts, for one device or every device. */
-function trafficDurationStages(
-  query: YesterdayQuery,
-  fleet: boolean,
-): Document[] {
+function trafficDurationStages(query: YesterdayQuery): Document[] {
   return [
     {
       $setWindowFields: {
-        ...(fleet ? { partitionBy: "$device_ip" } : {}),
+        ...(query.deviceIp === ALL_DEVICES ? { partitionBy: "$device_ip" } : {}),
         sortBy: { timestamp: 1 },
         output: {
           nextTs: { $shift: { output: "$timestamp", by: 1, default: null } },
@@ -374,21 +349,10 @@ function trafficDurationStages(
  * and the result is the fleet's total traffic.
  */
 export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
-  const range = { $gte: query.start, $lt: query.end };
-  const fleet = query.deviceIp === ALL_DEVICES;
-  const match = fleet
-    ? [
-        // Separate matches, as in fleetHistoryStages, so the timestamp
-        // index bounds the scan instead of the leading device_ip index.
-        { $match: { timestamp: range } },
-        { $match: { device_ip: { $gt: "" } } },
-      ]
-    : [{ $match: { device_ip: query.deviceIp, timestamp: range } }];
-
   return [
-    ...match,
+    ...sampleMatches(query.deviceIp, { $gte: query.start, $lt: query.end }),
     addLineSpeedTotals(),
-    ...trafficDurationStages(query, fleet),
+    ...trafficDurationStages(query),
     {
       $group: {
         _id: null,
@@ -458,26 +422,6 @@ const HARDWARE_BUCKET_FIELDS = {
   ioPeakTotalWrite: { $last: "$ioPeakTotalWrite" },
 };
 
-/**
- * How the fleet combines its devices' hardware. Every field adds up, so the
- * percentages are totals of the per-device percentages rather than a
- * normalized fleet percentage.
- */
-const HARDWARE_FLEET_COMBINE = {
-  cpuUsage: "$sum",
-  memTotal: "$sum",
-  memFree: "$sum",
-  diskTotal: "$sum",
-  diskUsed: "$sum",
-  ioMaxUtil: "$sum",
-  ioTotalRead: "$sum",
-  ioTotalWrite: "$sum",
-  ioPeakMaxUtil: "$sum",
-  ioPeakTotalRead: "$sum",
-  ioPeakTotalWrite: "$sum",
-} as const;
-
-/** The hardware DTO projection shared by one device and the fleet total. */
 function hardwareProjection(): Document {
   return {
     _id: 0,
@@ -503,47 +447,16 @@ function hardwareProjection(): Document {
   };
 }
 
-/**
- * Bucketed CPU, memory, aggregate disk capacity, and IO. With
- * `deviceIp = all`, each bucket combines the devices' own bucket values as
- * HARDWARE_FLEET_COMBINE says.
- */
 export function hardwarePipeline(query: HistoryQuery): Document[] {
-  if (query.deviceIp === ALL_DEVICES) {
-    return [
-      ...fleetHistoryStages(query),
-      ...hardwareSampleStages(),
-      ...fleetBucketStages(
-        query,
-        { device: "$device_ip" },
-        HARDWARE_BUCKET_FIELDS,
-        HARDWARE_FLEET_COMBINE,
-      ),
-      { $project: hardwareProjection() },
-    ];
-  }
-
   return [
-    matchHistory(query),
-    { $sort: { timestamp: 1 } },
+    ...historyStages(query),
     ...hardwareSampleStages(),
-    {
-      $group: {
-        _id: minuteBucket(query.intervalMinutes),
-        ...HARDWARE_BUCKET_FIELDS,
-      },
-    },
-    { $sort: { _id: 1 } },
+    ...deviceBucketStages(query, HARDWARE_BUCKET_FIELDS),
     { $project: hardwareProjection() },
   ];
 }
 
-/**
- * One bucketed capacity and IO series per disk, keyed by serial number. With
- * `deviceIp = all`, one series covers the disks of every device: their
- * capacity and throughput add up, and their waits and utilization are the
- * mean disk's.
- */
+/** One series per disk serial number, or one summed series for the fleet. */
 export function disksPipeline(query: HistoryQuery): Document[] {
   // The current IO entry (io[0]) whose serial matches the unwound disk.
   const io = (field: string) => ({
@@ -560,12 +473,8 @@ export function disksPipeline(query: HistoryQuery): Document[] {
     svctm: io("svctm"),
     util: io("util"),
   };
-  const fleet = query.deviceIp === ALL_DEVICES;
-
   const base = [
-    ...(fleet
-      ? fleetHistoryStages(query)
-      : [matchHistory(query), { $sort: { timestamp: 1 } }]),
+    ...historyStages(query),
     // Expand per-disk
     { $unwind: "$disk.disk_info" },
     // Match io[0] entry by SN
@@ -590,37 +499,31 @@ export function disksPipeline(query: HistoryQuery): Document[] {
     },
   ];
 
-  if (fleet) {
+  const metrics = {
+    total: 1,
+    used: 1,
+    rkbs: { $round: ["$rkbs", 1] },
+    wkbs: { $round: ["$wkbs", 1] },
+    rAwait: { $round: ["$rAwait", 1] },
+    wAwait: { $round: ["$wAwait", 1] },
+    svctm: { $round: ["$svctm", 1] },
+    util: { $round: ["$util", 1] },
+  };
+
+  if (query.deviceIp === ALL_DEVICES) {
     return [
       ...base,
       ...fleetBucketStages(
         query,
         { device: "$device_ip", sn: "$_diskSn" },
         bucketFields,
-        {
-          total: "$sum",
-          used: "$sum",
-          rkbs: "$sum",
-          wkbs: "$sum",
-          rAwait: "$sum",
-          wAwait: "$sum",
-          svctm: "$sum",
-          util: "$sum",
-        },
       ),
       {
         $project: {
           _id: 0,
           timestamp: isoTimestamp("$_id"),
           sn: { $literal: "All disks" },
-          total: 1,
-          used: 1,
-          rkbs: { $round: ["$rkbs", 1] },
-          wkbs: { $round: ["$wkbs", 1] },
-          rAwait: { $round: ["$rAwait", 1] },
-          wAwait: { $round: ["$wAwait", 1] },
-          svctm: { $round: ["$svctm", 1] },
-          util: { $round: ["$util", 1] },
+          ...metrics,
         },
       },
       {
@@ -663,14 +566,7 @@ export function disksPipeline(query: HistoryQuery): Document[] {
         timestamp: isoTimestamp("$_id.bucket"),
         sn: "$_id.sn",
         diskType: 1,
-        total: 1,
-        used: 1,
-        rkbs: { $round: ["$rkbs", 1] },
-        wkbs: { $round: ["$wkbs", 1] },
-        rAwait: { $round: ["$rAwait", 1] },
-        wAwait: { $round: ["$wAwait", 1] },
-        svctm: { $round: ["$svctm", 1] },
-        util: { $round: ["$util", 1] },
+        ...metrics,
       },
     },
     // Re-group by SN to produce one array per disk
