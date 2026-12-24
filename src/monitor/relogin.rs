@@ -54,7 +54,9 @@ impl ReloginSummary {
     }
 
     pub fn is_successful(&self) -> bool {
-        self.is_noop() || (self.config_uploaded && self.failed_logins == 0 && self.error.is_none())
+        self.error.is_none()
+            && self.failed_logins == 0
+            && (self.replaced_count == 0 || self.config_uploaded)
     }
 
     /// Time left in the cooldown that kept this relogin from running, if one did.
@@ -174,11 +176,10 @@ impl ReloginScope<'_> {
     fn includes(self, line: &DialStatus, probed_no_public_ip: &HashSet<String>) -> bool {
         match self {
             Self::Disconnected => {
-                let key = line.line_key();
                 line.needs_relogin()
                     || (!line.macaddr.is_empty()
                         && !line.disable
-                        && probed_no_public_ip.contains(&key))
+                        && probed_no_public_ip.contains(&line.line_key()))
             }
             // The status is re-read under the workflow lock, so a line that
             // reconnected since the poll is skipped unless the probe had just
@@ -251,49 +252,16 @@ pub async fn relogin_device(
         }
     };
 
-    // 手动 /relogin 先看速度: 已连接且当前上行低于阈值的线路立即做出网探测,
-    // 查不到公网 IP 的与断线一样替换; 速度正常的线路不探测。自动重拨使用
-    // 轮询器已经做过的探测结果 (Selected)。
-    let mut probed_no_public_ip = HashSet::new();
-    if matches!(scope, ReloginScope::Disconnected) && app.outbound_probe.enabled() {
-        let dead_line_upspeed = app.config.monitor.dead_line_upspeed_bytes_per_sec;
-        let candidates: Vec<(String, ProbeTarget)> = lines
-            .iter()
-            .filter(|line| line.is_upspeed_low(dead_line_upspeed) && !line.macaddr.is_empty())
-            .map(|line| (line.line_key(), ProbeTarget::from(line)))
-            .collect();
-        if !candidates.is_empty() {
-            tracing::info!(
-                device = %device.name,
-                lines = candidates.len(),
-                "🔄 手动重拨前出网探测..."
-            );
-            let targets: Vec<ProbeTarget> = candidates
-                .iter()
-                .map(|(_, target)| target.clone())
-                .collect();
-            match app.outbound_probe.probe(&device.ip, &targets).await {
-                Ok(outcomes) => {
-                    for ((key, _), outcome) in candidates.iter().zip(outcomes) {
-                        if matches!(outcome, Some(ProbeOutcome::NoPublicIp(_))) {
-                            probed_no_public_ip.insert(key.clone());
-                        }
-                    }
-                }
-                Err(error) => tracing::warn!(
-                    device = %device.name,
-                    %error,
-                    "⚠️ 出网探测失败，只重拨状态断线的线路"
-                ),
-            }
-        }
-    }
-
+    let probed_no_public_ip =
+        if matches!(scope, ReloginScope::Disconnected) && app.outbound_probe.enabled() {
+            probe_before_relogin(app, device, &lines).await
+        } else {
+            HashSet::new()
+        };
+    let should_replace = |line: &DialStatus| scope.includes(line, &probed_no_public_ip);
+    let attempted = lines.iter().filter(|line| should_replace(line));
     let total = lines.len();
-    let replace_count = lines
-        .iter()
-        .filter(|line| scope.includes(line, &probed_no_public_ip))
-        .count();
+    let replace_count = attempted.clone().count();
     if replace_count == 0 {
         // A full relogin covers every line, so only an empty device gets here.
         let error = matches!(scope, ReloginScope::All).then_some(ReloginError::NoLines);
@@ -320,9 +288,7 @@ pub async fn relogin_device(
     {
         Ok(new_macs) => {
             // 仅拿到新 MAC 的线路使用精简格式，其余线路保留完整配置。
-            let entries = build_network_entries(&lines, &new_macs, |line| {
-                scope.includes(line, &probed_no_public_ip)
-            });
+            let entries = build_network_entries(&lines, &new_macs, should_replace);
             let upload_error = upload_config(app, device, &entries).await.err();
             let failed_logins = replace_count - new_macs.len();
             ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error)
@@ -338,14 +304,42 @@ pub async fn relogin_device(
     summary.started_cooldown = started_cooldown;
     log_completion(device, scope, trigger, &summary);
 
-    let attempted = lines
-        .iter()
-        .filter(|line| scope.includes(line, &probed_no_public_ip));
     let events = build_relogin_events(device, attempted, trigger, &summary);
     if let Err(error) = app.mongo.insert_relogin_events(events).await {
         tracing::error!(device = %device.name, lines = replace_count, %error, "❌ 保存重拨事件失败");
     }
     summary
+}
+
+/// 手动 /relogin 立即探测当前低速的已连接线路。自动重拨直接使用轮询器的结果。
+async fn probe_before_relogin(
+    app: &AppContext,
+    device: &DeviceConfig,
+    lines: &[DialStatus],
+) -> HashSet<String> {
+    let threshold = app.config.monitor.dead_line_upspeed_bytes_per_sec;
+    let targets: Vec<_> = lines
+        .iter()
+        .filter(|line| line.is_upspeed_low(threshold) && !line.macaddr.is_empty())
+        .map(ProbeTarget::from)
+        .collect();
+    if targets.is_empty() {
+        return HashSet::new();
+    }
+
+    tracing::info!(device = %device.name, lines = targets.len(), "🔄 手动重拨前出网探测...");
+    match app.outbound_probe.probe(&device.ip, &targets).await {
+        Ok(outcomes) => targets
+            .into_iter()
+            .zip(outcomes)
+            .filter(|(_, outcome)| matches!(outcome, Some(ProbeOutcome::NoPublicIp(_))))
+            .map(|(target, _)| target.key)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(device = %device.name, %error, "⚠️ 出网探测失败，只重拨状态断线的线路");
+            HashSet::new()
+        }
+    }
 }
 
 /// Counts an automatic relogin that is about to log in, whether or not it then

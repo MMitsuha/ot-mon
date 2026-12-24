@@ -160,9 +160,7 @@ export function requestIsFromInternalNetwork(
 ): boolean {
   if (!config.enabled) return false;
 
-  for (const name of EXTERNAL_HOP_HEADERS) {
-    if (headers.has(name)) return false;
-  }
+  if (EXTERNAL_HOP_HEADERS.some((name) => headers.has(name))) return false;
 
   const forwardedFor = headers.get("x-forwarded-for");
   if (!forwardedFor || forwardedFor.length > MAX_HEADER_LENGTH) return false;
@@ -173,16 +171,16 @@ export function requestIsFromInternalNetwork(
   const isTrustedProxy = (address: number): boolean =>
     addressIsInNetworks(address, config.trustedProxies);
 
-  let client: number | null = null;
+  let hasClient = false;
   for (const hop of hops) {
     const address = normalizeForwardedAddress(hop);
-    // One unknown or external hop is enough to disqualify the whole chain.
     if (address === null) return false;
-    if (!addressIsInternal(address) && !isTrustedProxy(address)) return false;
-    if (!isTrustedProxy(address)) client = address;
+    if (isTrustedProxy(address)) continue;
+    // Every non-proxy hop must be internal, including the nearest one.
+    if (!addressIsInternal(address)) return false;
+    hasClient = true;
   }
-
-  if (client === null || !addressIsInternal(client)) return false;
+  if (!hasClient) return false;
 
   for (const name of CLIENT_IP_HEADERS) {
     const value = headers.get(name);

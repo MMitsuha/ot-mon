@@ -2,8 +2,7 @@
 //! for exercising the daemon workflows in tests.
 
 use crate::api::device::DeviceClient;
-use crate::api::probe::{ProbeClient, ProbeError, ProbeFuture, ProbeOutcome, ProbeTarget};
-use crate::api::srun::SrunClient;
+use crate::api::probe::{ProbeClient, ProbeError, ProbeFuture, ProbeResults, ProbeTarget};
 use crate::config::{Config, DeviceConfig, MongoConfig, MonitorConfig, SrunConfig, TelegramConfig};
 use crate::context::AppContext;
 use crate::db::mongo::MongoStore;
@@ -265,15 +264,10 @@ pub async fn app_context(
         uri: "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50".to_string(),
         database: "ot_mon_test".to_string(),
     };
+    let mongo = MongoStore::connect(&mongo_config).await.unwrap();
     AppContext {
         device_client: DeviceClient::with_port(device_api.port),
-        srun: SrunClient::new(&config.srun),
-        mongo: MongoStore::connect(&mongo_config).await.unwrap(),
-        relogin_cooldown: ReloginCooldown::new(None),
-        outbound_probe: Arc::new(crate::api::probe::OutboundProbe::new(
-            config.monitor.probe.clone(),
-        )),
-        config,
+        ..AppContext::new(config, mongo)
     }
 }
 
@@ -290,12 +284,12 @@ pub fn hourly_cooldown(limit: u32) -> ReloginCooldown {
 /// An outbound probe that returns scripted responses in order and counts how
 /// often it was called. `None` slots in a response mean "line not reported".
 pub struct FakeProbe {
-    responses: Mutex<VecDeque<Result<Vec<Option<ProbeOutcome>>, ProbeError>>>,
+    responses: Mutex<VecDeque<Result<ProbeResults, ProbeError>>>,
     calls: AtomicUsize,
 }
 
 impl FakeProbe {
-    pub fn new(responses: Vec<Result<Vec<Option<ProbeOutcome>>, ProbeError>>) -> Self {
+    pub fn new(responses: Vec<Result<ProbeResults, ProbeError>>) -> Self {
         Self {
             responses: Mutex::new(VecDeque::from(responses)),
             calls: AtomicUsize::new(0),

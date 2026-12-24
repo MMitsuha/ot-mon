@@ -1,8 +1,4 @@
-import {
-  createHash,
-  createHmac,
-  timingSafeEqual,
-} from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
 
 export const AUTH_COOKIE_NAME = "ot_mon_session";
@@ -41,12 +37,8 @@ export class WebAuthConfigurationError extends Error {
   }
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  return value === undefined || value.length === 0 ? undefined : value;
-}
-
 function parseSessionTtl(rawValue: string | undefined): number {
-  if (rawValue === undefined) return DEFAULT_SESSION_TTL_SECONDS;
+  if (!rawValue) return DEFAULT_SESSION_TTL_SECONDS;
 
   if (!/^\d+$/.test(rawValue)) {
     throw new WebAuthConfigurationError(
@@ -68,13 +60,25 @@ function parseSessionTtl(rawValue: string | undefined): number {
   return value;
 }
 
+function checkByteLength(name: string, value: string, min: number, max: number) {
+  const length = Buffer.byteLength(value, "utf8");
+  if (length < min) {
+    throw new WebAuthConfigurationError(
+      `${name} must contain at least ${min} bytes`,
+    );
+  }
+  if (length > max) {
+    throw new WebAuthConfigurationError(`${name} cannot exceed ${max} bytes`);
+  }
+}
+
 export function readWebAuthConfig(
   environment: AuthEnvironment = process.env,
 ): WebAuthConfig | null {
-  const username = nonEmpty(environment.WEB_AUTH_USERNAME);
-  const password = nonEmpty(environment.WEB_AUTH_PASSWORD);
-  const secret = nonEmpty(environment.WEB_AUTH_SECRET);
-  const sessionTtl = nonEmpty(environment.WEB_AUTH_SESSION_TTL_SECONDS);
+  const username = environment.WEB_AUTH_USERNAME;
+  const password = environment.WEB_AUTH_PASSWORD;
+  const secret = environment.WEB_AUTH_SECRET;
+  const sessionTtl = environment.WEB_AUTH_SESSION_TTL_SECONDS;
 
   if (!username && !password && !secret && !sessionTtl) {
     if (environment.NODE_ENV === "production") {
@@ -105,31 +109,9 @@ export function readWebAuthConfig(
       "WEB_AUTH_USERNAME cannot contain control characters",
     );
   }
-  if (Buffer.byteLength(username, "utf8") > 128) {
-    throw new WebAuthConfigurationError(
-      "WEB_AUTH_USERNAME cannot exceed 128 bytes",
-    );
-  }
-  if (Buffer.byteLength(password, "utf8") < 12) {
-    throw new WebAuthConfigurationError(
-      "WEB_AUTH_PASSWORD must contain at least 12 bytes",
-    );
-  }
-  if (Buffer.byteLength(password, "utf8") > 1024) {
-    throw new WebAuthConfigurationError(
-      "WEB_AUTH_PASSWORD cannot exceed 1024 bytes",
-    );
-  }
-  if (Buffer.byteLength(secret, "utf8") < 32) {
-    throw new WebAuthConfigurationError(
-      "WEB_AUTH_SECRET must contain at least 32 bytes",
-    );
-  }
-  if (Buffer.byteLength(secret, "utf8") > 4096) {
-    throw new WebAuthConfigurationError(
-      "WEB_AUTH_SECRET cannot exceed 4096 bytes",
-    );
-  }
+  checkByteLength("WEB_AUTH_USERNAME", username, 1, 128);
+  checkByteLength("WEB_AUTH_PASSWORD", password, 12, 1024);
+  checkByteLength("WEB_AUTH_SECRET", secret, 32, 4096);
   if (
     password.startsWith(REPLACEMENT_PREFIX) ||
     secret.startsWith(REPLACEMENT_PREFIX)
@@ -176,9 +158,7 @@ export function parseBasicAuthorization(
     return null;
   }
 
-  const match = authorization.match(
-    /^Basic\s+([A-Za-z0-9+/]+={0,2})$/i,
-  );
+  const match = authorization.match(/^Basic\s+([A-Za-z0-9+/]+={0,2})$/i);
   if (!match) return null;
 
   const encoded = match[1];
@@ -210,13 +190,8 @@ export function basicAuthorizationIsValid(
   config: WebAuthConfig,
 ): boolean {
   const credentials = parseBasicAuthorization(authorization);
-  return credentials
-    ? credentialsAreValid(
-        credentials.username,
-        credentials.password,
-        config,
-      )
-    : false;
+  if (!credentials) return false;
+  return credentialsAreValid(credentials.username, credentials.password, config);
 }
 
 /**

@@ -14,11 +14,6 @@ import Segmented from "./Segmented";
 import section from "./Section.module.css";
 import styles from "./EventsSection.module.css";
 
-const FILTER_OPTIONS = EVENT_FILTERS.map((filter) => ({
-  value: filter.key,
-  label: filter.label,
-}));
-
 const TAG_CLASS = {
   accent: "tag tag-accent",
   neutral: "tag tag-neutral",
@@ -68,18 +63,18 @@ export default function EventsSection({
 
   let emptyText = "";
   if (response && shown.length === 0) {
-    if (disable && events.length === 0) {
+    if (events.length > 0) {
+      emptyText = `No events match this filter in the last ${rangeLabel}.`;
+    } else if (disable) {
       emptyText =
         "This device is disabled in the daemon's config: it is neither monitored nor relogged.";
-    } else if (dry && events.length === 0) {
+    } else if (dry) {
       emptyText =
         "This device runs in dry mode: it is monitored only and never relogged.";
-    } else if (events.length === 0) {
+    } else {
       emptyText = allDevices
         ? `No relogins recorded on any device in the last ${rangeLabel}.`
         : `No relogins recorded in the last ${rangeLabel}.`;
-    } else {
-      emptyText = `No events match this filter in the last ${rangeLabel}.`;
     }
   }
 
@@ -98,7 +93,7 @@ export default function EventsSection({
           className={section.end}
           name="event-filter"
           label="Filter events"
-          options={FILTER_OPTIONS}
+          options={EVENT_FILTERS}
           value={filter}
           onChange={setFilter}
         />

@@ -70,15 +70,12 @@ function authenticationMisconfigured(request: NextRequest): NextResponse {
   });
 }
 
-function extractManagedDevice(pathname: string): string | null {
-  const match = pathname.match(MANAGE_REFERRER_PATTERN);
-  return match?.[1] ?? null;
-}
-
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (!isPublicAsset(pathname) && !PUBLIC_AUTH_PATHS.has(pathname)) {
+  if (PUBLIC_AUTH_PATHS.has(pathname)) return NextResponse.next();
+
+  if (!isPublicAsset(pathname)) {
     try {
       const authConfig = readWebAuthConfig();
       if (
@@ -107,7 +104,6 @@ export function proxy(request: NextRequest) {
   }
 
   if (
-    PUBLIC_AUTH_PATHS.has(pathname) ||
     pathname.startsWith("/manage/") ||
     pathname.startsWith("/_next/") ||
     pathname.startsWith("/api/")
@@ -131,7 +127,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const deviceIp = extractManagedDevice(refererUrl.pathname);
+  const deviceIp = refererUrl.pathname.match(MANAGE_REFERRER_PATTERN)?.[1];
   if (!deviceIp) {
     return NextResponse.next();
   }

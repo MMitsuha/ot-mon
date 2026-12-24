@@ -1,10 +1,8 @@
 import { ALL_DEVICES } from "@/lib/all-devices";
 import { DeviceTargetError, parseDeviceTarget } from "@/lib/device-target";
-import { DASHBOARD_TIME_RANGES, getBucketMinutes } from "@/lib/time-range";
+import { DASHBOARD_TIME_RANGES, DEFAULT_HOURS } from "@/lib/time-range";
 
-const ALLOWED_HISTORY_HOURS = new Set<number>(
-  DASHBOARD_TIME_RANGES.map(({ hours }) => hours),
-);
+type SearchParams = Pick<URLSearchParams, "get">;
 
 export type ApiQueryResult<T> =
   | { ok: true; value: T }
@@ -23,9 +21,7 @@ export interface YesterdayQuery {
   end: Date;
 }
 
-function parseDevice(
-  searchParams: Pick<URLSearchParams, "get">,
-): ApiQueryResult<string> {
+function parseDevice(searchParams: SearchParams): ApiQueryResult<string> {
   const rawDevice = searchParams.get("device");
   if (!rawDevice) return { ok: false, error: "device is required" };
   if (rawDevice.trim() === ALL_DEVICES) {
@@ -42,18 +38,18 @@ function parseDevice(
 }
 
 export function parseHistoryQuery(
-  searchParams: Pick<URLSearchParams, "get">,
+  searchParams: SearchParams,
   now = Date.now(),
 ): ApiQueryResult<HistoryQuery> {
   const device = parseDevice(searchParams);
   if (!device.ok) return device;
 
-  const rawHours = searchParams.get("hours") ?? "24";
-  const hours = Number(rawHours);
-  if (!Number.isInteger(hours) || !ALLOWED_HISTORY_HOURS.has(hours)) {
+  const hours = Number(searchParams.get("hours") ?? DEFAULT_HOURS);
+  const range = DASHBOARD_TIME_RANGES.find((range) => range.hours === hours);
+  if (!range) {
     return {
       ok: false,
-      error: `hours must be one of: ${[...ALLOWED_HISTORY_HOURS].join(", ")}`,
+      error: `hours must be one of: ${DASHBOARD_TIME_RANGES.map((r) => r.hours).join(", ")}`,
     };
   }
 
@@ -62,26 +58,22 @@ export function parseHistoryQuery(
     value: {
       deviceIp: device.value,
       hours,
-      intervalMinutes: getBucketMinutes(hours),
+      intervalMinutes: range.intervalMinutes,
       startDate: new Date(now - hours * 3_600_000),
     },
   };
 }
 
 export function parseYesterdayQuery(
-  searchParams: Pick<URLSearchParams, "get">,
+  searchParams: SearchParams,
 ): ApiQueryResult<YesterdayQuery> {
   const device = parseDevice(searchParams);
   if (!device.ok) return device;
 
   const start = new Date(searchParams.get("start") ?? "");
   const end = new Date(searchParams.get("end") ?? "");
-  if (
-    !Number.isFinite(start.getTime()) ||
-    !Number.isFinite(end.getTime()) ||
-    start.getTime() >= end.getTime() ||
-    end.getTime() - start.getTime() > 26 * 3_600_000
-  ) {
+  const duration = end.getTime() - start.getTime();
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 26 * 3_600_000) {
     return {
       ok: false,
       error: "start/end must be a valid ascending range of at most 26 hours",

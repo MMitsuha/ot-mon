@@ -53,34 +53,28 @@ function readout(model: ChartModel, hover: Hover | null): Readout | null {
         };
   if (!focus || focus.index < 0) return null;
 
-  if (focus.kind === "gap") {
-    const gap = model.gaps[focus.index];
-    const sameDay = formatMonthDay(gap.start) === formatMonthDay(gap.end);
-    return {
-      x: Math.min(Math.max(hover.by === "pointer" ? hover.x : 0, 0), 100),
-      width: hover.width,
-      time: `${formatDateTime(gap.start)} – ${sameDay ? formatClock(gap.end) : formatDateTime(gap.end)}`,
-      rows: model.series.map((series) => ({
-        label: series.label,
-        tone: series.tone,
-        value: "No sample",
-        y: null,
-      })),
-    };
+  const pointerX = hover.by === "pointer" ? Math.min(Math.max(hover.x, 0), 100) : 0;
+  const sample = focus.kind === "sample" ? model.samples[focus.index] : null;
+  let time: string;
+  if (sample) {
+    time = formatDateTime(sample.time);
+  } else {
+    const { start, end } = model.gaps[focus.index];
+    const sameDay = formatMonthDay(start) === formatMonthDay(end);
+    time = `${formatDateTime(start)} – ${sameDay ? formatClock(end) : formatDateTime(end)}`;
   }
 
-  const sample = model.samples[focus.index];
   return {
-    x: sample.x,
+    x: sample?.x ?? pointerX,
     width: hover.width,
-    time: formatDateTime(sample.time),
-    rows: model.series.map((series, index) => {
-      const value = sample.values[index];
+    time,
+    rows: model.series.map(({ label, tone }, index) => {
+      const value = sample?.values[index];
       return {
-        label: series.label,
-        tone: series.tone,
-        value: value === null ? "No sample" : model.format(value),
-        y: sample.y[index],
+        label,
+        tone,
+        value: value == null ? "No sample" : model.format(value),
+        y: sample?.y[index] ?? null,
       };
     }),
   };
@@ -100,9 +94,9 @@ function tooltipPlacement(x: number, width: number): CSSProperties {
 
 function describe(title: string, model: ChartModel): string {
   if (model.empty) return `${title}: no samples in this range`;
-  const averages = model.series
-    .filter((series) => series.average !== null)
-    .map((series) => `${series.label} ${model.format(series.average!)}`);
+  const averages = model.series.flatMap(({ average, label }) =>
+    average === null ? [] : [`${label} ${model.format(average)}`],
+  );
   return `${title}: ${model.samples.length} samples${
     averages.length ? `, averaging ${averages.join(", ")}` : ""
   }. Use the arrow keys to read individual samples.`;

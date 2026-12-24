@@ -52,11 +52,11 @@ export function isOpacityTransitionEnd(event: {
  * skipped: the animation is only a wrapper around it.
  */
 export function crossFade(update: () => void): void {
-  if (typeof document === "undefined" || prefersReducedMotion()) {
-    update();
-    return;
-  }
-  if (typeof document.startViewTransition !== "function") {
+  if (
+    typeof document === "undefined" ||
+    prefersReducedMotion() ||
+    typeof document.startViewTransition !== "function"
+  ) {
     update();
     return;
   }

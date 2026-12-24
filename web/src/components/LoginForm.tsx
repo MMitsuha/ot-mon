@@ -1,13 +1,8 @@
 "use client";
 
 import { type FormEvent, useState } from "react";
+import { responseError } from "@/lib/http";
 import styles from "./LoginForm.module.css";
-
-function responseError(payload: unknown): string | null {
-  if (!payload || typeof payload !== "object") return null;
-  const error = (payload as Record<string, unknown>).error;
-  return typeof error === "string" ? error : null;
-}
 
 export default function LoginForm({ nextPath }: { nextPath: string }) {
   const [error, setError] = useState<string | null>(null);
@@ -28,9 +23,8 @@ export default function LoginForm({ nextPath }: { nextPath: string }) {
           password: form.get("password"),
         }),
       });
-      const payload: unknown = await response.json().catch(() => null);
-
       if (!response.ok) {
+        const payload: unknown = await response.json().catch(() => null);
         setError(responseError(payload) ?? `登录失败（${response.status}）`);
         return;
       }

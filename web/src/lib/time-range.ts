@@ -1,9 +1,9 @@
 export const DASHBOARD_TIME_RANGES = [
-  { label: "1H", hours: 1 },
-  { label: "6H", hours: 6 },
-  { label: "24H", hours: 24 },
-  { label: "7D", hours: 168 },
-  { label: "30D", hours: 720 },
+  { label: "1H", hours: 1, intervalMinutes: 1 },
+  { label: "6H", hours: 6, intervalMinutes: 2 },
+  { label: "24H", hours: 24, intervalMinutes: 5 },
+  { label: "7D", hours: 168, intervalMinutes: 30 },
+  { label: "30D", hours: 720, intervalMinutes: 60 },
 ] as const;
 
 export type DashboardHours = (typeof DASHBOARD_TIME_RANGES)[number]["hours"];
@@ -15,11 +15,8 @@ export const DEFAULT_HOURS: DashboardHours = 24;
  * into buckets of this size and the charts expect points this far apart.
  */
 export function getBucketMinutes(hours: number): number {
-  if (hours <= 1) return 1;
-  if (hours <= 6) return 2;
-  if (hours <= 24) return 5;
-  if (hours <= 168) return 30;
-  return 60;
+  const range = DASHBOARD_TIME_RANGES.find((range) => hours <= range.hours);
+  return (range ?? DASHBOARD_TIME_RANGES.at(-1)!).intervalMinutes;
 }
 
 export function rangeLabel(hours: DashboardHours): string {

@@ -1,13 +1,13 @@
 export function averageBy<T>(
   values: readonly T[],
-  select: (value: T) => number,
+  select: (value: T) => number | null | undefined,
 ): number {
   let total = 0;
   let count = 0;
 
   for (const item of values) {
     const value = select(item);
-    if (!Number.isFinite(value)) continue;
+    if (value == null || !Number.isFinite(value)) continue;
     total += value;
     count += 1;
   }

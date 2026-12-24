@@ -75,86 +75,74 @@ impl Feed {
     /// Delivers one notification, editing the message of the incident it
     /// belongs to while that message is open.
     async fn deliver(&mut self, message: &NotifyMessage) {
-        match message {
+        let previous = match message {
             NotifyMessage::LineDisconnected { device_name, .. } => {
-                let text = messages::render(message);
-                let previous = self.ledger.lines.remove(device_name);
-                let message_id = self.edit_or_send(previous, &text).await;
-                if let Some(message_id) = message_id {
-                    self.ledger.lines.insert(device_name.clone(), message_id);
-                }
+                self.ledger.lines.remove(device_name)
             }
             NotifyMessage::ReloginComplete { summary } => {
-                let device = &summary.device_name;
-                let alert = self.ledger.lines.remove(device);
-                let text = match (&alert, summary.is_noop()) {
-                    // The lines reconnected before the relogin ran: the
-                    // alert resolves with 🟢 like a recovery, instead of
-                    // the ℹ️ a standalone no-op summary would use.
-                    (Some(_), true) => messages::format_self_recovered(device),
-                    _ => messages::format_relogin_summary(summary),
-                };
-                let message_id = self.edit_or_send(alert, &text).await;
-                if let Some(message_id) = message_id {
-                    self.note_outcome(device, message_id, summary).await;
-                }
+                self.ledger.lines.remove(&summary.device_name)
             }
-            NotifyMessage::ManualReloginComplete { summaries, start } => {
-                let text = messages::render(message);
-                let message_id = self.edit_or_send(*start, &text).await;
-                if let Some(message_id) = message_id {
-                    for summary in summaries {
-                        self.note_outcome(&summary.device_name, message_id, summary)
-                            .await;
-                    }
-                }
-            }
-            NotifyMessage::DailyReloginStart => {
-                let text = messages::render(message);
-                if let Some(message_id) = self.send(&text).await {
-                    self.ledger.daily = Some(message_id);
-                }
-            }
-            NotifyMessage::DailyReloginComplete { summaries } => {
-                let text = messages::render(message);
-                let previous = self.ledger.daily.take();
-                let message_id = self.edit_or_send(previous, &text).await;
-                if let Some(message_id) = message_id {
-                    let succeeded = !summaries.is_empty()
-                        && summaries.iter().all(ReloginSummary::is_successful);
-                    if succeeded {
-                        // The failed report is stale: delete it.
-                        let stale = self.ledger.failed_daily.take();
-                        if let Some(stale) = stale {
-                            self.delete(stale).await;
-                        }
-                    } else if let Some(stale) = self.ledger.failed_daily.replace(message_id) {
-                        self.delete(stale).await;
-                    }
-                }
-            }
+            NotifyMessage::ManualReloginComplete { start, .. } => *start,
+            NotifyMessage::DailyReloginStart => None,
+            NotifyMessage::DailyReloginComplete { .. } => self.ledger.daily.take(),
             NotifyMessage::DeviceUnreachable { device_name, .. } => {
-                // The poller cleared the device's disconnect streaks, so its
-                // line alert is stale; the outage supersedes it.
+                // An outage supersedes the device's stale line alert.
                 if let Some(stale) = self.ledger.lines.remove(device_name) {
                     self.delete(stale).await;
                 }
-                let text = messages::render(message);
-                let previous = self.ledger.unreachable.remove(device_name);
-                let message_id = self.edit_or_send(previous, &text).await;
-                if let Some(message_id) = message_id {
-                    self.ledger
-                        .unreachable
-                        .insert(device_name.clone(), message_id);
-                }
+                self.ledger.unreachable.remove(device_name)
             }
             NotifyMessage::DeviceRecovered { device_name, .. } => {
-                let text = messages::render(message);
-                let previous = self.ledger.unreachable.remove(device_name);
-                self.edit_or_send(previous, &text).await;
-                // The device is back; a remembered failed relogin of it is
-                // stale too.
-                self.update_failure(device_name, None).await;
+                self.ledger.unreachable.remove(device_name)
+            }
+        };
+        let text = match message {
+            // A line that recovered before the relogin resolves an open alert.
+            NotifyMessage::ReloginComplete { summary }
+                if previous.is_some() && summary.is_noop() =>
+            {
+                messages::format_self_recovered(&summary.device_name)
+            }
+            _ => messages::render(message),
+        };
+        let delivered = self.edit_or_send(previous, &text).await;
+
+        match (message, delivered) {
+            // A failure is stale even if the recovery message could not be sent.
+            (NotifyMessage::DeviceRecovered { device_name, .. }, _) => {
+                self.update_failure(device_name, None).await
+            }
+            (_, None) => {}
+            (NotifyMessage::LineDisconnected { device_name, .. }, Some(message_id)) => {
+                self.ledger.lines.insert(device_name.clone(), message_id);
+            }
+            (NotifyMessage::DeviceUnreachable { device_name, .. }, Some(message_id)) => {
+                self.ledger
+                    .unreachable
+                    .insert(device_name.clone(), message_id);
+            }
+            (NotifyMessage::ReloginComplete { summary }, Some(message_id)) => {
+                self.note_outcome(message_id, summary).await
+            }
+            (NotifyMessage::ManualReloginComplete { summaries, .. }, Some(message_id)) => {
+                for summary in summaries {
+                    self.note_outcome(message_id, summary).await;
+                }
+            }
+            (NotifyMessage::DailyReloginStart, Some(message_id)) => {
+                self.ledger.daily = Some(message_id)
+            }
+            (NotifyMessage::DailyReloginComplete { summaries }, Some(message_id)) => {
+                let succeeded =
+                    !summaries.is_empty() && summaries.iter().all(ReloginSummary::is_successful);
+                let stale = if succeeded {
+                    self.ledger.failed_daily.take()
+                } else {
+                    self.ledger.failed_daily.replace(message_id)
+                };
+                if let Some(stale) = stale {
+                    self.delete(stale).await;
+                }
             }
         }
     }
@@ -164,12 +152,8 @@ impl Feed {
     /// the remembered one, deleting the message it replaces, so the chat
     /// holds at most one unresolved failure per device. A relogin skipped
     /// by the cooldown changes neither.
-    async fn note_outcome(
-        &mut self,
-        device: &str,
-        message_id: MessageId,
-        summary: &ReloginSummary,
-    ) {
+    async fn note_outcome(&mut self, message_id: MessageId, summary: &ReloginSummary) {
+        let device = &summary.device_name;
         if summary.is_successful() {
             self.update_failure(device, None).await;
         } else if summary.cooldown_remaining().is_none() {
@@ -199,10 +183,6 @@ impl Feed {
         {
             return Some(message_id);
         }
-        self.send(text).await
-    }
-
-    async fn send(&self, text: &str) -> Option<MessageId> {
         send_html(&self.bot, self.chat, text).await
     }
 

@@ -47,6 +47,14 @@ describe("fetchJson", () => {
     }
   });
 
+  test("falls back to a string message when error is not a string", async () => {
+    const request = async () =>
+      Response.json({ error: {}, message: "invalid date" }, { status: 400 });
+    expect(fetchJson("/api/example", request)).rejects.toMatchObject({
+      message: "400: invalid date",
+    });
+  });
+
   test("preserves HTTP status when an error body is not JSON", async () => {
     expect(
       fetchJson(

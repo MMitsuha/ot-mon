@@ -12,13 +12,14 @@ export class ApiRequestError extends Error {
   }
 }
 
-function errorDetail(payload: unknown): string | null {
+/** Read a string from an error response without assuming its shape. */
+export function responseError(
+  payload: unknown,
+  field: "error" | "message" = "error",
+): string | null {
   if (!payload || typeof payload !== "object") return null;
-
-  const record = payload as Record<string, unknown>;
-  if (typeof record.error === "string") return record.error;
-  if (typeof record.message === "string") return record.message;
-  return null;
+  const value = (payload as Record<string, unknown>)[field];
+  return typeof value === "string" ? value : null;
 }
 
 export async function fetchJson<T>(
@@ -37,13 +38,8 @@ export async function fetchJson<T>(
   }
 
   if (!response.ok) {
-    let detail: string | null = null;
-    try {
-      detail = errorDetail(await response.json());
-    } catch {
-      // A non-JSON error response still has a useful HTTP status.
-    }
-
+    const payload: unknown = await response.json().catch(() => null);
+    const detail = responseError(payload) ?? responseError(payload, "message");
     const status = `${response.status} ${response.statusText}`.trim();
     throw new ApiRequestError(
       url,

@@ -4,11 +4,10 @@ use crate::api::types::{
 use crate::config::SrunConfig;
 use crate::error::{OtMonError, Result};
 use reqwest::Client;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 
+const RANDOM_LOGIN_PATH: &str = "/api/login/random";
 // 上游的随机批量登录是串行网络操作，100 条请求的最坏情况可接近两小时。
 const BATCH_API_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const MAX_RANDOM_LOGIN_BATCH: u32 = 100;
@@ -16,7 +15,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(5);
 
 pub struct SrunClient {
     client: Client,
-    base_url: String,
+    login_url: String,
     parent_interface: String,
     api_key: Option<String>,
     operation_lock: Mutex<()>,
@@ -30,7 +29,7 @@ impl SrunClient {
                 .connect_timeout(Duration::from_secs(10))
                 .build()
                 .expect("创建 HTTP 客户端失败"),
-            base_url: config.url.trim_end_matches('/').to_string(),
+            login_url: format!("{}{RANDOM_LOGIN_PATH}", config.url.trim_end_matches('/')),
             parent_interface: config.parent_interface.clone(),
             api_key: config.api_key.clone(),
             operation_lock: Mutex::new(()),
@@ -52,7 +51,7 @@ impl SrunClient {
         max_retries: u32,
         userinfo_path: Option<&str>,
     ) -> Result<Vec<String>> {
-        let mut macs: Vec<String> = Vec::new();
+        let mut macs = Vec::new();
         let mut retries_remaining = max_retries;
         let mut batch_count = 0_u32;
 
@@ -63,7 +62,7 @@ impl SrunClient {
             warn_on_inconsistent_batch(&batch, requested);
 
             let accepted = accept_batch(batch.results, requested as usize, &mut macs)?;
-            if (macs.len() as u32) < needed && accepted < requested as usize {
+            if accepted < requested as usize {
                 if retries_remaining == 0 {
                     break;
                 }
@@ -99,59 +98,45 @@ impl SrunClient {
         // 新版上游在已有 macvlan 操作时立即返回 409；daemon 内的轮询、定时任务和
         // Telegram 命令共享此客户端，因此先在本地排队，避免它们互相抢占。
         let _operation_guard = self.operation_lock.lock().await;
-        let request = SrunRandomLoginRequest {
-            parent_interface: self.parent_interface.clone(),
+        let body = SrunRandomLoginRequest {
+            parent_interface: &self.parent_interface,
             count,
-            userinfo_path: userinfo_path.map(str::to_string),
+            userinfo_path,
         };
-        let response = self
-            .post_json("/api/login/random", &request, BATCH_API_TIMEOUT)
-            .await?;
-        response_data(response, &format!("login/random count={count}"))?.ok_or_else(|| {
-            OtMonError::SrunProtocol("/api/login/random 响应成功但没有批次数据".to_string())
-        })
-    }
-
-    async fn post_json<Request, Response>(
-        &self,
-        path: &str,
-        body: &Request,
-        timeout: Duration,
-    ) -> Result<SrunApiResponse<Response>>
-    where
-        Request: Serialize + ?Sized,
-        Response: DeserializeOwned,
-    {
-        let url = format!("{}{path}", self.base_url);
-        let mut request = self.client.post(&url).json(body).timeout(timeout);
+        let mut request = self
+            .client
+            .post(&self.login_url)
+            .json(&body)
+            .timeout(BATCH_API_TIMEOUT);
         if let Some(api_key) = &self.api_key {
             request = request.header("X-API-Key", api_key.as_str());
         }
         let response = request.send().await.map_err(OtMonError::SrunRequest)?;
         let status = response.status();
-        let envelope: SrunApiResponse<Response> =
+        let envelope: SrunApiResponse<SrunRandomLoginBatchResult> =
             response.json().await.map_err(OtMonError::SrunRequest)?;
 
         if status.is_success() != envelope.success {
             return Err(OtMonError::SrunProtocol(format!(
-                "{path} 的 HTTP 状态 {status} 与 success={} 不一致",
+                "{RANDOM_LOGIN_PATH} 的 HTTP 状态 {status} 与 success={} 不一致",
                 envelope.success
             )));
         }
 
-        Ok(envelope)
+        response_data(envelope, count)
     }
 }
 
-fn response_data<T>(response: SrunApiResponse<T>, operation: &str) -> Result<Option<T>> {
-    let SrunApiResponse {
-        success,
-        data,
-        error,
-    } = response;
-
-    match (success, data, error) {
-        (true, data, None) => Ok(data),
+fn response_data(
+    response: SrunApiResponse<SrunRandomLoginBatchResult>,
+    count: u32,
+) -> Result<SrunRandomLoginBatchResult> {
+    let operation = || format!("login/random count={count}");
+    match (response.success, response.data, response.error) {
+        (true, Some(data), None) => Ok(data),
+        (true, None, None) => Err(OtMonError::SrunProtocol(format!(
+            "{RANDOM_LOGIN_PATH} 响应成功但没有批次数据"
+        ))),
         (true, _, Some(error)) => Err(OtMonError::SrunProtocol(format!(
             "成功响应不应包含 error: {error}"
         ))),
@@ -159,11 +144,11 @@ fn response_data<T>(response: SrunApiResponse<T>, operation: &str) -> Result<Opt
             "失败响应不应包含 data".to_string(),
         )),
         (false, None, Some(error)) => Err(OtMonError::SrunRejected {
-            operation: operation.to_string(),
+            operation: operation(),
             error,
         }),
         (false, None, None) => Err(OtMonError::SrunOperationFailed {
-            operation: operation.to_string(),
+            operation: operation(),
             message: "响应失败但未提供错误信息".to_string(),
         }),
     }

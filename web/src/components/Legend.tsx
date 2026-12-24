@@ -8,7 +8,7 @@ export default function Legend({
   items,
   className,
 }: {
-  items: readonly { label: string; kind: LegendKind }[];
+  items: readonly { label: string; tone: LegendKind }[];
   className?: string;
 }) {
   return (
@@ -19,7 +19,7 @@ export default function Legend({
         <span key={item.label} className={styles.legendItem}>
           <span
             className={styles.key}
-            data-kind={item.kind}
+            data-kind={item.tone}
             aria-hidden="true"
           />
           {item.label}

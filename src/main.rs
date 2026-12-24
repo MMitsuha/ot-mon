@@ -37,36 +37,30 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| PathBuf::from("config.toml"));
     let config = Config::load(&config_path)?;
 
-    // 初始化日志
+    let monitor = &config.monitor;
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new(&config.monitor.log_level)),
+                .unwrap_or_else(|_| EnvFilter::new(&monitor.log_level)),
         )
         .init();
 
     tracing::info!(
         devices = config.devices.len(),
-        poll_interval = config.monitor.poll_interval_secs,
-        daily_scheduler_enabled = config.monitor.daily_relogin_time.is_some(),
-        daily_time = %config
-            .monitor
-            .daily_relogin_time
-            .as_deref()
-            .unwrap_or("disabled"),
+        poll_interval = monitor.poll_interval_secs,
+        daily_scheduler_enabled = monitor.daily_relogin_time.is_some(),
+        daily_time = %monitor.daily_relogin_time.as_deref().unwrap_or("disabled"),
         "ℹ️ ot-mon 启动"
     );
-    if config.monitor.probe.enabled {
+    if monitor.probe.enabled {
         tracing::info!(
-            slow_window = %format_duration(std::time::Duration::from_secs(
-                config.monitor.dead_line_low_speed_secs
-            )),
+            slow_window = %format_duration(Duration::from_secs(monitor.dead_line_low_speed_secs)),
             "ℹ️ 低速线路出网探测已启用"
         );
     } else {
         tracing::info!("ℹ️ 未启用出网探测，持续低速线路不会被自动判定为重拨");
     }
-    match CooldownPolicy::from_config(&config.monitor) {
+    match CooldownPolicy::from_config(monitor) {
         Some(policy) => tracing::info!(
             limit = policy.limit,
             window = %format_duration(policy.window),

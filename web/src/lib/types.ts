@@ -1,38 +1,3 @@
-export interface DialStatusDoc {
-  tag: string;
-  status: string;
-  username: string;
-  ipaddr: string;
-  macaddr: string;
-  nic: string;
-  lineid: number;
-  downspeed: number;
-  upspeed: number;
-  errcode: number;
-  errmsg: string;
-  proto: string;
-}
-
-export interface PppoeStatusDoc {
-  device_ip: string;
-  device_name: string;
-  /** Monitor-only device; missing on samples written before the field existed. */
-  dry?: boolean;
-  timestamp: Date;
-  connectedline: number;
-  totalline: number;
-  multidial: DialStatusDoc[];
-}
-
-/** A configured device, as the daemon last started with it. */
-export interface DeviceDoc {
-  device_ip: string;
-  device_name: string;
-  dry: boolean;
-  disable: boolean;
-  updated_at: Date;
-}
-
 export interface SpeedDataPoint {
   timestamp: string;
   totalDownSpeed: number;

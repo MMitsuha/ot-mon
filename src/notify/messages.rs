@@ -23,13 +23,10 @@ pub fn render(message: &NotifyMessage) -> String {
             cooldown_remaining,
         } => format_disconnect(device_name, lines, *cooldown_remaining),
         NotifyMessage::ReloginComplete { summary } => format_relogin_summary(summary),
-        NotifyMessage::ManualReloginComplete { summaries, .. } => {
-            if summaries.len() == 1 {
-                format_relogin_summary(&summaries[0])
-            } else {
-                format_manual_complete(summaries)
-            }
-        }
+        NotifyMessage::ManualReloginComplete { summaries, .. } => match summaries.as_slice() {
+            [summary] => format_relogin_summary(summary),
+            _ => format_manual_complete(summaries),
+        },
         NotifyMessage::DailyReloginStart => "🔄 <b>每日定时重拨开始</b>".to_string(),
         NotifyMessage::DailyReloginComplete { summaries } => {
             format_batch_relogin_complete("每日重拨完成", summaries)
@@ -239,35 +236,19 @@ fn format_device_recovered(device_name: &str, outage: Duration) -> String {
 /// Render a duration as `5s` / `2m30s` / `1h5m` / `1d2h` etc.
 /// Shows the two most significant units; sub-second values round up to `1s`.
 pub fn format_duration(d: Duration) -> String {
-    let total = d.as_secs();
-    if total == 0 {
-        return "1s".to_string();
-    }
+    let total = d.as_secs().max(1);
     let days = total / 86_400;
-    let hours = (total % 86_400) / 3_600;
-    let minutes = (total % 3_600) / 60;
+    let hours = total / 3_600 % 24;
+    let minutes = total / 60 % 60;
     let seconds = total % 60;
-
-    if days > 0 {
-        if hours > 0 {
-            format!("{days}d{hours}h")
-        } else {
-            format!("{days}d")
-        }
-    } else if hours > 0 {
-        if minutes > 0 {
-            format!("{hours}h{minutes}m")
-        } else {
-            format!("{hours}h")
-        }
-    } else if minutes > 0 {
-        if seconds > 0 {
-            format!("{minutes}m{seconds}s")
-        } else {
-            format!("{minutes}m")
-        }
-    } else {
-        format!("{seconds}s")
+    match (days, hours, minutes, seconds) {
+        (0, 0, 0, s) => format!("{s}s"),
+        (0, 0, m, 0) => format!("{m}m"),
+        (0, 0, m, s) => format!("{m}m{s}s"),
+        (0, h, 0, _) => format!("{h}h"),
+        (0, h, m, _) => format!("{h}h{m}m"),
+        (d, 0, _, _) => format!("{d}d"),
+        (d, h, _, _) => format!("{d}d{h}h"),
     }
 }
 
@@ -462,12 +443,8 @@ fn push_device_status(msg: &mut String, name: &str, status: &PppoeStatusResponse
         msg.push_str(&format!(" · {}", lines.speeds()));
     }
 
-    let down: Vec<&DialStatus> = status
-        .multidial
-        .iter()
-        .filter(|line| !line.is_connected())
-        .collect();
-    for line in down.iter().take(STATUS_DOWN_LINES_SHOWN) {
+    let down = status.multidial.iter().filter(|line| !line.is_connected());
+    for line in down.take(STATUS_DOWN_LINES_SHOWN) {
         msg.push_str(&format!("\n  🔴 {} 断线", escape_html(&line.line_key())));
         // "disconnected" is what 断线 already says; other states add detail.
         if !line.status.is_empty() && line.status != "disconnected" {
@@ -477,10 +454,11 @@ fn push_device_status(msg: &mut String, name: &str, status: &PppoeStatusResponse
             msg.push_str(&format!(" <code>{}</code>", escape_html(&line.macaddr)));
         }
     }
-    if down.len() > STATUS_DOWN_LINES_SHOWN {
+    let offline = lines.total - lines.online;
+    if offline > STATUS_DOWN_LINES_SHOWN {
         msg.push_str(&format!(
             "\n  … 另有 {} 条断线",
-            down.len() - STATUS_DOWN_LINES_SHOWN
+            offline - STATUS_DOWN_LINES_SHOWN
         ));
     }
 }
@@ -539,12 +517,14 @@ fn fit_telegram_limit(text: String) -> String {
         return text;
     }
 
-    let budget = TELEGRAM_TEXT_LIMIT - length(NOTE);
+    let mut remaining = TELEGRAM_TEXT_LIMIT - length(NOTE);
     let mut kept = String::new();
     for line in text.lines() {
-        if length(&kept) + length(line) + 1 > budget {
+        let cost = length(line) + 1;
+        if cost > remaining {
             break;
         }
+        remaining -= cost;
         kept.push_str(line);
         kept.push('\n');
     }

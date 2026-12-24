@@ -128,6 +128,10 @@ pub struct TelegramConfig {
     pub chat_id: String,
 }
 
+fn is_blank_or_padded(value: &str) -> bool {
+    value.is_empty() || value != value.trim()
+}
+
 impl TelegramConfig {
     pub fn parsed_chat_id(&self) -> Result<i64> {
         let chat_id = self
@@ -141,7 +145,7 @@ impl TelegramConfig {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.bot_token.trim().is_empty() || self.bot_token != self.bot_token.trim() {
+        if is_blank_or_padded(&self.bot_token) {
             anyhow::bail!("telegram.bot_token 不能为空或包含首尾空白");
         }
         self.parsed_chat_id()?;
@@ -211,8 +215,7 @@ impl Config {
         self.monitor.validate()?;
         self.srun.validate()?;
         validate_devices(&self.devices)?;
-        self.telegram.validate()?;
-        Ok(())
+        self.telegram.validate()
     }
 }
 
@@ -250,7 +253,7 @@ impl ProbeConfig {
         if !self.enabled {
             return Ok(());
         }
-        if self.username.trim().is_empty() || self.username != self.username.trim() {
+        if is_blank_or_padded(&self.username) {
             anyhow::bail!("monitor.probe.username 启用探测后不能为空或包含首尾空白");
         }
         if self.password.is_empty() {
@@ -287,11 +290,7 @@ impl SrunConfig {
         }
 
         let interface = &self.parent_interface;
-        if interface.is_empty()
-            || interface != interface.trim()
-            || interface.len() > 15
-            || interface.contains('\0')
-        {
+        if is_blank_or_padded(interface) || interface.len() > 15 || interface.contains('\0') {
             anyhow::bail!("srun.parent_interface 不是有效的 Linux 接口名");
         }
         if let Some(api_key) = self.api_key.as_deref() {
@@ -318,7 +317,7 @@ fn validate_devices(devices: &[DeviceConfig]) -> Result<()> {
     let mut device_names = HashSet::with_capacity(devices.len());
     let mut device_ips = HashSet::with_capacity(devices.len());
     for (index, device) in devices.iter().enumerate() {
-        if device.name.trim().is_empty() || device.name != device.name.trim() {
+        if is_blank_or_padded(&device.name) {
             anyhow::bail!("devices[{index}].name 不能为空或包含首尾空白");
         }
         if device.ip.parse::<Ipv4Addr>().is_err() {

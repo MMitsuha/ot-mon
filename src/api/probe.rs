@@ -47,6 +47,8 @@ impl fmt::Display for NoPublicIp {
 /// 一条待探测的线路。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeTarget {
+    /// 结果按输入顺序返回，保留线路标识以便对应回原线路。
+    pub key: String,
     /// `macvlan4vrN` 之类的线路接口名; 为空时由设备按 `ipaddr` 查找。
     pub interface: String,
     pub ipaddr: String,
@@ -55,6 +57,7 @@ pub struct ProbeTarget {
 impl From<&DialStatus> for ProbeTarget {
     fn from(line: &DialStatus) -> Self {
         Self {
+            key: line.line_key(),
             interface: if line.practicnic.is_empty() {
                 line.logicnic.clone()
             } else {
@@ -245,7 +248,7 @@ impl client::Handler for AcceptAnyHostKey {
     }
 }
 
-fn parse_results(output: &str, expected: usize) -> Result<Vec<Option<ProbeOutcome>>, ProbeError> {
+fn parse_results(output: &str, expected: usize) -> Result<ProbeResults, ProbeError> {
     let mut results = vec![None; expected];
     for line in output.lines() {
         let mut fields = line.split('\t');
@@ -260,19 +263,18 @@ fn parse_results(output: &str, expected: usize) -> Result<Vec<Option<ProbeOutcom
         }
         let status = fields.next().unwrap_or_default();
         let detail = fields.next().unwrap_or_default().trim();
-        let outcome = if status == "OK" {
-            match detail.parse::<Ipv4Addr>() {
-                Ok(_) => ProbeOutcome::PublicIp(detail.to_string()),
-                Err(_) => continue,
+        let outcome = match status {
+            "OK" if detail.parse::<Ipv4Addr>().is_ok() => {
+                ProbeOutcome::PublicIp(detail.to_string())
             }
-        } else if status == "NOADDR" {
-            ProbeOutcome::NoPublicIp(NoPublicIp::MissingAddress)
-        } else if status == "NONET" {
-            ProbeOutcome::NoPublicIp(NoPublicIp::Unreachable)
-        } else if let Some(code) = status.strip_prefix("NOECHO:") {
-            ProbeOutcome::NoPublicIp(NoPublicIp::NoEcho(code.to_string()))
-        } else {
-            continue;
+            "NOADDR" => ProbeOutcome::NoPublicIp(NoPublicIp::MissingAddress),
+            "NONET" => ProbeOutcome::NoPublicIp(NoPublicIp::Unreachable),
+            _ => {
+                let Some(code) = status.strip_prefix("NOECHO:") else {
+                    continue;
+                };
+                ProbeOutcome::NoPublicIp(NoPublicIp::NoEcho(code.to_string()))
+            }
         };
         results[index] = Some(outcome);
     }
@@ -388,10 +390,12 @@ mod tests {
     fn script_embeds_targets_and_shell_quotes_them() {
         let targets = [
             ProbeTarget {
+                key: "wan1".to_string(),
                 interface: "macvlan4vr0".to_string(),
                 ipaddr: "10.150.53.153".to_string(),
             },
             ProbeTarget {
+                key: "wan2".to_string(),
                 interface: String::new(),
                 ipaddr: "10.150.107.166".to_string(),
             },

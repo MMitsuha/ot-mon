@@ -14,37 +14,20 @@ export const PPPOE_STATUS_COLLECTION = "pppoe_status";
 export const HARDWARE_STATUS_COLLECTION = "hardware_status";
 export const RELOGIN_EVENTS_COLLECTION = "relogin_events";
 
-let clientPromise: Promise<MongoClient> | undefined;
+// Keep the connection across development reloads and module-local otherwise.
+type ClientCache = { _mongoClientPromise?: Promise<MongoClient> };
+const cache: ClientCache =
+  process.env.NODE_ENV === "development" ? (globalThis as ClientCache) : {};
 
-declare global {
-  var _mongoClientPromise: Promise<MongoClient> | undefined;
-}
-
-function getClientPromise(): Promise<MongoClient> {
-  if (process.env.NODE_ENV === "development") {
-    globalThis._mongoClientPromise ??= new MongoClient(uri).connect();
-    return globalThis._mongoClientPromise;
-  }
-
-  clientPromise ??= new MongoClient(uri).connect();
-  return clientPromise;
-}
-
-export async function getDb() {
-  const pendingClient = getClientPromise();
-
+async function getDb() {
+  const pending = (cache._mongoClientPromise ??= new MongoClient(uri).connect());
   try {
-    const client = await pendingClient;
+    const client = await pending;
     return client.db(dbName);
   } catch (error) {
-    // A rejected connection promise cannot recover by itself. Clear only the
-    // failed attempt so a later request can reconnect after MongoDB recovers.
-    if (process.env.NODE_ENV === "development") {
-      if (globalThis._mongoClientPromise === pendingClient) {
-        globalThis._mongoClientPromise = undefined;
-      }
-    } else if (clientPromise === pendingClient) {
-      clientPromise = undefined;
+    // A later request may already have started a new connection.
+    if (cache._mongoClientPromise === pending) {
+      cache._mongoClientPromise = undefined;
     }
     throw error;
   }

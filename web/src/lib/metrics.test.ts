@@ -11,6 +11,10 @@ describe("averageBy", () => {
     ).toBe(3);
   });
 
+  test("skips missing chart readings without counting them as zeros", () => {
+    expect(averageBy([undefined, 2, null, 4], (value) => value)).toBe(3);
+  });
+
   test("returns zero when no finite value exists", () => {
     expect(averageBy([Number.NaN], (value) => value)).toBe(0);
   });

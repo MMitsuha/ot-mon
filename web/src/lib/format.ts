@@ -11,37 +11,26 @@ export function formatSpeed(bytesPerSec: number, unit: SpeedUnit): string {
     return `${(bytesPerSec / kilo).toFixed(1)} Kbps`;
   }
   const megabytes = bytesPerSec / mega;
-  if (megabytes >= 1000) {
-    return `${(megabytes / 1024).toFixed(1)} GB/s`;
-  }
-  if (megabytes >= 1) {
-    return `${megabytes.toFixed(1)} MB/s`;
-  }
+  if (megabytes >= 1000) return `${(bytesPerSec / giga).toFixed(1)} GB/s`;
+  if (megabytes >= 1) return `${megabytes.toFixed(1)} MB/s`;
   return `${(bytesPerSec / kilo).toFixed(1)} KB/s`;
 }
 
+const [KIB, MIB, GIB] = SPEED_UNIT_SIZES.bytes;
+const TIB = GIB * 1024;
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes)) return "-";
-  if (bytes >= 1_099_511_627_776) {
-    return `${(bytes / 1_099_511_627_776).toFixed(1)} TB`;
-  }
-  if (bytes >= 1_073_741_824) {
-    return `${(bytes / 1_073_741_824).toFixed(1)} GB`;
-  }
-  if (bytes >= 1_048_576) {
-    return `${(bytes / 1_048_576).toFixed(1)} MB`;
-  }
-  return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes >= TIB) return `${(bytes / TIB).toFixed(1)} TB`;
+  if (bytes >= GIB) return `${(bytes / GIB).toFixed(1)} GB`;
+  if (bytes >= MIB) return `${(bytes / MIB).toFixed(1)} MB`;
+  return `${(bytes / KIB).toFixed(1)} KB`;
 }
 
 export function formatKbps(kbps: number): string {
   if (!Number.isFinite(kbps)) return "-";
-  if (kbps >= 1_048_576) {
-    return `${(kbps / 1_048_576).toFixed(1)} GB/s`;
-  }
-  if (kbps >= 1024) {
-    return `${(kbps / 1024).toFixed(1)} MB/s`;
-  }
+  if (kbps >= 1024 ** 2) return `${(kbps / 1024 ** 2).toFixed(1)} GB/s`;
+  if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`;
   return `${kbps.toFixed(0)} KB/s`;
 }
 
@@ -73,25 +62,30 @@ export function splitMetric(text: string): { value: string; unit: string } {
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
+const clock = (date: Date) =>
+  `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+const monthDay = (date: Date) =>
+  `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+
 /** Local time of day, e.g. "14:20". */
 export function formatClock(timestamp: number): string {
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return "-";
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return clock(date);
 }
 
 /** Local month and day, e.g. "10/09". */
 export function formatMonthDay(timestamp: number): string {
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return "-";
-  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+  return monthDay(date);
 }
 
 /** Local date and time of a sample or event, e.g. "10/09 14:20". */
 export function formatDateTime(timestamp: number): string {
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return "-";
-  return `${formatMonthDay(timestamp)} ${formatClock(timestamp)}`;
+  return `${monthDay(date)} ${clock(date)}`;
 }
 
 /** Time axis label: the time of day for ranges up to a day, otherwise the date. */

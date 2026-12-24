@@ -1,4 +1,5 @@
 use super::{send_html, send_text};
+use crate::config::{Config, DeviceConfig};
 use crate::context::AppContext;
 use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
 use crate::notify::events::NotifyMessage;
@@ -118,15 +119,12 @@ fn chat_is_authorized(chat: ChatId, allowed_chat: ChatId) -> bool {
 /// only once, and each shows any relogin cooldown left; disabled devices are
 /// listed without being queried.
 async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
-    let devices: Vec<_> = app.config.monitored_devices().collect();
-    let statuses = join_all(
-        devices
-            .iter()
-            .map(|device| app.device_client.get_pppoe_status(&device.ip)),
-    )
-    .await;
-    let report: Vec<_> = devices
-        .iter()
+    let devices = app.config.monitored_devices();
+    let statuses =
+        join_all(devices.map(|device| app.device_client.get_pppoe_status(&device.ip))).await;
+    let report: Vec<_> = app
+        .config
+        .monitored_devices()
         .zip(statuses)
         .map(|(device, status)| StatusRow {
             name: &device.name,
@@ -162,49 +160,49 @@ async fn handle_relogin(
     device_name: &str,
 ) {
     let app = &state.app;
-    let device_name = device_name.trim();
-
-    if device_name.is_empty() {
-        let start = send_text(bot, chat, start_message(scope, None)).await;
-        let summaries = relogin::relogin_fleet(app, scope, ReloginTrigger::Manual).await;
-        state
-            .notifier
-            .send(NotifyMessage::ManualReloginComplete { summaries, start });
-        return;
-    }
-
-    if app
-        .config
-        .devices
-        .iter()
-        .any(|device| device.disable && device.name == device_name)
-    {
-        let reply = format!("⏸️ 设备 \"{device_name}\" 已禁用 (disable)，不支持手动重拨");
-        send_text(bot, chat, reply).await;
-        return;
-    }
-
-    let Some(device) = app
-        .config
-        .relogin_devices()
-        .find(|device| device.name == device_name)
-    else {
-        let names: Vec<_> = app
-            .config
-            .relogin_devices()
-            .map(|device| device.name.as_str())
-            .collect();
-        let reply = format!("未找到设备 \"{device_name}\"，可用: {}", names.join(", "));
-        send_text(bot, chat, reply).await;
-        return;
+    let device = match relogin_target(&app.config, device_name.trim()) {
+        Ok(device) => device,
+        Err(reply) => {
+            send_text(bot, chat, reply).await;
+            return;
+        }
     };
 
-    let start = send_text(bot, chat, start_message(scope, Some(&device.name))).await;
-    let summary = relogin::relogin_device(app, device, scope, ReloginTrigger::Manual).await;
-    state.notifier.send(NotifyMessage::ManualReloginComplete {
-        summaries: vec![summary],
-        start,
-    });
+    let start = send_text(
+        bot,
+        chat,
+        start_message(scope, device.map(|d| d.name.as_str())),
+    )
+    .await;
+    let summaries = match device {
+        Some(device) => {
+            vec![relogin::relogin_device(app, device, scope, ReloginTrigger::Manual).await]
+        }
+        None => relogin::relogin_fleet(app, scope, ReloginTrigger::Manual).await,
+    };
+    state
+        .notifier
+        .send(NotifyMessage::ManualReloginComplete { summaries, start });
+}
+
+/// An empty name targets the fleet. A named device must allow relogins.
+fn relogin_target<'a>(config: &'a Config, name: &str) -> Result<Option<&'a DeviceConfig>, String> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    match config.devices.iter().find(|device| device.name == name) {
+        Some(device) if device.disable => Err(format!(
+            "⏸️ 设备 \"{name}\" 已禁用 (disable)，不支持手动重拨"
+        )),
+        Some(device) if !device.dry => Ok(Some(device)),
+        _ => {
+            let names: Vec<_> = config
+                .relogin_devices()
+                .map(|device| device.name.as_str())
+                .collect();
+            Err(format!("未找到设备 \"{name}\"，可用: {}", names.join(", ")))
+        }
+    }
 }
 
 fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {

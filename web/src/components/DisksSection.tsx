@@ -1,26 +1,13 @@
 import {
   DISK_CHARTS,
-  type DiskChart,
   type DiskSeriesKey,
+  type DiskView,
 } from "@/lib/disk-charts";
 import Legend from "./Legend";
 import Meter from "./Meter";
 import TimeChart from "./TimeChart";
 import section from "./Section.module.css";
 import styles from "./DisksSection.module.css";
-
-export interface DiskView {
-  sn: string;
-  /** "SSD", "HDD", or empty when the device does not say. */
-  type: string;
-  /** e.g. "2.7 TB of 4.0 TB" */
-  capacity: string;
-  percent: number;
-  /** Range averages: read/write throughput, waits, service time, utilization. */
-  metrics: readonly { label: string; value: string }[];
-  /** One chart per unit that has a shown series, in `DISK_CHARTS` order. */
-  charts: readonly DiskChart[];
-}
 
 interface DisksSectionProps {
   /** Undefined until the first response arrives. */
@@ -130,12 +117,7 @@ export default function DisksSection({
               <div key={chart.key} className={styles.chart}>
                 <div className={styles.chartHead}>
                   <span className={styles.label}>{chart.title}</span>
-                  <Legend
-                    items={chart.model.series.map((series) => ({
-                      label: series.label,
-                      kind: series.tone,
-                    }))}
-                  />
+                  <Legend items={chart.model.series} />
                 </div>
                 <TimeChart
                   model={chart.model}

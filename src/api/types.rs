@@ -2,128 +2,74 @@ use serde::{Deserialize, Serialize};
 
 // ---- 设备 PPPoE 状态响应 ----
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PppoeStatusResponse {
-    #[serde(default)]
     pub platform: String,
-    #[serde(default)]
     pub version: String,
-    #[serde(default)]
     pub sn: String,
-    #[serde(default)]
     pub forwarding: bool,
-    #[serde(default)]
     pub runmode: String,
-    #[serde(default)]
     pub errcode: i32,
-    #[serde(default)]
     pub totalline: i32,
-    #[serde(default)]
     pub convergeline: i32,
-    #[serde(default)]
     pub connectedline: i32,
-    #[serde(default)]
     pub errmsg: String,
     /// 设备错误信封字段。鉴权失败等情况下该接口返回
     /// `{"code":10016,"message":"登录过期，请重新登录"}`,正常状态响应不含 code/message。
     /// code 为 `Some(非0)` 表示这是错误响应而非真实状态,不能当成"空的成功响应"入库。
-    #[serde(default)]
     pub code: Option<i32>,
-    #[serde(default)]
     pub message: String,
-    #[serde(default)]
     pub ipv6: String,
-    #[serde(default)]
     pub recordtime: i64,
-    #[serde(default)]
     pub redialtime: String,
-    #[serde(default)]
     pub multidial: Vec<DialStatus>,
-    #[serde(default)]
     pub trafficmode: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DialStatus {
-    #[serde(default)]
     pub tag: String,
-    #[serde(default)]
     pub proto: String,
-    #[serde(default)]
     pub username: String,
-    #[serde(default)]
     pub vlanid: i32,
-    #[serde(default)]
     pub bandwidth: i32,
-    #[serde(default)]
     pub dialnumber: i32,
-    #[serde(default)]
     pub nic: String,
-    #[serde(default)]
     pub macaddr: String,
-    #[serde(default)]
     pub macconf: String,
-    #[serde(default)]
     pub ipaddr: String,
-    #[serde(default)]
     pub netmask: String,
-    #[serde(default)]
     pub gateway: String,
-    #[serde(default)]
     pub disable: bool,
-    #[serde(default)]
     pub dns1: String,
-    #[serde(default)]
     pub dns2: String,
-    #[serde(default)]
     pub status: String,
-    #[serde(default)]
     pub statustime: i64,
-    #[serde(default)]
     pub errcode: i32,
-    #[serde(default)]
     pub errmsg: String,
     /// 设备上报的实时上行速率 (字节/秒)。用 `Option` 区分"没上报"和"上报 0"，
     /// 没上报的固件不能触发低速探测。
-    #[serde(default)]
     pub upspeed: Option<i64>,
-    #[serde(default)]
     pub downspeed: i64,
-    #[serde(default)]
     pub sentbytes: String,
-    #[serde(default)]
     pub recvbytes: String,
-    #[serde(default)]
     pub logicnic: String,
-    #[serde(default)]
     pub practicnic: String,
-    #[serde(default)]
     pub updatetime: i64,
-    #[serde(default)]
     pub lineid: i32,
-    #[serde(default)]
     pub magicid: i32,
-    #[serde(default)]
     pub netcfg: bool,
-    #[serde(default)]
     pub kepthost: bool,
-    #[serde(default)]
     pub staticipv6: bool,
-    #[serde(default)]
     pub netns: String,
-    #[serde(default)]
     pub maxinterval: i32,
-    #[serde(default)]
     pub bandlimit: i64,
-    #[serde(default)]
     pub qinq: String,
-    #[serde(default)]
     pub mtu: i32,
-    #[serde(default)]
     pub modifiedtime: String,
-    #[serde(default)]
     pub acname: String,
-    #[serde(default)]
     pub servicename: String,
 }
 
@@ -206,11 +152,11 @@ pub struct SrunLoginData {
 // ---- Srun Random Login ----
 
 #[derive(Debug, Serialize)]
-pub struct SrunRandomLoginRequest {
-    pub parent_interface: String,
+pub struct SrunRandomLoginRequest<'a> {
+    pub parent_interface: &'a str,
     pub count: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub userinfo_path: Option<String>,
+    pub userinfo_path: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -244,7 +190,7 @@ pub struct SrunRandomLoginResult {
 //   * 无修改保存                         -> 全部条目用 Full (= text1.json,本程序不主动产生)
 
 /// 精简条目: 仅 vlanid / nic / macaddr / qinq, 字段顺序需与设备协议一致
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct NetworkLineMinimal {
     pub vlanid: i32,
     pub nic: String,
@@ -264,7 +210,7 @@ impl NetworkLineMinimal {
 }
 
 /// 一条线路条目: 精简或完整
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum NetworkLineEntry {
     Minimal(NetworkLineMinimal),
@@ -283,69 +229,39 @@ impl From<NetworkLineConfig> for NetworkLineEntry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct NetworkLineConfig {
-    #[serde(default)]
     pub tag: String,
-    #[serde(default)]
     pub proto: String,
-    #[serde(default)]
     pub username: String,
-    #[serde(default)]
     pub password: String,
-    #[serde(default)]
     pub acname: String,
-    #[serde(default)]
     pub servicename: String,
-    #[serde(default)]
     pub vlanid: i32,
-    #[serde(default)]
     pub qinq: String,
-    #[serde(default)]
     pub bandwidth: i32,
-    #[serde(default)]
     pub bandlimit: i64,
-    #[serde(default)]
     pub maxinterval: i32,
-    #[serde(default)]
     pub dialnumber: i32,
     pub nic: String,
     pub macaddr: String,
-    #[serde(default)]
     pub ipaddr: String,
-    #[serde(default)]
     pub netmask: String,
-    #[serde(default)]
     pub gateway: String,
-    #[serde(default)]
     pub dns1: String,
-    #[serde(default)]
     pub dns2: String,
-    #[serde(default)]
     pub ipaddr6: String,
-    #[serde(default)]
     pub gateway6: String,
-    #[serde(default)]
     pub prefixlen6: i32,
-    #[serde(default)]
     pub disable: bool,
-    #[serde(default)]
     pub delaytime: i32,
-    #[serde(default)]
     pub nodelay: bool,
-    #[serde(default)]
     pub portid: i32,
-    #[serde(default)]
     pub remotevtep: String,
-    #[serde(default)]
     pub vtepipaddr: String,
-    #[serde(default)]
     pub vtepnetmask: String,
-    #[serde(default)]
     pub vni: i32,
-    #[serde(default)]
     pub vport: i32,
-    #[serde(default)]
     pub modifiedtime: String,
 }
 
@@ -353,147 +269,101 @@ impl NetworkLineConfig {
     /// 从现有 DialStatus 构建保持原貌的完整条目 (用于 relogin_disconnected 中未变动的线路)
     pub fn from_dial_status(d: &DialStatus) -> Self {
         Self {
-            tag: String::new(),
             proto: d.proto.clone(),
             username: d.username.clone(),
-            password: String::new(),
             acname: d.acname.clone(),
             servicename: d.servicename.clone(),
             vlanid: d.vlanid,
             qinq: d.qinq.clone(),
             bandwidth: d.bandwidth,
             bandlimit: d.bandlimit,
-            maxinterval: 0,
             dialnumber: d.dialnumber,
             nic: d.nic.clone(),
             macaddr: d.macaddr.clone(),
-            ipaddr: String::new(),
-            netmask: String::new(),
-            gateway: String::new(),
-            dns1: String::new(),
-            dns2: String::new(),
-            ipaddr6: String::new(),
-            gateway6: String::new(),
-            prefixlen6: 0,
             disable: d.disable,
-            delaytime: 0,
-            nodelay: false,
-            portid: 0,
-            remotevtep: String::new(),
-            vtepipaddr: String::new(),
-            vtepnetmask: String::new(),
-            vni: 0,
-            vport: 0,
             modifiedtime: d.modifiedtime.clone(),
+            // 其余字段按设备协议清空，包括 tag、地址和 maxinterval。
+            ..Self::default()
         }
     }
 }
 
 // ---- 设备登录信息响应 (/v1.0/login_info) ----
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct LoginInfoResponse {
-    #[serde(default)]
     pub code: i32,
-    #[serde(default)]
     pub message: String,
     pub result: Option<LoginInfoResult>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct LoginInfoResult {
-    #[serde(default)]
     pub sn: String,
 }
 
 // ---- 设备硬件状态响应 (/v1.0/devices/status) ----
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HardwareStatusResponse {
     /// 设备错误信封字段。正常硬件状态响应不含 `code` / `message`。
-    #[serde(default)]
     pub code: Option<i32>,
-    #[serde(default)]
     pub message: String,
-    #[serde(default)]
     pub nowtime: i64,
-    #[serde(default)]
     pub cpu: Vec<CpuInfo>,
-    #[serde(default)]
     pub mem: Vec<MemInfo>,
-    #[serde(default)]
     pub disk: Option<DiskData>,
-    #[serde(default)]
     pub io: Vec<serde_json::Value>,
-    #[serde(default)]
     pub network: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CpuInfo {
-    #[serde(default)]
     pub modelname: String,
-    #[serde(default)]
     pub mhz: String,
-    #[serde(default)]
     pub cores: i32,
-    #[serde(default)]
     pub load1: String,
-    #[serde(default)]
     pub load5: String,
-    #[serde(default)]
     pub load15: String,
-    #[serde(default)]
     pub usage: String,
-    #[serde(default)]
     pub iowait: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MemInfo {
-    #[serde(default)]
     pub total: u64,
-    #[serde(default)]
     pub free: u64,
-    #[serde(default)]
     pub available: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiskData {
-    #[serde(default)]
     pub disk_info: Vec<DiskInfo>,
-    #[serde(default)]
     pub timestamp: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiskInfo {
-    #[serde(default)]
     pub name: String,
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type")]
     pub disk_type: String,
-    #[serde(default)]
     pub raw_type: String,
-    #[serde(default)]
     pub rand_read_iops: u64,
-    #[serde(default)]
     pub rand_write_iops: u64,
-    #[serde(default)]
     pub system_disk: bool,
-    #[serde(default)]
     pub disk_status: i32,
-    #[serde(default)]
     pub rand_read_bw: u64,
-    #[serde(default)]
     pub rand_write_bw: u64,
-    #[serde(default)]
     pub total: u64,
-    #[serde(default)]
     pub used: u64,
-    #[serde(default)]
     pub sn: String,
-    #[serde(default)]
     pub err_msg: String,
 }
 
@@ -514,6 +384,21 @@ mod tests {
         DialStatus, NetworkLineConfig, NetworkLineEntry, NetworkLineMinimal, SrunApiResponse,
         SrunRandomLoginBatchResult,
     };
+
+    #[test]
+    fn sparse_status_responses_preserve_missing_speeds_and_disk_types() {
+        let pppoe: super::PppoeStatusResponse =
+            serde_json::from_str(r#"{"multidial":[{},{"upspeed":0}]}"#).unwrap();
+        assert_eq!(pppoe.multidial[0].upspeed, None);
+        assert_eq!(pppoe.multidial[1].upspeed, Some(0));
+
+        let hardware: super::HardwareStatusResponse =
+            serde_json::from_str(r#"{"disk":{"disk_info":[{"type":"ssd"}]}}"#).unwrap();
+        let disk = hardware.disk.unwrap();
+        assert_eq!(disk.disk_info[0].disk_type, "ssd");
+        assert_eq!(disk.disk_info[0].used, 0);
+        assert!(serde_json::from_str::<super::HardwareStatusResponse>(r#"{"cpu":null}"#).is_err());
+    }
 
     #[test]
     fn network_entries_serialize_in_device_field_order() {

@@ -423,18 +423,14 @@ const HARDWARE_BUCKET_FIELDS = {
 };
 
 function hardwareProjection(): Document {
+  const memUsed = { $subtract: ["$memTotal", "$memFree"] };
   return {
     _id: 0,
     timestamp: isoTimestamp("$_id"),
     cpuUsage: { $round: ["$cpuUsage", 1] },
     memTotal: 1,
-    memUsed: {
-      $round: [{ $subtract: ["$memTotal", "$memFree"] }, 0],
-    },
-    memUsedPercent: roundedPercent(
-      { $subtract: ["$memTotal", "$memFree"] },
-      "$memTotal",
-    ),
+    memUsed: { $round: [memUsed, 0] },
+    memUsedPercent: roundedPercent(memUsed, "$memTotal"),
     diskTotal: 1,
     diskUsed: 1,
     diskUsedPercent: roundedPercent("$diskUsed", "$diskTotal"),
@@ -473,6 +469,7 @@ export function disksPipeline(query: HistoryQuery): Document[] {
     svctm: io("svctm"),
     util: io("util"),
   };
+  const ioDevices = objectToArrayOrEmpty({ $arrayElemAt: ["$io", 0] });
   const base = [
     ...historyStages(query),
     // Expand per-disk
@@ -485,9 +482,7 @@ export function disksPipeline(query: HistoryQuery): Document[] {
           $arrayElemAt: [
             {
               $filter: {
-                input: objectToArrayOrEmpty({
-                  $arrayElemAt: ["$io", 0],
-                }),
+                input: ioDevices,
                 as: "kv",
                 cond: { $eq: ["$$kv.v.sn", "$disk.disk_info.sn"] },
               },
@@ -510,7 +505,13 @@ export function disksPipeline(query: HistoryQuery): Document[] {
     util: { $round: ["$util", 1] },
   };
 
+  // Both views retain the last capacity and the complete ordered point set.
+  const series = {
+    total: { $last: "$total" },
+    data: { $push: "$$ROOT" },
+  };
   if (query.deviceIp === ALL_DEVICES) {
+    const sn = { $literal: "All disks" };
     return [
       ...base,
       ...fleetBucketStages(
@@ -519,41 +520,20 @@ export function disksPipeline(query: HistoryQuery): Document[] {
         bucketFields,
       ),
       {
-        $project: {
-          _id: 0,
-          timestamp: isoTimestamp("$_id"),
-          sn: { $literal: "All disks" },
-          ...metrics,
-        },
+        $project: { _id: 0, timestamp: isoTimestamp("$_id"), sn, ...metrics },
       },
+      { $group: { _id: null, ...series } },
       {
-        $group: {
-          _id: null,
-          total: { $last: "$total" },
-          data: { $push: "$$ROOT" },
-        },
-      },
-      {
-        $project: {
-          _id: 0,
-          sn: { $literal: "All disks" },
-          diskType: { $literal: "" },
-          total: 1,
-          data: 1,
-        },
+        $project: { _id: 0, sn, diskType: { $literal: "" }, total: 1, data: 1 },
       },
     ];
   }
 
   return [
     ...base,
-    // Group by time bucket + SN
     {
       $group: {
-        _id: {
-          bucket: minuteBucket(query.intervalMinutes),
-          sn: "$_diskSn",
-        },
+        _id: { bucket: minuteBucket(query.intervalMinutes), sn: "$_diskSn" },
         // The daemon stores DiskInfo::disk_type under its serde name, "type".
         diskType: { $last: "$disk.disk_info.type" },
         ...bucketFields,
@@ -569,25 +549,9 @@ export function disksPipeline(query: HistoryQuery): Document[] {
         ...metrics,
       },
     },
-    // Re-group by SN to produce one array per disk
-    {
-      $group: {
-        _id: "$sn",
-        diskType: { $last: "$diskType" },
-        total: { $last: "$total" },
-        data: { $push: "$$ROOT" },
-      },
-    },
+    { $group: { _id: "$sn", diskType: { $last: "$diskType" }, ...series } },
     { $sort: { _id: 1 } },
-    {
-      $project: {
-        _id: 0,
-        sn: "$_id",
-        diskType: 1,
-        total: 1,
-        data: 1,
-      },
-    },
+    { $project: { _id: 0, sn: "$_id", diskType: 1, total: 1, data: 1 } },
   ];
 }
 

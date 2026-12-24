@@ -197,6 +197,8 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
         );
   const y = (value: number) =>
     100 - Math.min(Math.max(value / top, 0), 1) * 100;
+  const plotX = (time: number) => round((x(time) * VIEW_WIDTH) / 100);
+  const plotY = (value: number) => round((y(value) * VIEW_HEIGHT) / 100);
 
   const series = spec.series.map((seriesSpec, index): ChartSeries => {
     let line = "";
@@ -210,18 +212,14 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
         const [[time, value]] = segment;
         segment.push([Math.min(time + bucketMs, end), value]);
       }
-      if (segment.length > 1) {
-        const points = segment.map(
-          ([time, value]) =>
-            `${round((x(time) * VIEW_WIDTH) / 100)} ${round((y(value) * VIEW_HEIGHT) / 100)}`,
-        );
-        const left = round((x(segment[0][0]) * VIEW_WIDTH) / 100);
-        const right = round(
-          (x(segment[segment.length - 1][0]) * VIEW_WIDTH) / 100,
-        );
-        line += `M${points.join("L")}`;
-        area += `M${left} ${VIEW_HEIGHT}L${points.join("L")}L${right} ${VIEW_HEIGHT}Z`;
-      }
+      if (segment.length === 0) return;
+      const path = segment
+        .map(([time, value]) => `${plotX(time)} ${plotY(value)}`)
+        .join("L");
+      const left = plotX(segment[0][0]);
+      const right = plotX(segment[segment.length - 1][0]);
+      line += `M${path}`;
+      area += `M${left} ${VIEW_HEIGHT}L${path}L${right} ${VIEW_HEIGHT}Z`;
       segment = [];
     };
 
@@ -249,14 +247,19 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
     };
   });
 
-  const gapRanges: [number, number][] = [];
-  if (first - start > gapMs) gapRanges.push([start, first]);
-  for (let index = 1; index < samples.length; index += 1) {
-    if (samples[index].time - samples[index - 1].time > gapMs) {
-      gapRanges.push([samples[index - 1].time, samples[index].time]);
+  const gaps: ChartGap[] = [];
+  function addGap(start: number, end: number) {
+    if (end - start > gapMs) {
+      const left = x(start);
+      gaps.push({ start, end, left, width: x(end) - left });
     }
   }
-  if (end - last > gapMs) gapRanges.push([last, end]);
+  let previous = start;
+  for (const sample of samples) {
+    addGap(previous, sample.time);
+    previous = sample.time;
+  }
+  addGap(previous, end);
 
   const formatTick = spec.formatTick ?? spec.format;
 
@@ -271,12 +274,7 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
       position: fraction * 100,
       label: formatAxisTime(start + fraction * (end - start), spec.hours),
     })),
-    gaps: gapRanges.map(([gapStart, gapEnd]) => ({
-      start: gapStart,
-      end: gapEnd,
-      left: x(gapStart),
-      width: x(gapEnd) - x(gapStart),
-    })),
+    gaps,
     averages: series.flatMap((item, index): ChartAverage[] => {
       if (item.average === null || item.average <= 0) return [];
       const position = y(item.average);

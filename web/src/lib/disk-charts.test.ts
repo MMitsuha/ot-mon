@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildDiskCharts,
+  buildDiskView,
   DEFAULT_DISK_SERIES,
   DISK_CHARTS,
   type DiskSeriesKey,
@@ -119,6 +120,32 @@ describe("buildDiskCharts", () => {
       "1s",
       "1.5s",
       "2s",
+    ]);
+  });
+});
+
+describe("buildDiskView", () => {
+  test("summarizes all IO even when hidden and uses the latest capacity", () => {
+    const data = [
+      samples({ rkbs: 0, used: 512 })[0],
+      samples({ rkbs: 2048, used: 1024, total: 4096 })[1],
+    ];
+    const disk = buildDiskView(
+      { sn: data[0].sn, diskType: "ssd", total: 0, data },
+      new Set(),
+      RANGE,
+    );
+    expect(disk.type).toBe("SSD");
+    expect(disk.capacity).toBe("1.0 KB of 4.0 KB");
+    expect(disk.percent).toBe(25);
+    expect(disk.charts).toEqual([]);
+    expect(disk.metrics).toEqual([
+      { label: "Read avg", value: "1.0 MB/s" },
+      { label: "Write avg", value: "512 KB/s" },
+      { label: "R await", value: "4.0ms" },
+      { label: "W await", value: "2.0ms" },
+      { label: "Svctm", value: "1.0ms" },
+      { label: "Util", value: "30.0%" },
     ]);
   });
 });

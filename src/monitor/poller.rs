@@ -80,34 +80,33 @@ impl DeviceState {
     /// bytes/s. A line that recovers, disappears or stops reporting its speed
     /// is dropped, so only a continuous low-speed stretch counts.
     fn record_upspeed(&mut self, lines: &[DialStatus], threshold: u64) {
-        let slow: HashMap<_, _> = lines
+        self.low_upspeed_since = lines
             .iter()
             .filter(|line| line.is_upspeed_low(threshold))
-            .map(|line| (line.line_key(), ()))
+            .map(|line| {
+                let key = line.line_key();
+                let since = self
+                    .low_upspeed_since
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(Instant::now);
+                (key, since)
+            })
             .collect();
-        self.low_upspeed_since
-            .retain(|line, _| slow.contains_key(line));
-        for line in slow.into_keys() {
-            self.low_upspeed_since
-                .entry(line)
-                .or_insert_with(Instant::now);
-        }
     }
 
-    /// Indices of lines that have stayed slow for at least `minimum` and can
-    /// be relogged.
-    fn probe_candidates(&self, lines: &[DialStatus], minimum: Duration) -> Vec<usize> {
+    /// Lines that have stayed slow long enough and can be relogged.
+    fn probe_candidates(&self, lines: &[DialStatus], minimum: Duration) -> Vec<ProbeTarget> {
         lines
             .iter()
-            .enumerate()
-            .filter(|(_, line)| {
+            .filter(|line| {
                 !line.macaddr.is_empty()
                     && self
                         .low_upspeed_since
                         .get(&line.line_key())
                         .is_some_and(|since| since.elapsed() >= minimum)
             })
-            .map(|(index, _)| index)
+            .map(ProbeTarget::from)
             .collect()
     }
 
@@ -124,13 +123,6 @@ impl DeviceState {
     /// Starts the streaks of freshly relogged lines over.
     fn reset_streaks(&mut self, lines: &HashSet<String>) {
         self.disconnect_streaks
-            .retain(|line, _| !lines.contains(line));
-    }
-
-    /// Restarts the slow-speed window of probed lines, so the next probe of
-    /// them waits another full window.
-    fn reset_low_upspeed(&mut self, lines: &HashSet<String>) {
-        self.low_upspeed_since
             .retain(|line, _| !lines.contains(line));
     }
 }
@@ -215,72 +207,50 @@ async fn poll_network_status(
     let mut over_threshold = state.record_lines(&status.multidial, threshold);
     state.record_upspeed(&status.multidial, monitor.dead_line_upspeed_bytes_per_sec);
 
-    // A connected line below the speed threshold may simply be idle. Only once
-    // it has stayed slow for the configured window does the poller SSH into
-    // the device to see whether the line can still obtain a public IP.
-    let mut probe_failures = HashMap::new();
-    let slow_window = Duration::from_secs(monitor.dead_line_low_speed_secs);
-    if !device.dry && app.outbound_probe.enabled() && state.may_probe(slow_window) {
-        let candidates = state.probe_candidates(&status.multidial, slow_window);
-        if !candidates.is_empty() {
-            state.last_probe_at = Some(Instant::now());
-            probe_slow_lines(
-                app,
-                device,
-                state,
-                &status.multidial,
-                &candidates,
-                &mut over_threshold,
-                &mut probe_failures,
-            )
-            .await;
-        }
-    }
-
-    if over_threshold.is_empty() || device.dry {
+    if device.dry {
         return;
     }
 
-    if let Some(remaining) = app.relogin_cooldown.remaining(&device.ip) {
-        // Nothing is relogged, so each line is reported only on the poll that
-        // takes it to the threshold. Its streak carries on: the first poll
-        // after the cooldown relogins the lines that are still down. A line
-        // the probe just confirmed has no public IP is reported once.
-        let reached: HashSet<String> = over_threshold
-            .into_iter()
-            .filter(|line| state.streak(line) == threshold || probe_failures.contains_key(line))
-            .collect();
-        if reached.is_empty() {
+    let probe_failures = probe_slow_lines(app, device, state, &status.multidial).await;
+    over_threshold.extend(probe_failures.keys().cloned());
+    if over_threshold.is_empty() {
+        return;
+    }
+
+    let cooldown_remaining = app.relogin_cooldown.remaining(&device.ip);
+    if let Some(remaining) = cooldown_remaining {
+        // Report each disconnect once during cooldown. Keep the streaks so
+        // lines still down when it ends are relogged on the first poll.
+        over_threshold
+            .retain(|line| state.streak(line) == threshold || probe_failures.contains_key(line));
+        if over_threshold.is_empty() {
             return;
         }
         tracing::warn!(
             device = %device.name,
-            lines = reached.len(),
+            lines = over_threshold.len(),
             threshold,
             remaining = %format_duration(remaining),
             "🔴 检测到线路断线，自动重拨冷却中，暂不重拨"
         );
-        notifier.send(NotifyMessage::LineDisconnected {
-            device_name: device.name.clone(),
-            lines: disconnected_lines(&status.multidial, &reached, state, &probe_failures),
-            cooldown_remaining: Some(remaining),
-        });
-        return;
+    } else {
+        tracing::warn!(
+            device = %device.name,
+            lines = over_threshold.len(),
+            threshold,
+            "🔴 检测到线路断线"
+        );
     }
-
-    tracing::warn!(
-        device = %device.name,
-        lines = over_threshold.len(),
-        threshold,
-        "🔴 检测到线路断线"
-    );
     notifier.send(NotifyMessage::LineDisconnected {
         device_name: device.name.clone(),
         lines: disconnected_lines(&status.multidial, &over_threshold, state, &probe_failures),
-        cooldown_remaining: None,
+        cooldown_remaining,
     });
+    if cooldown_remaining.is_some() {
+        return;
+    }
 
-    let no_public_ip: HashSet<String> = probe_failures.keys().cloned().collect();
+    let no_public_ip = probe_failures.into_keys().collect();
     let summary = relogin::relogin_device(
         app,
         device,
@@ -299,29 +269,28 @@ async fn poll_network_status(
     notifier.send(NotifyMessage::ReloginComplete { summary });
 }
 
-/// Probes the lines that stayed slow long enough and folds the result into
-/// this poll: confirmed no-public-IP lines become relogin candidates, while
-/// lines that still have a public IP are left alone even at a low speed.
-/// Every probed line's slow-speed window restarts, so the daemon does not
-/// connect to the device again for another window.
+/// A slow line may simply be idle. Only a confirmed missing public IP
+/// makes a connected line eligible for relogin.
 async fn probe_slow_lines(
     app: &AppContext,
     device: &DeviceConfig,
     state: &mut DeviceState,
     lines: &[DialStatus],
-    candidates: &[usize],
-    over_threshold: &mut HashSet<String>,
-    probe_failures: &mut HashMap<String, NoPublicIp>,
-) {
-    let targets: Vec<ProbeTarget> = candidates
-        .iter()
-        .map(|&index| ProbeTarget::from(&lines[index]))
-        .collect();
-    let keys: Vec<String> = candidates
-        .iter()
-        .map(|&index| lines[index].line_key())
-        .collect();
+) -> HashMap<String, NoPublicIp> {
+    let window = Duration::from_secs(app.config.monitor.dead_line_low_speed_secs);
+    if !app.outbound_probe.enabled() || !state.may_probe(window) {
+        return HashMap::new();
+    }
+    let targets = state.probe_candidates(lines, window);
+    if targets.is_empty() {
+        return HashMap::new();
+    }
 
+    // Even a failed probe restarts the window for every target.
+    state.last_probe_at = Some(Instant::now());
+    for target in &targets {
+        state.low_upspeed_since.remove(&target.key);
+    }
     tracing::info!(
         device = %device.name,
         lines = targets.len(),
@@ -336,12 +305,13 @@ async fn probe_slow_lines(
                 %error,
                 "⚠️ 出网探测失败，本轮不判定线路"
             );
-            state.reset_low_upspeed(&keys.into_iter().collect());
-            return;
+            return HashMap::new();
         }
     };
 
-    for (key, outcome) in keys.iter().zip(outcomes) {
+    let mut failures = HashMap::new();
+    for (target, outcome) in targets.into_iter().zip(outcomes) {
+        let key = target.key;
         match outcome {
             Some(ProbeOutcome::PublicIp(public_ip)) => tracing::info!(
                 device = %device.name,
@@ -356,8 +326,7 @@ async fn probe_slow_lines(
                     %reason,
                     "🔴 线路已连接但查不到公网 IP"
                 );
-                over_threshold.insert(key.clone());
-                probe_failures.insert(key.clone(), reason);
+                failures.insert(key, reason);
             }
             None => tracing::warn!(
                 device = %device.name,
@@ -366,7 +335,7 @@ async fn probe_slow_lines(
             ),
         }
     }
-    state.reset_low_upspeed(&keys.into_iter().collect());
+    failures
 }
 
 /// The lines named in `keys`, for a disconnect alert.
@@ -378,17 +347,16 @@ fn disconnected_lines(
 ) -> Vec<DisconnectedLine> {
     lines
         .iter()
-        .filter(|line| keys.contains(&line.line_key()))
-        .map(|line| {
+        .filter_map(|line| {
             let key = line.line_key();
-            DisconnectedLine {
+            keys.contains(&key).then(|| DisconnectedLine {
                 probe_failure: probe_failures.get(&key).cloned(),
+                consecutive_disconnects: state.streak(&key),
                 key,
                 macaddr: line.macaddr.clone(),
                 ipaddr: line.ipaddr.clone(),
                 status: line.status.clone(),
-                consecutive_disconnects: state.streak(&line.line_key()),
-            }
+            })
         })
         .collect()
 }
@@ -430,7 +398,7 @@ async fn poll_hardware_status(app: &AppContext, device: &DeviceConfig) {
 
 #[cfg(test)]
 mod tests {
-    use super::DeviceState;
+    use super::{DeviceState, ProbeTarget};
     use crate::api::types::DialStatus;
     use std::collections::HashSet;
     use std::time::{Duration, Instant};
@@ -521,7 +489,10 @@ mod tests {
         let slow = [speed_line("wan1", 500)];
 
         state.record_upspeed(&slow, DEAD);
-        assert_eq!(state.probe_candidates(&slow, Duration::ZERO), [0]);
+        assert_eq!(
+            state.probe_candidates(&slow, Duration::ZERO),
+            [ProbeTarget::from(&slow[0])]
+        );
         // Not slow for long enough yet: no SSH probe.
         assert!(
             state
@@ -564,7 +535,7 @@ mod tests {
 
         assert_eq!(
             state.probe_candidates(&lines, Duration::from_secs(600)),
-            [0]
+            [ProbeTarget::from(&lines[0])]
         );
 
         assert!(state.may_probe(Duration::from_secs(600)));
@@ -683,6 +654,29 @@ mod workflow_tests {
         );
         assert!(messages[1].starts_with("✅"), "{}", messages[1]);
         assert_eq!(harness.srun_api.requests_to(RANDOM_LOGIN_PATH).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn missing_probe_results_do_not_shift_failures_to_another_line() {
+        let mut second = slow_line();
+        second["tag"] = json!("wan2");
+        second["macaddr"] = json!("00:00:00:00:00:02");
+        let api = fake_device(json!([slow_line(), second]), ok(r#"{"code":0}"#)).await;
+        let mut harness = Harness::new(api, device(false), 2).await;
+        harness.app.outbound_probe = Arc::new(FakeProbe::new(vec![Ok(vec![
+            None,
+            Some(ProbeOutcome::NoPublicIp(NoPublicIp::Unreachable)),
+        ])]));
+        let since = Instant::now() - Duration::from_secs(600);
+        for key in ["wan1", "wan2"] {
+            harness.state.low_upspeed_since.insert(key.into(), since);
+        }
+
+        let messages = harness.poll().await;
+        assert_eq!(messages.len(), 2);
+        assert!(!messages[0].contains("wan1"));
+        assert!(messages[0].contains("wan2"));
+        assert!(harness.state.low_upspeed_since.is_empty());
     }
 
     #[tokio::test]

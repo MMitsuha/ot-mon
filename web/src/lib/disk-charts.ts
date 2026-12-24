@@ -1,12 +1,13 @@
 import { buildChart, type ChartModel, type SeriesSpec } from "@/lib/chart";
 import {
+  formatBytes,
   formatKbps,
   formatMs,
   formatPercent,
   formatWholePercent,
 } from "@/lib/format";
-import { usagePercent } from "@/lib/metrics";
-import type { DiskDataPoint } from "@/lib/types";
+import { averageBy, usagePercent } from "@/lib/metrics";
+import type { DiskDataPoint, PerDiskSeries } from "@/lib/types";
 
 export type DiskSeriesKey =
   | "read"
@@ -40,6 +41,25 @@ export interface DiskChart {
   key: DiskChartSpec["key"];
   title: string;
   model: ChartModel;
+}
+
+export interface DiskView {
+  sn: string;
+  /** "SSD", "HDD", or empty when the device does not say. */
+  type: string;
+  /** e.g. "2.7 TB of 4.0 TB" */
+  capacity: string;
+  percent: number;
+  /** Range averages: read/write throughput, waits, service time, utilization. */
+  metrics: readonly { label: string; value: string }[];
+  /** One chart per unit that has a shown series, in `DISK_CHARTS` order. */
+  charts: readonly DiskChart[];
+}
+
+interface DiskRange {
+  hours: number;
+  now: number;
+  allDevices?: boolean;
 }
 
 /** Latency ticks carry the precision they need: "0.25ms", "1.5ms", "2s". */
@@ -139,7 +159,7 @@ export const DEFAULT_DISK_SERIES: ReadonlySet<DiskSeriesKey> = new Set([
 export function buildDiskCharts(
   points: readonly DiskDataPoint[],
   shown: ReadonlySet<DiskSeriesKey>,
-  range: { hours: number; now: number; allDevices?: boolean },
+  range: DiskRange,
 ): DiskChart[] {
   const { allDevices = false, ...timeRange } = range;
   return DISK_CHARTS.flatMap(({ key, title, series, ...scale }) => {
@@ -157,4 +177,31 @@ export function buildDiskCharts(
     });
     return [{ key, title, model }];
   });
+}
+
+/** Average every IO series, even when hidden. Space shows the latest reading. */
+export function buildDiskView(
+  disk: PerDiskSeries,
+  shown: ReadonlySet<DiskSeriesKey>,
+  range: DiskRange,
+): DiskView {
+  const latest = disk.data.at(-1);
+  const total = disk.total || latest?.total || 0;
+  const used = latest?.used ?? 0;
+  const metrics = DISK_CHARTS.flatMap(({ key, series, format }) =>
+    series
+      .filter((item) => item.key !== "space")
+      .map(({ label, value }) => ({
+        label: key === "throughput" ? `${label} avg` : label,
+        value: format(averageBy(disk.data, value)),
+      })),
+  );
+  return {
+    sn: disk.sn,
+    type: (disk.diskType ?? "").toUpperCase(),
+    capacity: `${formatBytes(used)} of ${formatBytes(total)}`,
+    percent: usagePercent(used, total),
+    metrics,
+    charts: buildDiskCharts(disk.data, shown, range),
+  };
 }

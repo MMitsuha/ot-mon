@@ -17,10 +17,12 @@ import TimeChart from "./TimeChart";
 import section from "./Section.module.css";
 import styles from "./SpeedSection.module.css";
 
+const DOWNLOAD = { label: "Download", tone: "ink" } as const;
+const UPLOAD = { label: "Upload", tone: "accent" } as const;
 const LEGEND = [
-  { label: "Download", kind: "ink" },
-  { label: "Upload", kind: "accent" },
-  { label: "Range average", kind: "average" },
+  DOWNLOAD,
+  UPLOAD,
+  { label: "Range average", tone: "average" },
 ] as const;
 
 interface SpeedSectionProps {
@@ -182,11 +184,11 @@ function SpeedFullscreen({
         </div>
         <div className={styles.readings}>
           <span className={styles.reading}>
-            <Legend items={[{ label: "Download", kind: "ink" }]} />
+            <Legend items={[DOWNLOAD]} />
             <span className={styles.readingValue}>{download}</span>
           </span>
           <span className={styles.reading}>
-            <Legend items={[{ label: "Upload", kind: "accent" }]} />
+            <Legend items={[UPLOAD]} />
             <span className={styles.readingValue}>{upload}</span>
           </span>
         </div>

@@ -52,17 +52,18 @@ impl DeviceClient {
     where
         T: DeserializeOwned,
     {
-        let response = request
+        let api_error = |source| OtMonError::DeviceApi {
+            device_ip: device_ip.to_string(),
+            source,
+        };
+        request
             .send()
             .await
-            .map_err(|source| device_api_error(device_ip, source))?
-            .error_for_status()
-            .map_err(|source| device_api_error(device_ip, source))?;
-
-        response
-            .json::<T>()
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(api_error)?
+            .json()
             .await
-            .map_err(|source| device_api_error(device_ip, source))
+            .map_err(api_error)
     }
 
     /// 获取设备 PPPoE 拨号状态
@@ -161,13 +162,6 @@ impl DeviceClient {
 
 fn with_site_cookie(request: RequestBuilder, cookie: &str) -> RequestBuilder {
     request.header(COOKIE, format!("site_cookie={cookie}"))
-}
-
-fn device_api_error(device_ip: &str, source: reqwest::Error) -> OtMonError {
-    OtMonError::DeviceApi {
-        device_ip: device_ip.to_string(),
-        source,
-    }
 }
 
 fn ensure_success_code(

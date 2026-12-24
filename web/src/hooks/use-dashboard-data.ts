@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import useSWR from "swr";
 import { getYesterdayRange, sortDevices } from "@/lib/dashboard";
 import { buildApiUrl, fetchJson, isUnauthorized } from "@/lib/http";
@@ -65,11 +65,11 @@ function sameQuery(a: Query, b: Query): boolean {
   );
 }
 
-function useResource<T, Q extends Query>(
+function useResource<T, Q extends Query = RangeQuery>(
   path: string,
   device: string,
   query: Q,
-  refreshInterval: number,
+  refreshInterval = REFRESH_INTERVAL_MS,
 ): Resource<T, Q> {
   const { data, error, isLoading, mutate } = useSWR<Snapshot<T, Q>>(
     device ? ([path, device, query] as const) : null,
@@ -101,9 +101,9 @@ export function useDevices(initial?: DeviceInfo[]) {
     },
   );
 
+  const devices = useMemo(() => (data ? sortDevices(data) : undefined), [data]);
   return {
-    /** Sorted by name; undefined until a list arrives. */
-    devices: data ? sortDevices(data) : undefined,
+    devices,
     loading: isLoading,
     error,
     retry: () => mutate(),
@@ -112,29 +112,17 @@ export function useDevices(initial?: DeviceInfo[]) {
 
 export function useDeviceData(device: string, hours: DashboardHours) {
   const history: RangeQuery = { hours };
-  const speed = useResource<SpeedDataPoint[], RangeQuery>(
-    "/api/speed",
-    device,
-    history,
-    REFRESH_INTERVAL_MS,
-  );
-  const hardware = useResource<HardwareDataPoint[], RangeQuery>(
+  const speed = useResource<SpeedDataPoint[]>("/api/speed", device, history);
+  const hardware = useResource<HardwareDataPoint[]>(
     "/api/hardware",
     device,
     history,
-    REFRESH_INTERVAL_MS,
   );
-  const disks = useResource<PerDiskSeries[], RangeQuery>(
-    "/api/disks",
-    device,
-    history,
-    REFRESH_INTERVAL_MS,
-  );
-  const events = useResource<ReloginEventsResponse, RangeQuery>(
+  const disks = useResource<PerDiskSeries[]>("/api/disks", device, history);
+  const events = useResource<ReloginEventsResponse>(
     "/api/relogin-events",
     device,
     history,
-    REFRESH_INTERVAL_MS,
   );
   // Yesterday's [start, end) in browser-local time, so the boundary matches
   // the user's wall clock. The strings stay the same until the next local
@@ -146,8 +134,8 @@ export function useDeviceData(device: string, hours: DashboardHours) {
     YESTERDAY_REFRESH_INTERVAL_MS,
   );
 
-  const all = [speed, hardware, disks, events, yesterday];
   const ranged = [speed, hardware, disks, events];
+  const all = [...ranged, yesterday];
   // The daily total refreshes on its own slower cadence, so it does not
   // count towards how fresh the page is. A snapshot held from another range
   // still shows this device, so it still dates the page.
@@ -162,6 +150,7 @@ export function useDeviceData(device: string, hours: DashboardHours) {
     events,
     yesterday,
     loading: all.some((resource) => resource.loading),
+    stale: ranged.some((resource) => resource.stale),
     /**
      * Another device or range is still loading. Sections hold their previous
      * figures until all of it arrives, so the page changes once, not in steps.
@@ -170,7 +159,7 @@ export function useDeviceData(device: string, hours: DashboardHours) {
     error: all.find((resource) => resource.error)?.error,
     /** When the oldest figure on the page was fetched. */
     updatedAt: fetchedAt.every((time) => time !== null)
-      ? Math.min(...(fetchedAt as number[]))
+      ? Math.min(...fetchedAt)
       : undefined,
     retry: () => Promise.allSettled(all.map((resource) => resource.retry())),
   };
