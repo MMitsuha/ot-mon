@@ -6,13 +6,55 @@ import {
   type PointerEvent,
   useState,
 } from "react";
-import { type ChartModel, locate, VIEW_HEIGHT, VIEW_WIDTH } from "@/lib/chart";
+import {
+  type ChartModel,
+  locate,
+  type SeriesTone,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
+} from "@/lib/chart";
 import { formatClock, formatDateTime, formatMonthDay } from "@/lib/format";
-import styles from "./TimeChart.module.css";
+import { cn } from "@/lib/utils";
 
 /** About the tooltip's width; it flips sides to stay inside the plot. */
 const TOOLTIP_WIDTH = 190;
 const TOOLTIP_OFFSET = 12;
+
+const TONE_AREA_CLASS: Record<SeriesTone, string> = {
+  accent: "fill-series-accent",
+  ink: "fill-series-ink",
+  blue: "fill-series-blue",
+};
+
+const TONE_LINE_CLASS: Record<SeriesTone, string> = {
+  accent: "stroke-series-accent",
+  ink: "stroke-series-ink",
+  blue: "stroke-series-blue",
+};
+
+const TONE_STROKE_WIDTH: Record<SeriesTone, number> = {
+  accent: 1.75,
+  ink: 1.25,
+  blue: 1.5,
+};
+
+const TONE_BORDER_CLASS: Record<SeriesTone, string> = {
+  accent: "border-series-accent",
+  ink: "border-series-ink",
+  blue: "border-series-blue",
+};
+
+const TONE_LABEL_CLASS: Record<SeriesTone, string> = {
+  accent: "text-series-accent-label",
+  ink: "text-series-ink-label",
+  blue: "text-series-blue-label",
+};
+
+const TONE_TOOLTIP_KEY_CLASS: Record<SeriesTone, string> = {
+  accent: "border-t-2 border-series-accent",
+  ink: "border-t-[1.5px] border-series-ink",
+  blue: "border-t-[1.5px] border-series-blue",
+};
 
 interface TimeChartProps {
   model: ChartModel;
@@ -36,7 +78,7 @@ interface Readout {
   /** Plot width in pixels, for placing the tooltip. */
   width: number;
   time: string;
-  rows: { label: string; tone: string; value: string; y: number | null }[];
+  rows: { label: string; tone: SeriesTone; value: string; y: number | null }[];
 }
 
 function readout(model: ChartModel, hover: Hover | null): Readout | null {
@@ -53,7 +95,8 @@ function readout(model: ChartModel, hover: Hover | null): Readout | null {
         };
   if (!focus || focus.index < 0) return null;
 
-  const pointerX = hover.by === "pointer" ? Math.min(Math.max(hover.x, 0), 100) : 0;
+  const pointerX =
+    hover.by === "pointer" ? Math.min(Math.max(hover.x, 0), 100) : 0;
   const sample = focus.kind === "sample" ? model.samples[focus.index] : null;
   let time: string;
   if (sample) {
@@ -157,16 +200,16 @@ export default function TimeChart({
 
   return (
     <figure
-      className={styles.chart}
+      className="group m-0 flex w-full min-w-0 flex-col gap-2 transition-opacity duration-150 ease-out data-[fill]:h-full data-[dimmed]:opacity-50 data-[dimmed]:duration-300 data-[dimmed]:ease-in data-[dimmed]:delay-[var(--wait-delay)]"
       data-fill={height === undefined ? "" : undefined}
       data-dimmed={dimmed ? "" : undefined}
     >
-      <div className={styles.body}>
-        <div className={styles.yAxis} aria-hidden="true">
+      <div className="grid min-h-0 flex-1 grid-cols-[72px_minmax(0,1fr)] group-data-[fill]:grid-rows-[minmax(0,1fr)]">
+        <div className="relative" aria-hidden="true">
           {model.yTicks.map((tick) => (
             <span
               key={tick.position}
-              className={styles.yLabel}
+              className="pointer-events-none absolute right-2.5 -translate-y-1/2 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground"
               style={{ top: `${tick.position}%` }}
             >
               {tick.label}
@@ -175,7 +218,7 @@ export default function TimeChart({
         </div>
 
         <div
-          className={styles.plot}
+          className="relative cursor-crosshair touch-pan-y border-b border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card data-[empty]:cursor-default data-[empty]:border-t data-[empty]:border-border/70"
           style={height === undefined ? undefined : { height }}
           data-chart-plot=""
           data-empty={model.empty ? "" : undefined}
@@ -193,7 +236,7 @@ export default function TimeChart({
           {model.yTicks.map((tick) => (
             <div
               key={tick.position}
-              className={styles.gridline}
+              className="pointer-events-none absolute inset-x-0 border-t border-border/70"
               style={{ top: `${tick.position}%` }}
             />
           ))}
@@ -201,14 +244,14 @@ export default function TimeChart({
           {model.gaps.map((gap) => (
             <div
               key={gap.start}
-              className={styles.gap}
+              className="chart-gap-pattern absolute inset-y-0 border-x border-dashed border-border"
               title="No samples"
               style={{ left: `${gap.left}%`, width: `${gap.width}%` }}
             />
           ))}
 
           <svg
-            className={styles.svg}
+            className="pointer-events-none absolute inset-0 size-full overflow-visible"
             viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
             preserveAspectRatio="none"
             aria-hidden="true"
@@ -217,7 +260,10 @@ export default function TimeChart({
               series.fill && series.area ? (
                 <path
                   key={`area-${series.label}`}
-                  className={`${styles.series} ${styles.area} ${styles[series.tone]}`}
+                  className={cn(
+                    "chart-ink-in stroke-none opacity-[0.12]",
+                    TONE_AREA_CLASS[series.tone],
+                  )}
                   d={series.area}
                 />
               ) : null,
@@ -232,7 +278,14 @@ export default function TimeChart({
                 series.line ? (
                   <path
                     key={`line-${series.label}`}
-                    className={`${styles.series} ${styles.line} ${styles[series.tone]}`}
+                    className={cn(
+                      "chart-ink-in fill-none",
+                      TONE_LINE_CLASS[series.tone],
+                    )}
+                    strokeWidth={TONE_STROKE_WIDTH[series.tone]}
+                    vectorEffect="non-scaling-stroke"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                     d={series.line}
                   />
                 ) : null,
@@ -242,11 +295,21 @@ export default function TimeChart({
           {model.averages.map((average, index) => (
             <div
               key={index}
-              className={`${styles.average} ${styles[average.tone]}`}
+              className={cn(
+                "pointer-events-none absolute inset-x-0 border-t border-dashed opacity-90",
+                TONE_BORDER_CLASS[average.tone],
+              )}
               style={{ top: `${average.position}%` }}
             >
               <span
-                className={styles.averageLabel}
+                className={cn(
+                  "absolute whitespace-nowrap rounded-xs bg-card px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums",
+                  TONE_LABEL_CLASS[average.tone],
+                  average.side === "left" && "left-1.5",
+                  average.side === "right" && "right-1.5",
+                  average.side === "middle" && "left-1/2 -translate-x-1/2",
+                  average.above ? "bottom-[3px]" : "top-[3px]",
+                )}
                 data-side={average.side}
                 data-place={average.above ? "above" : "below"}
               >
@@ -258,47 +321,69 @@ export default function TimeChart({
           {active ? (
             <>
               <div
-                className={styles.crosshair}
+                className="pointer-events-none absolute inset-y-0 border-l border-foreground/45 animate-in fade-in-0 duration-100"
                 style={{ left: `${active.x}%` }}
               />
               {active.rows.map((row) =>
                 row.y === null ? null : (
                   <div
                     key={row.label}
-                    className={`${styles.dot} ${styles[row.tone]}`}
+                    className={cn(
+                      "pointer-events-none absolute -ml-1 -mt-1 size-2 rounded-full border-2 bg-card animate-in fade-in-0 zoom-in-50 duration-150",
+                      TONE_BORDER_CLASS[row.tone],
+                    )}
                     style={{ left: `${active.x}%`, top: `${row.y}%` }}
                   />
                 ),
               )}
               <div
-                className={styles.tooltip}
+                className="pointer-events-none absolute top-2 z-10 min-w-[176px] rounded-md border border-border bg-popover px-3 py-2 font-mono text-xs tabular-nums text-popover-foreground shadow-md animate-in fade-in-0 duration-150"
                 style={tooltipPlacement(active.x, active.width)}
                 aria-hidden="true"
               >
-                <div className={styles.tooltipTime}>{active.time}</div>
-                {active.rows.map((row) => (
-                  <div key={row.label} className={styles.tooltipRow}>
-                    <span
-                      className={`${styles.tooltipKey} ${styles[row.tone]}`}
-                    />
-                    <span className={styles.tooltipLabel}>{row.label}</span>
-                    <span className={styles.tooltipValue}>{row.value}</span>
-                  </div>
-                ))}
+                <div className="mb-1.5 whitespace-nowrap text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                  {active.time}
+                </div>
+                <div className="flex flex-col gap-1">
+                  {active.rows.map((row) => (
+                    <div
+                      key={row.label}
+                      className="flex items-center gap-2 whitespace-nowrap"
+                    >
+                      <span
+                        className={cn(
+                          "inline-block w-3.5 shrink-0",
+                          TONE_TOOLTIP_KEY_CLASS[row.tone],
+                        )}
+                      />
+                      <span className="flex-1 font-sans text-muted-foreground">
+                        {row.label}
+                      </span>
+                      <span className="pl-3 font-medium text-popover-foreground">
+                        {row.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </>
           ) : null}
 
           {model.empty ? (
-            <div className={styles.message} role="status">
+            <div
+              className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-4 text-center animate-in fade-in-0 duration-200"
+              role="status"
+            >
               {showLoading ? (
-                <span className={styles.messageTitle}>Loading samples…</span>
+                <span className="text-sm font-medium text-muted-foreground">
+                  Loading samples…
+                </span>
               ) : (
                 <>
-                  <span className={styles.messageTitle}>
+                  <span className="text-sm font-medium text-foreground">
                     No samples in this range
                   </span>
-                  <span className={styles.messageText}>
+                  <span className="text-xs text-muted-foreground">
                     The poller has not written data for this period yet.
                   </span>
                 </>
@@ -309,17 +394,17 @@ export default function TimeChart({
       </div>
 
       {/* Outside the role="img" plot, whose contents are not announced. */}
-      <span className="visually-hidden" aria-live="polite">
+      <span className="sr-only" aria-live="polite">
         {active && hover?.by === "keyboard"
           ? `${active.time}: ${active.rows.map((row) => `${row.label} ${row.value}`).join(", ")}`
           : ""}
       </span>
 
-      <div className={styles.xAxis} aria-hidden="true">
+      <div className="relative ml-[72px] h-4" aria-hidden="true">
         {model.xTicks.map((tick) => (
           <span
             key={tick.position}
-            className={styles.xLabel}
+            className="absolute top-0 -translate-x-1/2 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground first:translate-x-0 last:-translate-x-full"
             style={{ left: `${tick.position}%` }}
           >
             {tick.label}

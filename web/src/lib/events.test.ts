@@ -30,7 +30,7 @@ describe("event rows", () => {
       "utf8",
     );
 
-    expect(source).toContain("<tr key={event.id}>");
+    expect(source).toContain("<TableRow key={event.id}>");
     expect(source).not.toContain("event.tag}-${index}");
   });
 });

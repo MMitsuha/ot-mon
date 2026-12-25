@@ -1,6 +1,9 @@
 "use client";
 
+import { Server } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Separator } from "@/components/ui/separator";
 import {
   REFRESH_INTERVAL_MS,
   useDeviceData,
@@ -48,7 +51,6 @@ import SpeedSection from "./SpeedSection";
 import StatFigures, { type StatFigure } from "./StatFigures";
 import TopNav from "./TopNav";
 import UsageSections from "./UsageSections";
-import styles from "./Dashboard.module.css";
 
 const SPEED_SERIES: SeriesSpec<SpeedDataPoint>[] = [
   {
@@ -321,7 +323,7 @@ export default function Dashboard({
   const noDevices = devices !== undefined && devices.length === 0;
 
   return (
-    <div className={styles.page}>
+    <div className="flex min-h-screen flex-col bg-background">
       <TopNav
         devices={devices ?? []}
         deviceIp={deviceIp}
@@ -330,7 +332,7 @@ export default function Dashboard({
         canSignOut={canSignOut}
       />
 
-      <main className={styles.main}>
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
         {error ? (
           <ErrorBanner
             detail={`${describeRequestError(error)} ${freshness}`}
@@ -340,13 +342,20 @@ export default function Dashboard({
         ) : null}
 
         {noDevices ? (
-          <header className={styles.noDevices}>
-            <h1>No devices yet</h1>
-            <p>
-              The daemon has recorded no device in MongoDB yet. Devices appear
-              here once it starts with them in its config.
-            </p>
-          </header>
+          <Card className="border-dashed">
+            <CardContent className="flex flex-col items-center justify-center py-10 text-center">
+              <div className="mb-4 flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                <Server className="size-5" aria-hidden="true" />
+              </div>
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">
+                No devices yet
+              </h1>
+              <p className="mt-2 max-w-md text-sm text-muted-foreground">
+                The daemon has recorded no device in MongoDB yet. Devices appear
+                here once it starts with them in its config.
+              </p>
+            </CardContent>
+          </Card>
         ) : (
           <DeviceHeader
             deviceIp={deviceIp}
@@ -417,10 +426,13 @@ export default function Dashboard({
         ) : null}
       </main>
 
-      <footer className={styles.footer}>
-        <div className={styles.footerInner}>
-          <span>ot-mon · PPPoE multi-dial monitoring dashboard</span>
-          <span>Status history is kept for 30 days</span>
+      <footer className="w-full">
+        <div className="mx-auto max-w-7xl px-4 pb-8 sm:px-6">
+          <Separator className="mb-4" />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>ot-mon · PPPoE multi-dial monitoring dashboard</span>
+            <span>Status history is kept for 30 days</span>
+          </div>
         </div>
       </footer>
     </div>

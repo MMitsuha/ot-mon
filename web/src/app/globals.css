@@ -1,417 +1,164 @@
-/*
- * Classical — the dashboard's design system: tokens, base styles and the
- * shared component classes (.btn, .input, .seg, .tag, .table). Components add
- * their own layout in CSS Modules and build on these tokens.
- */
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-series-accent: var(--series-accent);
+  --color-series-accent-label: var(--series-accent-label);
+  --color-series-ink: var(--series-ink);
+  --color-series-ink-label: var(--series-ink-label);
+  --color-series-blue: var(--series-blue);
+  --color-series-blue-label: var(--series-blue-label);
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
 
 :root {
   color-scheme: light;
 
-  --color-bg: #f3f2f2;
-  --color-surface: #eae9e9;
-  --color-text: #201f1d;
-  --color-accent: #b68235;
-  --color-divider: color-mix(in srgb, #201f1d 16%, transparent);
-  --color-muted: color-mix(in srgb, var(--color-text) 72%, transparent);
+  --radius: 0.5rem;
 
-  --color-neutral-100: #f8f4f4;
-  --color-neutral-800: #444141;
-  --color-neutral-900: #2d2b2b;
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #0f172a;
+  --primary-foreground: #f8fafc;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #f1f5f9;
+  --accent-foreground: #0f172a;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --success: #059669;
+  --success-foreground: #ffffff;
+  --warning: #b45309;
+  --warning-foreground: #ffffff;
+  --border: #e2e8f0;
+  --input: #e2e8f0;
+  --ring: #64748b;
 
-  --color-accent-100: #fff3e4;
-  --color-accent-600: #a06f24;
-  --color-accent-700: #7d5411;
-  --color-accent-800: #5a3b0a;
+  /* Chart series tones: vibrant emerald, calm slate, crisp blue. */
+  --series-accent: #059669;
+  --series-accent-label: #047857;
+  --series-ink: #475569;
+  --series-ink-label: #334155;
+  --series-blue: #2563eb;
+  --series-blue-label: #1d4ed8;
 
-  /* Chart series: the gold accent, the quieter ink, and blue for a third. */
-  --series-accent: var(--color-accent);
-  --series-ink: color-mix(in srgb, var(--color-text) 80%, transparent);
-  --series-blue: #4f84ba;
-  --series-accent-label: var(--color-accent-700);
-  --series-ink-label: color-mix(in srgb, var(--color-text) 75%, transparent);
-  --series-blue-label: #2f5f94;
-
-  --font-heading: var(--font-cormorant), system-ui, sans-serif;
-  --font-body: var(--font-lora), system-ui, sans-serif;
-  /* Readings and identifiers: lining figures with a distinct 0 and 1. */
-  --font-figures: var(--font-eb-garamond), serif;
-  /* The same at about 11px (chart labels, device IPs), where EB Garamond fades. */
-  --font-figures-small: var(--font-newsreader), serif;
-
-  --space-1: 4.6px;
-  --space-2: 9.2px;
-  --space-3: 13.8px;
-  --space-4: 18.4px;
-
-  --radius-sm: 2px;
-  --radius-md: 4px;
-  --radius-lg: 7px;
-
-  --shadow-md: 0 3px 10px color-mix(in srgb, #2d2b2b 16%, transparent);
-  --shadow-lg: 0 12px 32px color-mix(in srgb, #2d2b2b 22%, transparent);
-
-  --page-width: 1176px;
-  --page-gutter: 28px;
-
-  /*
-   * How long a load may take before the page shows that it is waiting.
-   * Quicker loads swap the figures in place, without dimming or a notice.
-   */
+  /* Wait threshold before dimming charts and shared motion timings. */
   --wait-delay: 500ms;
-
-  /*
-   * Motion: a printed page coming to rest. Things rise a few pixels and fade
-   * in; nothing bounces, spins or overshoots, and a refresh never moves the
-   * layout. Components may substitute their own durations, not their own
-   * character.
-   */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-fast: 120ms;
   --motion-base: 220ms;
-  --motion-slow: 420ms;
-  --motion-page: 640ms;
-  /* A chart is redrawn once, not on every refresh: slow enough to read. */
-  --motion-chart: 900ms;
+  --motion-chart: 700ms;
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --color-bg: #1d1b1a;
-  --color-surface: #272524;
-  --color-text: #ebe7e3;
-  --color-accent: #e1ad66;
-  --color-divider: color-mix(in srgb, #ebe7e3 16%, transparent);
+  --background: #090b10;
+  --foreground: #f1f5f9;
+  --card: #11151d;
+  --card-foreground: #f1f5f9;
+  --popover: #11151d;
+  --popover-foreground: #f1f5f9;
+  --primary: #f1f5f9;
+  --primary-foreground: #0f172a;
+  --secondary: #1a202c;
+  --secondary-foreground: #f1f5f9;
+  --muted: #1a202c;
+  --muted-foreground: #94a3b8;
+  --accent: #1a202c;
+  --accent-foreground: #f1f5f9;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --success: #34d399;
+  --success-foreground: #022c22;
+  --warning: #fbbf24;
+  --warning-foreground: #1c1917;
+  --border: #1f2735;
+  --input: #263042;
+  --ring: #94a3b8;
 
-  --color-neutral-100: #2d2b2b;
-  --color-neutral-800: #d7d3d3;
-
-  --color-accent-100: #3a270d;
-  --color-accent-600: #facb8d;
-  --color-accent-700: #facb8d;
-  --color-accent-800: #ffe3bf;
-
-  /* Light ink sits close to the light accent; dim it so the series separate. */
-  --series-ink: color-mix(in srgb, var(--color-text) 55%, transparent);
-  --series-blue: #88c0f9;
-  --series-blue-label: #a9cffb;
-
-  --shadow-md: 0 3px 10px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --series-accent: #34d399;
+  --series-accent-label: #6ee7b7;
+  --series-ink: #94a3b8;
+  --series-ink-label: #cbd5e1;
+  --series-blue: #60a5fa;
+  --series-blue-label: #93c5fd;
 }
 
-@media (max-width: 640px) {
-  :root {
-    --page-gutter: 16px;
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
   }
 }
 
-/* — base — */
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+/* Chart series entrance wipe and hatched gap overlay. */
+@keyframes chart-ink-in {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+
+  to {
+    clip-path: inset(0 0 0 0);
+  }
 }
 
-html {
-  -webkit-text-size-adjust: 100%;
+.chart-ink-in {
+  animation: chart-ink-in var(--motion-chart) var(--ease-out) backwards;
 }
 
-body {
-  margin: 0;
-  min-height: 100vh;
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-body);
-  font-size: 15px;
-  line-height: 1.55;
-  font-weight: 400;
-  /* Cormorant's default old-style figures rise and sink around the letters. */
-  font-variant-numeric: lining-nums;
-  -webkit-font-smoothing: antialiased;
-}
-
-h1,
-h2,
-h3,
-h4 {
-  font-family: var(--font-heading);
-  font-weight: 600;
-  line-height: 1.12;
-  letter-spacing: -0.015em;
-  margin: 0 0 var(--space-2);
-}
-
-p {
-  margin: 0 0 var(--space-3);
-}
-
-a {
-  color: var(--color-accent);
-  text-underline-offset: 3px;
-  transition: color var(--motion-fast) ease;
-}
-
-a:hover {
-  color: var(--color-accent-600);
-}
-
-:focus {
-  outline: none;
-}
-
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-::selection {
-  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-/* — buttons — */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  cursor: pointer;
-  text-decoration: none;
-  font-family: var(--font-heading);
-  font-weight: 600;
-  font-size: 14px;
-  line-height: 1.2;
-  color: var(--color-text);
-  background: transparent;
-  border: 1px solid transparent;
-  padding: var(--space-2) calc(var(--space-3) * 1.2);
-  border-radius: var(--radius-md);
-  transition:
-    background-color var(--motion-fast) ease,
-    border-color var(--motion-fast) ease,
-    color var(--motion-fast) ease,
-    transform var(--motion-fast) var(--ease-out);
-}
-
-.btn svg {
-  display: block;
-}
-
-/* A press reads as a press: a hair lower, not smaller. */
-.btn:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-.btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.btn-primary {
-  color: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.btn-primary:hover {
-  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-}
-
-.btn-primary:active {
-  background: color-mix(in srgb, var(--color-accent) 22%, transparent);
-}
-
-.btn-secondary {
-  border-color: var(--color-divider);
-}
-
-.btn-secondary:hover {
-  background: color-mix(in srgb, var(--color-text) 7%, transparent);
-}
-
-.btn-secondary:active {
-  background: color-mix(in srgb, var(--color-text) 14%, transparent);
-}
-
-.btn-ghost {
-  color: var(--color-accent);
-  padding-inline: var(--space-1);
-}
-
-.btn-ghost:hover {
-  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
-}
-
-.btn-ghost:active {
-  background: color-mix(in srgb, var(--color-accent) 18%, transparent);
-}
-
-.btn-icon {
-  width: 36px;
-  height: 36px;
-  padding: 0;
-}
-
-.btn-block {
-  width: 100%;
-}
-
-/* — forms — */
-.field > label {
-  display: block;
-  font-size: 12px;
-  margin-bottom: 5px;
-  color: color-mix(in srgb, var(--color-text) 70%, transparent);
-}
-
-.input {
-  width: 100%;
-  min-height: 36px;
-  padding: 6px 10px;
-  font: inherit;
-  font-size: 14px;
-  color: var(--color-text);
-  caret-color: var(--color-accent);
-  background: transparent;
-  border: 1px solid var(--color-divider);
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--motion-fast) ease,
-    background-color var(--motion-fast) ease;
-}
-
-.input:hover {
-  border-color: color-mix(in srgb, var(--color-text) 45%, transparent);
-}
-
-.input:focus-visible {
-  border-color: var(--color-accent);
-  outline-offset: 0;
-}
-
-.input:disabled {
-  opacity: 0.6;
-}
-
-/* — segmented control — */
-.seg {
-  display: inline-flex;
-  overflow: hidden;
-  border: 1px solid var(--color-divider);
-  border-radius: var(--radius-md);
-}
-
-.seg-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  font-size: 13px;
-  cursor: pointer;
-  font-variant-numeric: tabular-nums;
-  transition:
-    background-color var(--motion-fast) ease,
-    color var(--motion-fast) ease,
-    box-shadow var(--motion-base) var(--ease-out);
-}
-
-.seg-opt input {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-  pointer-events: none;
-}
-
-.seg-opt + .seg-opt {
-  border-left: 1px solid var(--color-divider);
-}
-
-.seg-opt:has(input:checked) {
-  color: var(--color-accent);
-  box-shadow: inset 0 0 0 1px var(--color-accent);
-}
-
-.seg-opt:not(:has(input:checked)):hover {
-  background: color-mix(in srgb, var(--color-text) 7%, transparent);
-}
-
-.seg-opt:has(input:focus-visible) {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
-}
-
-/* — tags — */
-.tag {
-  display: inline-flex;
-  align-items: center;
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  padding: 3px 10px;
-  border-radius: calc(var(--radius-md) * 0.75);
-  white-space: nowrap;
-}
-
-.tag-accent {
-  background: var(--color-accent-100);
-  color: var(--color-accent-800);
-}
-
-.tag-neutral {
-  background: var(--color-neutral-100);
-  color: var(--color-neutral-800);
-}
-
-.tag-outline {
-  border: 1px solid var(--color-accent);
-  color: var(--color-accent);
-}
-
-/* — tables — */
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-
-.table th {
-  text-align: left;
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: color-mix(in srgb, var(--color-text) 60%, transparent);
-  padding: var(--space-2);
-  border-bottom: 1px solid var(--color-divider);
-}
-
-.table td {
-  padding: var(--space-2);
-  border-bottom: 1px solid var(--color-divider);
-}
-
-.table tbody tr {
-  transition: background-color var(--motion-fast) ease;
-}
-
-.table tbody tr:hover {
-  background: color-mix(in srgb, var(--color-text) 4%, transparent);
-}
-
-/* The page behind a full-screen dialog stays put. */
-html:has(dialog[open]) {
-  overflow: hidden;
+.chart-gap-pattern {
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--border) 0 1px,
+    transparent 1px 6px
+  );
 }
 
 /*

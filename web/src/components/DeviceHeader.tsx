@@ -1,15 +1,14 @@
+"use client";
+
 import { Fragment } from "react";
+import { ExternalLink, Loader2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
 import { buildManageBasePath } from "@/lib/device-proxy";
 import { DASHBOARD_TIME_RANGES, type DashboardHours } from "@/lib/time-range";
-import { ExternalLinkIcon } from "./icons";
-import Segmented from "./Segmented";
-import styles from "./DeviceHeader.module.css";
-
-const RANGE_OPTIONS = DASHBOARD_TIME_RANGES.map((range) => ({
-  value: range.hours,
-  label: range.label,
-}));
+import { cn } from "@/lib/utils";
 
 export function RangeControl({
   name,
@@ -21,13 +20,27 @@ export function RangeControl({
   onChange: (hours: DashboardHours) => void;
 }) {
   return (
-    <Segmented
-      name={name}
-      label="Time range"
-      options={RANGE_OPTIONS}
-      value={hours}
-      onChange={onChange}
-    />
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      size="sm"
+      aria-label="Time range"
+      data-name={name}
+      value={String(hours)}
+      onValueChange={(value) => {
+        if (value) onChange(Number(value) as DashboardHours);
+      }}
+    >
+      {DASHBOARD_TIME_RANGES.map((range) => (
+        <ToggleGroupItem
+          key={range.hours}
+          value={String(range.hours)}
+          className="px-2.5 font-mono text-xs tabular-nums"
+        >
+          {range.label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   );
 }
 
@@ -59,55 +72,80 @@ export default function DeviceHeader({
   const fleet = deviceIp === ALL_DEVICES;
 
   return (
-    <header className={styles.header}>
-      <div className={styles.identity}>
-        <span className={styles.kicker}>
+    <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <span className="font-mono text-xs uppercase tracking-wider text-muted-foreground tabular-nums">
           {fleet
             ? "Fleet · combined"
             : deviceIp
               ? `Device · ${deviceIp}`
               : "Device"}
         </span>
-        <h1 key={deviceIp} className={styles.name}>
-          {fleet ? ALL_DEVICES_NAME : deviceName || deviceIp || " "}
+        {/* Keyed by deviceIp so switching devices settles cleanly rather than replacing mid-word. */}
+        <h1
+          key={deviceIp}
+          className="wrap-anywhere text-2xl font-semibold tracking-tight text-foreground sm:text-3xl animate-in fade-in slide-in-from-bottom-1 duration-200 fill-mode-backwards"
+        >
+          {fleet ? ALL_DEVICES_NAME : deviceName || deviceIp || "\u00A0"}
         </h1>
-        <p className={styles.status}>
+        {/* Keeps its line while empty, so the content below never shifts. */}
+        <p className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground tabular-nums">
           {details.map((detail, index) => (
             <Fragment key={detail}>
-              {index > 0 ? <span aria-hidden="true">·</span> : null}
+              {index > 0 ? (
+                <span aria-hidden="true" className="text-border">
+                  ·
+                </span>
+              ) : null}
               <span>{detail}</span>
             </Fragment>
           ))}
           {disable ? (
-            <span className={`tag tag-neutral ${styles.mode}`}>
+            <Badge
+              variant="secondary"
+              className={cn(details.length > 0 && "ml-1")}
+            >
               Disabled · not monitored
-            </span>
+            </Badge>
           ) : dry ? (
-            <span className={`tag tag-outline ${styles.mode}`}>
+            <Badge
+              variant="warning"
+              className={cn(details.length > 0 && "ml-1")}
+            >
               Dry · monitor only
-            </span>
+            </Badge>
           ) : null}
         </p>
       </div>
 
-      <div className={styles.controls}>
-        {/* Always mounted, so the live region exists before it has news. */}
-        <span className={styles.loading} role="status">
+      <div className="relative flex flex-wrap items-center gap-2.5 sm:shrink-0">
+        {/* Always mounted out of flow so the live region exists before it has news and never shifts layout. */}
+        <span
+          role="status"
+          className="pointer-events-none absolute top-full left-0 mt-1.5 inline-flex items-center whitespace-nowrap text-xs text-muted-foreground sm:top-auto sm:bottom-full sm:left-auto sm:right-0 sm:mt-0 sm:mb-1.5"
+        >
           {loading ? (
-            <span className={styles.loadingText}>Loading…</span>
+            <span className="inline-flex items-center gap-1.5 animate-in fade-in duration-200 fill-mode-both animation-delay-[calc(var(--wait-delay)*2)]">
+              <Loader2
+                className="size-3.5 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span>Loading…</span>
+            </span>
           ) : null}
         </span>
         <RangeControl name="range" hours={hours} onChange={onHoursChange} />
         {deviceIp && !disable && !fleet ? (
-          <a
-            className="btn btn-primary"
-            href={buildManageBasePath(deviceIp)}
-            target="_blank"
-            rel="noopener"
-          >
-            Manage
-            <ExternalLinkIcon />
-          </a>
+          <Button asChild size="sm">
+            <a
+              href={buildManageBasePath(deviceIp)}
+              target="_blank"
+              rel="noopener"
+            >
+              Manage
+              <ExternalLink className="size-3.5" aria-hidden="true" />
+            </a>
+          </Button>
         ) : null}
       </div>
     </header>

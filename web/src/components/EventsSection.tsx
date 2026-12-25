@@ -1,6 +1,25 @@
 "use client";
 
 import { useState } from "react";
+import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   describeTrigger,
   EVENT_FILTERS,
@@ -10,14 +29,12 @@ import {
 } from "@/lib/events";
 import { formatDateTime } from "@/lib/format";
 import type { ReloginEventsResponse } from "@/lib/types";
-import Segmented from "./Segmented";
-import section from "./Section.module.css";
-import styles from "./EventsSection.module.css";
+import { cn } from "@/lib/utils";
 
-const TAG_CLASS = {
-  accent: "tag tag-accent",
-  neutral: "tag tag-neutral",
-  outline: "tag tag-outline",
+const TRIGGER_BADGE_VARIANT = {
+  accent: "warning",
+  neutral: "secondary",
+  outline: "outline",
 } as const;
 
 interface EventsSectionProps {
@@ -78,111 +95,148 @@ export default function EventsSection({
     }
   }
 
+  const hasBody = Boolean(emptyText) || rows.length > 0;
+
   return (
     <section
-      className={styles.section}
       aria-labelledby="events-title"
       data-dimmed={dimmed ? "" : undefined}
+      className="transition-opacity duration-150 ease-out data-[dimmed]:opacity-50 data-[dimmed]:duration-300 data-[dimmed]:ease-in data-[dimmed]:delay-[var(--wait-delay)]"
     >
-      <div className={`${section.head} ${styles.head}`}>
-        <h2 id="events-title" className={section.title}>
-          Relogin Events
-        </h2>
-        {summary ? <span className={section.note}>{summary}</span> : null}
-        <Segmented
-          className={section.end}
-          name="event-filter"
-          label="Filter events"
-          options={EVENT_FILTERS}
-          value={filter}
-          onChange={setFilter}
-        />
-      </div>
+      <Card className="gap-0 overflow-hidden py-0">
+        <CardHeader
+          className={cn(
+            "flex flex-col gap-4 py-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between",
+            hasBody && "border-b border-border [.border-b]:pb-5",
+          )}
+        >
+          <div className="flex flex-col gap-1">
+            <CardTitle className="text-base">
+              <h2 id="events-title" className="flex items-center gap-2">
+                <RefreshCw
+                  className="size-4 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                Relogin Events
+              </h2>
+            </CardTitle>
+            {summary ? (
+              <CardDescription className="tabular-nums">
+                {summary}
+              </CardDescription>
+            ) : null}
+          </div>
 
-      {emptyText ? <p className={section.empty}>{emptyText}</p> : null}
-
-      {rows.length > 0 ? (
-        <>
-          <div className={styles.scroller}>
-            <table
-              className={`table ${styles.table}`}
-              data-all={allDevices ? "" : undefined}
+          <div className="max-w-full overflow-x-auto">
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              aria-label="Filter events"
+              value={filter}
+              onValueChange={(value) => {
+                if (value) setFilter(value as EventFilter);
+              }}
             >
-              <thead>
-                <tr>
-                  <th scope="col" className={styles.time}>
-                    Time
-                  </th>
+              {EVENT_FILTERS.map((option) => (
+                <ToggleGroupItem
+                  key={option.value}
+                  value={option.value}
+                  className="px-2.5 data-[state=on]:font-medium"
+                >
+                  {option.label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+        </CardHeader>
+
+        {emptyText ? (
+          <CardContent className="py-6">
+            <p className="text-sm text-muted-foreground">{emptyText}</p>
+          </CardContent>
+        ) : null}
+
+        {rows.length > 0 ? (
+          <CardContent className="px-0 py-0">
+            <Table className={allDevices ? "min-w-[780px]" : "min-w-[640px]"}>
+              <TableHeader>
+                <TableRow className="bg-muted/30 hover:bg-muted/30">
+                  <TableHead className="w-[140px] pl-6">Time</TableHead>
                   {allDevices ? (
-                    <th scope="col" className={styles.device}>
-                      Device
-                    </th>
+                    <TableHead className="w-[150px]">Device</TableHead>
                   ) : null}
-                  <th scope="col" className={styles.line}>
-                    Line
-                  </th>
-                  <th scope="col" className={styles.trigger}>
-                    Trigger
-                  </th>
-                  <th scope="col" className={styles.mac}>
-                    New MAC
-                  </th>
-                  <th scope="col" className={styles.result}>
-                    Result
-                  </th>
-                </tr>
-              </thead>
-              <tbody data-expanded={expanded ? "" : undefined}>
+                  <TableHead className="w-[100px]">Line</TableHead>
+                  <TableHead className="w-[130px]">Trigger</TableHead>
+                  <TableHead className="w-[180px]">New MAC</TableHead>
+                  <TableHead className="min-w-[240px] pr-6">Result</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody data-expanded={expanded ? "" : undefined}>
                 {rows.map((event) => {
                   const trigger = describeTrigger(event.trigger);
                   return (
-                    <tr key={event.id}>
-                      <td className={`${styles.nowrap} ${styles.figures}`}>
+                    <TableRow key={event.id}>
+                      <TableCell className="pl-6 font-mono text-xs tabular-nums whitespace-nowrap">
                         {formatDateTime(Date.parse(event.timestamp))}
-                      </td>
+                      </TableCell>
                       {allDevices ? (
-                        <td className={styles.nowrap}>
+                        <TableCell className="font-medium whitespace-nowrap">
                           {event.device_name || "—"}
-                        </td>
+                        </TableCell>
                       ) : null}
-                      <td className={`${styles.nowrap} ${styles.figures}`}>
+                      <TableCell className="font-mono tabular-nums whitespace-nowrap">
                         {event.tag || "—"}
-                      </td>
-                      <td>
-                        <span className={TAG_CLASS[trigger.tone]}>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={TRIGGER_BADGE_VARIANT[trigger.tone]}>
                           {trigger.label}
-                        </span>
-                      </td>
-                      <td
-                        className={`${styles.nowrap} ${styles.figures} ${styles.macValue}`}
-                      >
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="font-mono text-xs tracking-wide tabular-nums whitespace-nowrap text-muted-foreground">
                         {event.macaddr || "—"}
-                      </td>
+                      </TableCell>
                       {event.success ? (
-                        <td className={styles.success}>Reconnected</td>
+                        <TableCell className="min-w-[240px] pr-6 whitespace-normal">
+                          <Badge variant="success">Reconnected</Badge>
+                        </TableCell>
                       ) : (
-                        <td className={styles.failure}>
+                        <TableCell className="min-w-[240px] pr-6 font-medium text-destructive whitespace-normal">
                           Failed{event.error ? ` — ${event.error}` : ""}
-                        </td>
+                        </TableCell>
                       )}
-                    </tr>
+                    </TableRow>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-          {shown.length > EVENT_PREVIEW_LIMIT ? (
-            <button
-              type="button"
-              className={`btn btn-ghost ${styles.more}`}
-              aria-expanded={expanded}
-              onClick={() => setExpandedView(expanded ? null : expandedKey)}
-            >
-              {expanded ? "Show fewer" : `Show all ${shown.length}`}
-            </button>
-          ) : null}
-        </>
-      ) : null}
+              </TableBody>
+            </Table>
+
+            {shown.length > EVENT_PREVIEW_LIMIT ? (
+              <div className="border-t border-border px-6 py-3">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedView(expanded ? null : expandedKey)}
+                >
+                  {expanded ? (
+                    <>
+                      <ChevronUp className="size-4" aria-hidden="true" />
+                      Show fewer
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="size-4" aria-hidden="true" />
+                      Show all {shown.length}
+                    </>
+                  )}
+                </Button>
+              </div>
+            ) : null}
+          </CardContent>
+        ) : null}
+      </Card>
     </section>
   );
 }

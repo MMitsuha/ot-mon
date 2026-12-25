@@ -1,21 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import type { ChartModel } from "@/lib/chart";
+import { useState } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
-  isOpacityTransitionEnd,
-  prefersReducedMotion,
-  transitionTimeMs,
-} from "@/lib/motion";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import type { ChartModel } from "@/lib/chart";
 import { SPEED_UNIT_OPTIONS, type SpeedUnit } from "@/lib/speed-unit";
 import type { DashboardHours } from "@/lib/time-range";
 import { RangeControl } from "./DeviceHeader";
-import { CollapseIcon, ExpandIcon } from "./icons";
 import Legend from "./Legend";
-import Segmented from "./Segmented";
 import TimeChart from "./TimeChart";
-import section from "./Section.module.css";
-import styles from "./SpeedSection.module.css";
 
 const DOWNLOAD = { label: "Download", tone: "ink" } as const;
 const UPLOAD = { label: "Upload", tone: "accent" } as const;
@@ -42,187 +43,132 @@ interface SpeedSectionProps {
 }
 
 function UnitControl({
-  name,
   unit,
   onChange,
 }: {
-  name: string;
   unit: SpeedUnit;
   onChange: (unit: SpeedUnit) => void;
 }) {
   return (
-    <Segmented
-      name={name}
-      label="Speed unit"
-      options={SPEED_UNIT_OPTIONS}
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      size="sm"
+      aria-label="Speed unit"
       value={unit}
-      onChange={onChange}
-    />
+      onValueChange={(value) => {
+        if (value) onChange(value as SpeedUnit);
+      }}
+    >
+      {SPEED_UNIT_OPTIONS.map((option) => (
+        <ToggleGroupItem
+          key={option.value}
+          value={option.value}
+          className="font-mono text-xs tabular-nums"
+        >
+          {option.label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   );
 }
 
 export default function SpeedSection(props: SpeedSectionProps) {
   const [fullscreen, setFullscreen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
 
   return (
-    <section className={styles.section} aria-labelledby="speed-title">
-      <div className={section.head}>
-        <h2 id="speed-title" className={section.title}>
-          Speed
-        </h2>
-        <Legend items={LEGEND} className={styles.legend} />
-        <div className={`${styles.actions} ${section.end}`}>
-          <UnitControl
-            name="speed-unit"
-            unit={props.unit}
-            onChange={props.onUnitChange}
+    <section aria-labelledby="speed-title">
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-border/60 [.border-b]:pb-4">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+            <CardTitle className="text-base">
+              <h2 id="speed-title">Speed</h2>
+            </CardTitle>
+            <Legend items={LEGEND} />
+          </div>
+          <div className="flex items-center gap-2">
+            <UnitControl unit={props.unit} onChange={props.onUnitChange} />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              aria-label="Fullscreen"
+              title="Fullscreen"
+              onClick={() => setFullscreen(true)}
+            >
+              <Maximize2 className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <TimeChart
+            model={props.model}
+            title="Speed"
+            height="320px"
+            loading={props.loading}
+            dimmed={props.dimmed}
           />
-          <button
-            ref={trigger}
-            type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label="Fullscreen"
-            title="Fullscreen"
-            onClick={() => setFullscreen(true)}
-          >
-            <ExpandIcon />
-          </button>
-        </div>
-      </div>
-      <TimeChart
-        model={props.model}
-        title="Speed"
-        height="320px"
-        loading={props.loading}
-        dimmed={props.dimmed}
-      />
-      {fullscreen ? (
-        <SpeedFullscreen
-          {...props}
-          onClose={() => {
-            setFullscreen(false);
-            trigger.current?.focus();
-          }}
-        />
-      ) : null}
+        </CardContent>
+      </Card>
+
+      <Dialog open={fullscreen} onOpenChange={setFullscreen}>
+        <DialogContent
+          showCloseButton={false}
+          className="inset-0 translate-x-0 translate-y-0 max-w-none sm:max-w-none h-dvh rounded-none border-0 bg-card p-4 sm:p-6 shadow-none flex flex-col gap-4"
+        >
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b border-border pb-3">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+              <DialogTitle className="text-xl font-semibold tracking-tight">
+                Speed
+              </DialogTitle>
+              <DialogDescription className="font-mono text-xs tabular-nums">
+                {props.context}
+              </DialogDescription>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2 tabular-nums">
+              <span className="inline-flex items-baseline gap-2">
+                <Legend items={[DOWNLOAD]} />
+                <span className="font-mono text-lg font-semibold tracking-tight text-foreground">
+                  {props.download}
+                </span>
+              </span>
+              <span className="inline-flex items-baseline gap-2">
+                <Legend items={[UPLOAD]} />
+                <span className="font-mono text-lg font-semibold tracking-tight text-foreground">
+                  {props.upload}
+                </span>
+              </span>
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-2.5">
+              <UnitControl unit={props.unit} onChange={props.onUnitChange} />
+              <RangeControl
+                name="range-fullscreen"
+                hours={props.hours}
+                onChange={props.onHoursChange}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label="Exit fullscreen"
+                onClick={() => setFullscreen(false)}
+              >
+                <Minimize2 className="size-3.5" aria-hidden="true" />
+                Exit
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0">
+            <TimeChart
+              model={props.model}
+              title="Speed"
+              loading={props.loading}
+              dimmed={props.dimmed}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
     </section>
-  );
-}
-
-function SpeedFullscreen({
-  model,
-  loading,
-  dimmed,
-  context,
-  download,
-  upload,
-  unit,
-  onUnitChange,
-  hours,
-  onHoursChange,
-  onClose,
-}: SpeedSectionProps & { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const exit = useRef<HTMLButtonElement>(null);
-  const leaving = useRef(false);
-  const exitTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-
-  useEffect(() => {
-    // Unmounting removes the dialog, which also takes it out of the modal
-    // layer, so there is nothing to undo here.
-    if (!dialog.current?.open) dialog.current?.showModal();
-    exit.current?.focus();
-    return () => clearTimeout(exitTimer.current);
-  }, []);
-
-  // Escape and the exit button fade the dialog out before closing it; the
-  // element cannot animate once React has unmounted it.
-  const requestClose = () => {
-    const element = dialog.current;
-    if (!element || leaving.current) return;
-    leaving.current = true;
-    if (prefersReducedMotion()) {
-      element.close();
-      return;
-    }
-    element.dataset.closing = "";
-    const exitMs = transitionTimeMs(window.getComputedStyle(element));
-    if (exitMs === 0) {
-      element.close();
-      return;
-    }
-    // The opacity transition normally closes first; this is only a fallback.
-    exitTimer.current = setTimeout(() => element.close(), exitMs);
-  };
-
-  return (
-    // Exit and Escape both close the dialog natively, which fires onClose.
-    <dialog
-      ref={dialog}
-      className={styles.dialog}
-      aria-labelledby="speed-fullscreen-title"
-      onCancel={(event) => {
-        // Escape: dismiss with the same fade as the button.
-        event.preventDefault();
-        requestClose();
-      }}
-      onTransitionEnd={(event) => {
-        if (!leaving.current || !isOpacityTransitionEnd(event)) return;
-        clearTimeout(exitTimer.current);
-        event.currentTarget.close();
-      }}
-      onClose={(event) => {
-        // A close event can arrive after the dialog was opened again.
-        if (!event.currentTarget.open) onClose();
-      }}
-    >
-      <div className={styles.head}>
-        <div className={styles.title}>
-          <h2 id="speed-fullscreen-title">Speed</h2>
-          <span className={section.note}>{context}</span>
-        </div>
-        <div className={styles.readings}>
-          <span className={styles.reading}>
-            <Legend items={[DOWNLOAD]} />
-            <span className={styles.readingValue}>{download}</span>
-          </span>
-          <span className={styles.reading}>
-            <Legend items={[UPLOAD]} />
-            <span className={styles.readingValue}>{upload}</span>
-          </span>
-        </div>
-        <div className={styles.controls}>
-          <UnitControl
-            name="speed-unit-fullscreen"
-            unit={unit}
-            onChange={onUnitChange}
-          />
-          <RangeControl
-            name="range-fullscreen"
-            hours={hours}
-            onChange={onHoursChange}
-          />
-          <button
-            ref={exit}
-            type="button"
-            className="btn btn-secondary"
-            aria-label="Exit fullscreen"
-            onClick={requestClose}
-          >
-            <CollapseIcon />
-            Exit
-          </button>
-        </div>
-      </div>
-      <div className={styles.chart}>
-        <TimeChart
-          model={model}
-          title="Speed"
-          loading={loading}
-          dimmed={dimmed}
-        />
-      </div>
-    </dialog>
   );
 }

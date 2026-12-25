@@ -5,59 +5,47 @@ function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), "utf8");
 }
 
-describe("dialog CSS fallbacks", () => {
-  test("keeps allow-discrete out of the base transition declarations", () => {
-    const css = source("../components/SpeedSection.module.css");
-    const supports = css.indexOf(
-      "@supports (transition-behavior: allow-discrete)",
+describe("reduced motion and theme CSS invariants", () => {
+  test("reduces backdrop and root view-transition motion under prefers-reduced-motion", () => {
+    const css = source("../app/globals.css");
+    const reducedIndex = css.indexOf(
+      "@media (prefers-reduced-motion: reduce)",
     );
 
-    expect(supports).toBeGreaterThan(-1);
-    expect(css.slice(0, supports)).not.toContain("allow-discrete");
-  });
-
-  test("reduces backdrop motion along with the other pseudo-elements", () => {
-    const css = source("../app/globals.css");
-    const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(reducedIndex).toBeGreaterThan(-1);
+    const reduced = css.slice(reducedIndex);
     expect(reduced).toContain("::backdrop");
-  });
-});
-
-describe("event row motion", () => {
-  test("fades the expanded tbody once instead of animating every new row", () => {
-    const css = source("../components/EventsSection.module.css");
-    const tsx = source("../components/EventsSection.tsx");
-
-    expect(tsx).toContain("<tbody data-expanded={expanded ? \"\" : undefined}>");
-    expect(css).toContain(".table tbody[data-expanded] {");
-    expect(css).toContain(".table tbody[data-expanded] tr {");
-    expect(css).toContain("animation: none;");
+    expect(reduced).toContain("::view-transition-old(root)");
+    expect(reduced).toContain("::view-transition-new(root)");
   });
 
-  test("caps the stagger from row six onward", () => {
-    const css = source("../components/EventsSection.module.css");
-    expect(css).toContain(".table tbody tr:nth-child(n + 6) {");
-    expect(css).not.toContain(".table tbody tr:nth-child(6) {");
+  test("binds Tailwind v4 dark variant to data-theme='dark' matching theme.ts", () => {
+    const css = source("../app/globals.css");
+    const themeTs = source("theme.ts");
+
+    expect(css).toMatch(/@custom-variant\s+dark\b.*\[data-theme="dark"\]/);
+    expect(themeTs).toContain("dataset.theme");
   });
 });
 
 describe("compositor-friendly motion", () => {
-  test("updates meter proportions with scaleX instead of width", () => {
-    const css = source("../components/Section.module.css");
-    const tsx = source("../components/Meter.tsx");
+  test("updates Progress indicator with transform instead of width", () => {
+    const tsx = source("../components/ui/progress.tsx");
 
-    expect(tsx).toContain("style={{ transform: `scaleX(${percent / 100})` }}");
+    expect(tsx).toContain("transition-transform");
+    expect(tsx).toMatch(/style=\{\{\s*transform:\s*`translateX\(/);
     expect(tsx).not.toContain("style={{ width:");
-    expect(css).not.toMatch(/transition:\s*width\b/);
-    expect(css).toMatch(/transition:\s*transform\b/);
+    expect(tsx).not.toContain("transition-[width]");
   });
 
-  test("animates chart paths individually without remounting the SVG", () => {
-    const css = source("../components/TimeChart.module.css");
+  test("animates chart paths with .chart-ink-in without remounting the SVG", () => {
+    const css = source("../app/globals.css");
     const tsx = source("../components/TimeChart.tsx");
 
+    expect(css).toContain("@keyframes chart-ink-in");
+    expect(css).toContain(".chart-ink-in {");
+    expect(tsx).toContain("chart-ink-in");
     expect(tsx).not.toContain("key={model.series.map");
-    expect(tsx).toContain("styles.series");
-    expect(css).toContain(".series {");
+    expect(tsx).not.toMatch(/<svg[^>]*\bkey=/);
   });
 });

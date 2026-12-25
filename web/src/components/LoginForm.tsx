@@ -1,8 +1,20 @@
 "use client";
 
+import { Activity, AlertCircle, Loader2, ShieldCheck } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { responseError } from "@/lib/http";
-import styles from "./LoginForm.module.css";
 
 export default function LoginForm({ nextPath }: { nextPath: string }) {
   const [error, setError] = useState<string | null>(null);
@@ -38,59 +50,103 @@ export default function LoginForm({ nextPath }: { nextPath: string }) {
   };
 
   return (
-    <main className={styles.page}>
-      <section className={styles.card} aria-labelledby="auth-title">
-        <span className={styles.kicker}>ot-mon</span>
-        <h1 id="auth-title" className={styles.title}>
-          需要身份验证
-        </h1>
-        <p className={styles.description}>登录后才能访问监控数据与设备管理。</p>
+    <main className="flex min-h-screen items-center justify-center bg-background p-4">
+      <section className="w-full max-w-sm" aria-labelledby="auth-title">
+        <Card className="animate-in fade-in-0 slide-in-from-bottom-2 duration-300 shadow-sm">
+          <CardHeader className="space-y-3">
+            <div className="flex items-center gap-2">
+              <span className="flex size-7 items-center justify-center rounded-md bg-success/15 text-success dark:bg-success/20">
+                <Activity className="size-4" aria-hidden="true" />
+              </span>
+              <span className="text-sm font-semibold tracking-tight text-foreground">
+                ot-mon
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              <CardTitle>
+                <h1
+                  id="auth-title"
+                  className="text-2xl font-semibold tracking-tight"
+                >
+                  需要身份验证
+                </h1>
+              </CardTitle>
+              <CardDescription>
+                登录后才能访问监控数据与设备管理。
+              </CardDescription>
+            </div>
+          </CardHeader>
 
-        <form className={styles.form} onSubmit={submit}>
-          <div className="field">
-            <label htmlFor="auth-username">用户名</label>
-            <input
-              id="auth-username"
-              className="input"
-              name="username"
-              type="text"
-              autoComplete="username"
-              autoFocus
-              required
-              disabled={submitting}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="auth-password">密码</label>
-            <input
-              id="auth-password"
-              className="input"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-              disabled={submitting}
-            />
-          </div>
+          <CardContent>
+            <form onSubmit={submit}>
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="auth-username">用户名</Label>
+                  <Input
+                    id="auth-username"
+                    name="username"
+                    type="text"
+                    autoComplete="username"
+                    autoFocus
+                    required
+                    disabled={submitting}
+                    aria-invalid={error ? true : undefined}
+                  />
+                </div>
 
-          <div className={styles.feedback} aria-live="polite">
-            {error ? (
-              <p className={styles.error} role="alert">
-                {error}
-              </p>
-            ) : null}
-          </div>
+                <div className="flex flex-col gap-2">
+                  <Label htmlFor="auth-password">密码</Label>
+                  <Input
+                    id="auth-password"
+                    name="password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    disabled={submitting}
+                    aria-invalid={error ? true : undefined}
+                  />
+                </div>
+              </div>
 
-          <button
-            type="submit"
-            className="btn btn-primary btn-block"
-            disabled={submitting}
-          >
-            {submitting ? "正在验证…" : "登录"}
-          </button>
-        </form>
+              <div aria-live="polite">
+                {error ? (
+                  <Alert
+                    variant="destructive"
+                    className="mt-4 animate-in fade-in-0 slide-in-from-top-1 duration-200"
+                  >
+                    <AlertCircle className="size-4" aria-hidden="true" />
+                    <AlertDescription>{error}</AlertDescription>
+                  </Alert>
+                ) : null}
+              </div>
 
-        <p className={styles.footnote}>凭据仅用于建立受保护的浏览器会话</p>
+              <Button
+                type="submit"
+                className="mt-5 w-full"
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <>
+                    <Loader2
+                      className="size-4 animate-spin"
+                      aria-hidden="true"
+                    />
+                    正在验证…
+                  </>
+                ) : (
+                  "登录"
+                )}
+              </Button>
+            </form>
+          </CardContent>
+
+          <CardFooter className="justify-center border-t">
+            <p className="flex items-center gap-1.5 text-center text-xs text-muted-foreground">
+              <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>凭据仅用于建立受保护的浏览器会话</span>
+            </p>
+          </CardFooter>
+        </Card>
       </section>
     </main>
   );
