@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
@@ -138,16 +138,15 @@ impl TelegramConfig {
             .chat_id
             .parse::<i64>()
             .context("telegram.chat_id 必须是非零整数")?;
-        if chat_id == 0 {
-            anyhow::bail!("telegram.chat_id 必须是非零整数");
-        }
+        ensure!(chat_id != 0, "telegram.chat_id 必须是非零整数");
         Ok(chat_id)
     }
 
     fn validate(&self) -> Result<()> {
-        if is_blank_or_padded(&self.bot_token) {
-            anyhow::bail!("telegram.bot_token 不能为空或包含首尾空白");
-        }
+        ensure!(
+            !is_blank_or_padded(&self.bot_token),
+            "telegram.bot_token 不能为空或包含首尾空白"
+        );
         self.parsed_chat_id()?;
         Ok(())
     }
@@ -172,21 +171,21 @@ pub struct DeviceConfig {
 }
 
 pub(crate) fn daily_relogin_cron(time: &str) -> Result<String> {
-    let bytes = time.as_bytes();
-    if bytes.len() != 5
-        || bytes[2] != b':'
-        || !bytes[..2].iter().all(u8::is_ascii_digit)
-        || !bytes[3..].iter().all(u8::is_ascii_digit)
-    {
-        anyhow::bail!("时间格式错误，需要 HH:MM，实际: {time}");
-    }
-    let hour: u32 = time[..2].parse()?;
-    let minute: u32 = time[3..].parse()?;
-    if hour > 23 || minute > 59 {
-        anyhow::bail!("时间范围错误: {time}");
-    }
+    let Some((hour, minute)) = time.split_once(':').filter(|(h, m)| {
+        h.len() == 2 && m.len() == 2 && h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit())
+    }) else {
+        bail!("时间格式错误，需要 HH:MM，实际: {time}");
+    };
+    let hour: u32 = hour.parse()?;
+    let minute: u32 = minute.parse()?;
+    ensure!(hour <= 23 && minute <= 59, "时间范围错误: {time}");
     // tokio-cron-scheduler 格式: sec min hour day month day-of-week
     Ok(format!("0 {minute} {hour} * * *"))
+}
+
+fn ensure_positive(field: &str, value: u64) -> Result<()> {
+    ensure!(value > 0, "{field} 必须大于 0");
+    Ok(())
 }
 
 impl Config {
@@ -208,10 +207,13 @@ impl Config {
         self.monitored_devices().filter(|device| !device.dry)
     }
 
+    /// Devices marked `disable`, neither monitored nor relogged.
+    pub fn disabled_devices(&self) -> impl Iterator<Item = &DeviceConfig> {
+        self.devices.iter().filter(|device| device.disable)
+    }
+
     fn validate(&self) -> Result<()> {
-        if self.devices.is_empty() {
-            anyhow::bail!("配置文件中没有设备");
-        }
+        ensure!(!self.devices.is_empty(), "配置文件中没有设备");
         self.monitor.validate()?;
         self.srun.validate()?;
         validate_devices(&self.devices)?;
@@ -221,25 +223,26 @@ impl Config {
 
 impl MonitorConfig {
     fn validate(&self) -> Result<()> {
-        if self.poll_interval_secs == 0 {
-            anyhow::bail!("monitor.poll_interval_secs 必须大于 0");
+        for (field, value) in [
+            ("monitor.poll_interval_secs", self.poll_interval_secs),
+            (
+                "monitor.disconnect_threshold",
+                u64::from(self.disconnect_threshold),
+            ),
+            (
+                "monitor.dead_line_low_speed_secs",
+                self.dead_line_low_speed_secs,
+            ),
+            ("monitor.relogin_window_secs", self.relogin_window_secs),
+            ("monitor.relogin_cooldown_secs", self.relogin_cooldown_secs),
+        ] {
+            ensure_positive(field, value)?;
         }
-        if self.disconnect_threshold == 0 {
-            anyhow::bail!("monitor.disconnect_threshold 必须大于 0");
-        }
-        if self.dead_line_low_speed_secs == 0 {
-            anyhow::bail!("monitor.dead_line_low_speed_secs 必须大于 0");
-        }
+        ensure!(
+            self.relogin_limit != Some(0),
+            "monitor.relogin_limit 配置后必须大于 0"
+        );
         self.probe.validate()?;
-        if self.relogin_limit == Some(0) {
-            anyhow::bail!("monitor.relogin_limit 配置后必须大于 0");
-        }
-        if self.relogin_window_secs == 0 {
-            anyhow::bail!("monitor.relogin_window_secs 必须大于 0");
-        }
-        if self.relogin_cooldown_secs == 0 {
-            anyhow::bail!("monitor.relogin_cooldown_secs 必须大于 0");
-        }
         if let Some(time) = self.daily_relogin_time.as_deref() {
             daily_relogin_cron(time)
                 .with_context(|| format!("monitor.daily_relogin_time 配置无效: {time}"))?;
@@ -253,27 +256,26 @@ impl ProbeConfig {
         if !self.enabled {
             return Ok(());
         }
-        if is_blank_or_padded(&self.username) {
-            anyhow::bail!("monitor.probe.username 启用探测后不能为空或包含首尾空白");
-        }
-        if self.password.is_empty() {
-            anyhow::bail!("monitor.probe.password 启用探测后不能为空");
-        }
-        if self.port == 0 {
-            anyhow::bail!("monitor.probe.port 必须大于 0");
-        }
-        if self.timeout_secs == 0 {
-            anyhow::bail!("monitor.probe.timeout_secs 必须大于 0");
-        }
-        if self.echo_services.is_empty() {
-            anyhow::bail!("monitor.probe.echo_services 启用探测后不能为空");
-        }
+        ensure!(
+            !is_blank_or_padded(&self.username),
+            "monitor.probe.username 启用探测后不能为空或包含首尾空白"
+        );
+        ensure!(
+            !self.password.is_empty(),
+            "monitor.probe.password 启用探测后不能为空"
+        );
+        ensure_positive("monitor.probe.port", u64::from(self.port))?;
+        ensure_positive("monitor.probe.timeout_secs", self.timeout_secs)?;
+        ensure!(
+            !self.echo_services.is_empty(),
+            "monitor.probe.echo_services 启用探测后不能为空"
+        );
         for service in &self.echo_services {
-            if !(service.starts_with("http://") || service.starts_with("https://"))
-                || service.chars().any(char::is_whitespace)
-            {
-                anyhow::bail!("monitor.probe.echo_services 中的地址必须是 http(s) URL: {service}");
-            }
+            ensure!(
+                (service.starts_with("http://") || service.starts_with("https://"))
+                    && !service.chars().any(char::is_whitespace),
+                "monitor.probe.echo_services 中的地址必须是 http(s) URL: {service}"
+            );
         }
         Ok(())
     }
@@ -282,21 +284,22 @@ impl ProbeConfig {
 impl SrunConfig {
     fn validate(&self) -> Result<()> {
         let url = reqwest::Url::parse(&self.url).context("srun.url 必须是有效的绝对 URL")?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-            anyhow::bail!("srun.url 必须是带主机名的 http 或 https URL");
-        }
-        if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-            anyhow::bail!("srun.url 只能包含服务根地址，不能包含路径、查询参数或片段");
-        }
+        ensure!(
+            matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
+            "srun.url 必须是带主机名的 http 或 https URL"
+        );
+        ensure!(
+            url.path() == "/" && url.query().is_none() && url.fragment().is_none(),
+            "srun.url 只能包含服务根地址，不能包含路径、查询参数或片段"
+        );
 
         let interface = &self.parent_interface;
-        if is_blank_or_padded(interface) || interface.len() > 15 || interface.contains('\0') {
-            anyhow::bail!("srun.parent_interface 不是有效的 Linux 接口名");
-        }
+        ensure!(
+            !is_blank_or_padded(interface) && interface.len() <= 15 && !interface.contains('\0'),
+            "srun.parent_interface 不是有效的 Linux 接口名"
+        );
         if let Some(api_key) = self.api_key.as_deref() {
-            if api_key.trim().is_empty() {
-                anyhow::bail!("srun.api_key 配置后不能为空");
-            }
+            ensure!(!api_key.trim().is_empty(), "srun.api_key 配置后不能为空");
             reqwest::header::HeaderValue::from_str(api_key)
                 .context("srun.api_key 包含不能用于 HTTP 请求头的字符")?;
         }
@@ -305,37 +308,64 @@ impl SrunConfig {
 }
 
 fn validate_devices(devices: &[DeviceConfig]) -> Result<()> {
-    if devices.iter().any(|device| {
-        device
-            .userinfo_path
-            .as_deref()
-            .is_some_and(|path| path.trim().is_empty())
-    }) {
-        anyhow::bail!("devices[].userinfo_path 配置后不能为空");
-    }
-
     let mut device_names = HashSet::with_capacity(devices.len());
     let mut device_ips = HashSet::with_capacity(devices.len());
     for (index, device) in devices.iter().enumerate() {
-        if is_blank_or_padded(&device.name) {
-            anyhow::bail!("devices[{index}].name 不能为空或包含首尾空白");
-        }
-        if device.ip.parse::<Ipv4Addr>().is_err() {
-            anyhow::bail!("devices[{index}].ip 必须是合法的 IPv4 地址");
-        }
-        if !device_names.insert(device.name.as_str()) {
-            anyhow::bail!("devices[].name 不能重复: {}", device.name);
-        }
-        if !device_ips.insert(device.ip.as_str()) {
-            anyhow::bail!("devices[].ip 不能重复: {}", device.ip);
-        }
+        ensure!(
+            device
+                .userinfo_path
+                .as_deref()
+                .is_none_or(|path| !path.trim().is_empty()),
+            "devices[].userinfo_path 配置后不能为空"
+        );
+        ensure!(
+            !is_blank_or_padded(&device.name),
+            "devices[{index}].name 不能为空或包含首尾空白"
+        );
+        ensure!(
+            device.ip.parse::<Ipv4Addr>().is_ok(),
+            "devices[{index}].ip 必须是合法的 IPv4 地址"
+        );
+        ensure!(
+            device_names.insert(device.name.as_str()),
+            "devices[].name 不能重复: {}",
+            device.name
+        );
+        ensure!(
+            device_ips.insert(device.ip.as_str()),
+            "devices[].ip 不能重复: {}",
+            device.ip
+        );
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, DeviceConfig, MongoConfig, MonitorConfig, SrunConfig, daily_relogin_cron};
+    use super::{
+        Config, DeviceConfig, MongoConfig, MonitorConfig, ProbeConfig, SrunConfig,
+        daily_relogin_cron,
+    };
+
+    fn assert_invalid(mutate: impl FnOnce(&mut Config), expected_err: &str) {
+        let mut config = valid_config();
+        mutate(&mut config);
+        let err = config.validate().unwrap_err().to_string();
+        assert!(
+            err.contains(expected_err),
+            "expected error containing {expected_err:?}, got {err:?}"
+        );
+    }
+
+    fn device(name: &str, ip: &str, dry: bool, disable: bool) -> DeviceConfig {
+        DeviceConfig {
+            name: name.to_string(),
+            ip: ip.to_string(),
+            dry,
+            disable,
+            userinfo_path: None,
+        }
+    }
 
     fn valid_config() -> Config {
         toml::from_str(
@@ -452,46 +482,35 @@ mod tests {
 
     #[test]
     fn config_rejects_invalid_slow_line_and_probe_settings() {
-        let valid_probe = || super::ProbeConfig {
-            enabled: true,
-            username: "xyuser".to_string(),
-            password: "secret".to_string(),
-            ..super::ProbeConfig::default()
+        let assert_invalid_probe = |mutate: fn(&mut ProbeConfig), expected_err: &str| {
+            assert_invalid(
+                |config| {
+                    let mut probe = ProbeConfig {
+                        enabled: true,
+                        username: "xyuser".to_string(),
+                        password: "secret".to_string(),
+                        ..ProbeConfig::default()
+                    };
+                    mutate(&mut probe);
+                    config.monitor.probe = probe;
+                },
+                expected_err,
+            );
         };
-        let rejection = |config: Config| config.validate().unwrap_err().to_string();
-        let rejected_probe = |probe: super::ProbeConfig| {
-            let mut config = valid_config();
-            config.monitor.probe = probe;
-            rejection(config)
-        };
 
-        let mut config = valid_config();
-        config.monitor.dead_line_low_speed_secs = 0;
-        assert!(rejection(config).contains("dead_line_low_speed_secs"));
-
-        let mut probe = valid_probe();
-        probe.username = " ".to_string();
-        assert!(rejected_probe(probe).contains("username"));
-
-        let mut probe = valid_probe();
-        probe.password.clear();
-        assert!(rejected_probe(probe).contains("password"));
-
-        let mut probe = valid_probe();
-        probe.port = 0;
-        assert!(rejected_probe(probe).contains("port"));
-
-        let mut probe = valid_probe();
-        probe.timeout_secs = 0;
-        assert!(rejected_probe(probe).contains("timeout_secs"));
-
-        let mut probe = valid_probe();
-        probe.echo_services.clear();
-        assert!(rejected_probe(probe).contains("echo_services"));
-
-        let mut probe = valid_probe();
-        probe.echo_services = vec!["ftp://example.com".to_string()];
-        assert!(rejected_probe(probe).contains("http"));
+        assert_invalid(
+            |c| c.monitor.dead_line_low_speed_secs = 0,
+            "dead_line_low_speed_secs",
+        );
+        assert_invalid_probe(|p| p.username = " ".to_string(), "username");
+        assert_invalid_probe(|p| p.password.clear(), "password");
+        assert_invalid_probe(|p| p.port = 0, "port");
+        assert_invalid_probe(|p| p.timeout_secs = 0, "timeout_secs");
+        assert_invalid_probe(|p| p.echo_services.clear(), "echo_services");
+        assert_invalid_probe(
+            |p| p.echo_services = vec!["ftp://example.com".to_string()],
+            "http",
+        );
     }
 
     #[test]
@@ -541,24 +560,10 @@ mod tests {
 
     #[test]
     fn config_rejects_zero_monitor_limits() {
-        let mut config = valid_config();
-        config.monitor.poll_interval_secs = 0;
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("poll_interval_secs")
-        );
-
-        let mut config = valid_config();
-        config.monitor.disconnect_threshold = 0;
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("disconnect_threshold")
+        assert_invalid(|c| c.monitor.poll_interval_secs = 0, "poll_interval_secs");
+        assert_invalid(
+            |c| c.monitor.disconnect_threshold = 0,
+            "disconnect_threshold",
         );
     }
 
@@ -584,116 +589,67 @@ mod tests {
         config.monitor.relogin_limit = Some(1);
         config.validate().unwrap();
 
-        let rejection = |config: Config| config.validate().unwrap_err().to_string();
-
-        let mut config = valid_config();
-        config.monitor.relogin_limit = Some(0);
-        assert!(rejection(config).contains("relogin_limit"));
-
-        let mut config = valid_config();
-        config.monitor.relogin_window_secs = 0;
-        assert!(rejection(config).contains("relogin_window_secs"));
-
-        let mut config = valid_config();
-        config.monitor.relogin_cooldown_secs = 0;
-        assert!(rejection(config).contains("relogin_cooldown_secs"));
+        assert_invalid(|c| c.monitor.relogin_limit = Some(0), "relogin_limit");
+        assert_invalid(|c| c.monitor.relogin_window_secs = 0, "relogin_window_secs");
+        assert_invalid(
+            |c| c.monitor.relogin_cooldown_secs = 0,
+            "relogin_cooldown_secs",
+        );
     }
 
     #[test]
     fn config_rejects_invalid_srun_settings() {
-        let mut config = valid_config();
-        config.srun.url = "http://127.0.0.1:3000/api".to_string();
-        assert!(config.validate().is_err());
-
-        let mut config = valid_config();
-        config.srun.parent_interface = " eth0".to_string();
-        assert!(config.validate().is_err());
-
-        let mut config = valid_config();
-        config.srun.api_key = Some("   ".to_string());
-        assert!(config.validate().is_err());
-
-        let mut config = valid_config();
-        config.srun.api_key = Some("invalid\nkey".to_string());
-        assert!(config.validate().is_err());
+        assert_invalid(
+            |c| c.srun.url = "http://127.0.0.1:3000/api".to_string(),
+            "srun.url",
+        );
+        assert_invalid(
+            |c| c.srun.parent_interface = " eth0".to_string(),
+            "parent_interface",
+        );
+        assert_invalid(|c| c.srun.api_key = Some("   ".to_string()), "api_key");
+        assert_invalid(
+            |c| c.srun.api_key = Some("invalid\nkey".to_string()),
+            "api_key",
+        );
     }
 
     #[test]
     fn config_rejects_blank_device_userinfo_path() {
-        let mut config = valid_config();
-        config.devices[0].userinfo_path = Some(" ".to_string());
-        assert!(config.validate().is_err());
+        assert_invalid(
+            |c| c.devices[0].userinfo_path = Some(" ".to_string()),
+            "userinfo_path",
+        );
     }
 
     #[test]
     fn config_rejects_invalid_or_ambiguous_devices() {
-        let mut config = valid_config();
-        config.devices[0].ip = "router.example".to_string();
-        assert!(config.validate().unwrap_err().to_string().contains("IPv4"));
-
-        let mut config = valid_config();
-        config.devices.push(DeviceConfig {
-            name: config.devices[0].name.clone(),
-            ip: "192.0.2.2".to_string(),
-            dry: false,
-            disable: false,
-            userinfo_path: None,
-        });
-        assert!(config.validate().unwrap_err().to_string().contains("name"));
-
-        let mut config = valid_config();
-        config.devices.push(DeviceConfig {
-            name: "second-device".to_string(),
-            ip: config.devices[0].ip.clone(),
-            dry: false,
-            disable: false,
-            userinfo_path: None,
-        });
-        assert!(config.validate().unwrap_err().to_string().contains("ip"));
+        assert_invalid(|c| c.devices[0].ip = "router.example".to_string(), "IPv4");
+        assert_invalid(
+            |c| {
+                let name = c.devices[0].name.clone();
+                c.devices.push(device(&name, "192.0.2.2", false, false));
+            },
+            "name",
+        );
+        assert_invalid(
+            |c| {
+                let ip = c.devices[0].ip.clone();
+                c.devices.push(device("second-device", &ip, false, false));
+            },
+            "ip",
+        );
     }
 
     #[test]
     fn config_rejects_invalid_telegram_destination() {
-        let mut config = valid_config();
-        config.telegram.chat_id = "not-a-chat".to_string();
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("chat_id")
-        );
-
-        let mut config = valid_config();
-        config.telegram.chat_id = "0".to_string();
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("chat_id")
-        );
-
-        let mut config = valid_config();
-        config.telegram.bot_token = " ".to_string();
-        assert!(
-            config
-                .validate()
-                .unwrap_err()
-                .to_string()
-                .contains("bot_token")
-        );
+        assert_invalid(|c| c.telegram.chat_id = "not-a-chat".to_string(), "chat_id");
+        assert_invalid(|c| c.telegram.chat_id = "0".to_string(), "chat_id");
+        assert_invalid(|c| c.telegram.bot_token = " ".to_string(), "bot_token");
     }
 
     #[test]
     fn relogin_devices_exclude_dry_and_disabled_devices() {
-        let device = |name: &str, ip: &str, dry: bool, disable: bool| DeviceConfig {
-            name: name.to_string(),
-            ip: ip.to_string(),
-            dry,
-            disable,
-            userinfo_path: None,
-        };
         let mut config = valid_config();
         config.devices = vec![
             device("dry-device", "192.0.2.1", true, false),
@@ -713,6 +669,11 @@ mod tests {
             .map(|device| device.name.as_str())
             .collect();
         assert_eq!(relogin, ["relogin-device"]);
+        let disabled: Vec<_> = config
+            .disabled_devices()
+            .map(|device| device.name.as_str())
+            .collect();
+        assert_eq!(disabled, ["disabled-device", "disabled-dry-device"]);
     }
 
     #[test]
@@ -737,9 +698,10 @@ mod tests {
             assert!(daily_relogin_cron(value).is_err(), "{value} should fail");
         }
 
-        let mut config = valid_config();
-        config.monitor.daily_relogin_time = Some("24:00".to_string());
-        assert!(config.validate().is_err());
+        assert_invalid(
+            |c| c.monitor.daily_relogin_time = Some("24:00".to_string()),
+            "daily_relogin_time",
+        );
     }
 
     #[test]

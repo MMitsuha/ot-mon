@@ -2,32 +2,20 @@ use serde::{Deserialize, Serialize};
 
 // ---- 设备 PPPoE 状态响应 ----
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 pub struct PppoeStatusResponse {
-    pub platform: String,
-    pub version: String,
-    pub sn: String,
-    pub forwarding: bool,
-    pub runmode: String,
-    pub errcode: i32,
     pub totalline: i32,
-    pub convergeline: i32,
     pub connectedline: i32,
-    pub errmsg: String,
     /// 设备错误信封字段。鉴权失败等情况下该接口返回
     /// `{"code":10016,"message":"登录过期，请重新登录"}`,正常状态响应不含 code/message。
     /// code 为 `Some(非0)` 表示这是错误响应而非真实状态,不能当成"空的成功响应"入库。
     pub code: Option<i32>,
     pub message: String,
-    pub ipv6: String,
-    pub recordtime: i64,
-    pub redialtime: String,
     pub multidial: Vec<DialStatus>,
-    pub trafficmode: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct DialStatus {
     pub tag: String,
@@ -38,36 +26,20 @@ pub struct DialStatus {
     pub dialnumber: i32,
     pub nic: String,
     pub macaddr: String,
-    pub macconf: String,
     pub ipaddr: String,
-    pub netmask: String,
-    pub gateway: String,
     pub disable: bool,
-    pub dns1: String,
-    pub dns2: String,
     pub status: String,
-    pub statustime: i64,
     pub errcode: i32,
     pub errmsg: String,
     /// 设备上报的实时上行速率 (字节/秒)。用 `Option` 区分"没上报"和"上报 0"，
     /// 没上报的固件不能触发低速探测。
     pub upspeed: Option<i64>,
     pub downspeed: i64,
-    pub sentbytes: String,
-    pub recvbytes: String,
     pub logicnic: String,
     pub practicnic: String,
-    pub updatetime: i64,
     pub lineid: i32,
-    pub magicid: i32,
-    pub netcfg: bool,
-    pub kepthost: bool,
-    pub staticipv6: bool,
-    pub netns: String,
-    pub maxinterval: i32,
     pub bandlimit: i64,
     pub qinq: String,
-    pub mtu: i32,
     pub modifiedtime: String,
     pub acname: String,
     pub servicename: String,
@@ -306,7 +278,7 @@ pub struct LoginInfoResult {
 
 // ---- 设备硬件状态响应 (/v1.0/devices/status) ----
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 pub struct HardwareStatusResponse {
     /// 设备错误信封字段。正常硬件状态响应不含 `code` / `message`。
@@ -317,7 +289,6 @@ pub struct HardwareStatusResponse {
     pub mem: Vec<MemInfo>,
     pub disk: Option<DiskData>,
     pub io: Vec<serde_json::Value>,
-    pub network: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -418,13 +389,10 @@ mod tests {
             qinq: "q".to_string(),
             bandwidth: 100,
             bandlimit: 200,
-            maxinterval: 30,
             dialnumber: 2,
             nic: "eth0".to_string(),
             macaddr: "00:00:00:00:00:01".to_string(),
             ipaddr: "10.0.0.2".to_string(),
-            gateway: "10.0.0.1".to_string(),
-            dns1: "10.0.0.53".to_string(),
             disable: true,
             modifiedtime: "m".to_string(),
             ..DialStatus::default()

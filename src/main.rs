@@ -69,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
         ),
         None => tracing::info!("ℹ️ relogin_limit 未配置，自动重拨不限次数"),
     }
-    for device in config.devices.iter().filter(|device| device.disable) {
+    for device in config.disabled_devices() {
         tracing::info!(device = %device.name, "ℹ️ 设备已禁用，不监控也不重拨");
     }
 

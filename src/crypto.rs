@@ -4,6 +4,7 @@ use md5::{Digest as _, Md5};
 use rand::Rng;
 use rsa::{Oaep, RsaPublicKey, pkcs8::DecodePublicKey};
 use sha1::Sha1;
+use std::sync::LazyLock;
 
 use crate::api::types::{EncryptedRequest, NetworkLineEntry};
 use crate::error::{OtMonError, Result};
@@ -14,6 +15,10 @@ MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCzxrU88w3L8WhJWNYlWciyr6Et
 GUYJUd8bUaVQowBgiS6ugFa/9XlNWX8Emj681kWFRCbEiQzDmwvg33vEA4HaK1e2
 LdNEOC+bK2+C9bzz8QIDAQAB
 -----END PUBLIC KEY-----";
+
+static RSA_PUBLIC_KEY: LazyLock<RsaPublicKey> = LazyLock::new(|| {
+    RsaPublicKey::from_public_key_pem(RSA_PUBLIC_KEY_PEM).expect("内置 RSA 公钥解析失败")
+});
 
 const SIGNING_KEY: &str = "GZdfQTVtx7xib71FqIyWrUhwzqZ55KJo";
 const RANDOM_CHARSET: &[u8] = b"ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678";
@@ -51,24 +56,21 @@ pub fn encrypt_request(entries: &[NetworkLineEntry]) -> Result<EncryptedRequest>
 
 /// OpenSSL EVP_BytesToKey (MD5, 1 iteration) — CryptoJS 默认密钥派生
 fn evp_bytes_to_key(password: &[u8], salt: &[u8]) -> ([u8; 32], [u8; 16]) {
-    let mut derived = Vec::with_capacity(48);
-    let mut block = Vec::new();
-
-    while derived.len() < 48 {
-        block = Md5::new()
-            .chain_update(&block)
+    let md5 = |prev: &[u8]| {
+        Md5::new()
+            .chain_update(prev)
             .chain_update(password)
             .chain_update(salt)
             .finalize()
-            .to_vec();
-        derived.extend_from_slice(&block);
-    }
+    };
+    let d1 = md5(&[]);
+    let d2 = md5(&d1);
+    let d3 = md5(&d2);
 
     let mut key = [0u8; 32];
-    let mut iv = [0u8; 16];
-    key.copy_from_slice(&derived[..32]);
-    iv.copy_from_slice(&derived[32..48]);
-    (key, iv)
+    key[..16].copy_from_slice(&d1);
+    key[16..].copy_from_slice(&d2);
+    (key, d3.into())
 }
 
 /// AES-256-CBC 加密 (CryptoJS OpenSSL 格式: Base64("Salted__" + salt + ciphertext))
@@ -87,11 +89,8 @@ fn aes_encrypt_cryptojs_with_salt(plaintext: &str, passphrase: &str, salt: &[u8;
 
 /// RSA-OAEP (SHA-1) 加密
 fn rsa_encrypt(plaintext: &str) -> Result<String> {
-    let public_key = RsaPublicKey::from_public_key_pem(RSA_PUBLIC_KEY_PEM)
-        .map_err(|e| OtMonError::Crypto(format!("RSA 公钥解析失败: {e}")))?;
-
     // rsa crate 用 rand_core 0.6，需要用它自己的 OsRng
-    let encrypted = public_key
+    let encrypted = RSA_PUBLIC_KEY
         .encrypt(
             &mut rsa::rand_core::OsRng,
             Oaep::new::<Sha1>(),
@@ -115,15 +114,20 @@ fn generate_sign(params: &[(&str, &str)]) -> String {
     let mut sorted = params.to_vec();
     sorted.sort_by_key(|&(name, _)| name);
 
-    let mut sign_str: String = sorted
-        .iter()
-        .filter(|&&(name, _)| name != "sign")
-        .map(|(name, value)| format!("{name}={value}&"))
-        .collect();
-    sign_str.push_str("key=");
-    sign_str.push_str(SIGNING_KEY);
+    let mut hasher = Md5::new();
+    for (name, value) in sorted {
+        if name == "sign" {
+            continue;
+        }
+        hasher.update(name);
+        hasher.update(b"=");
+        hasher.update(value);
+        hasher.update(b"&");
+    }
+    hasher.update(b"key=");
+    hasher.update(SIGNING_KEY);
 
-    format!("{:x}", Md5::digest(sign_str.as_bytes()))
+    format!("{:x}", hasher.finalize())
 }
 
 #[cfg(test)]

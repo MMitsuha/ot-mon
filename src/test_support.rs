@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
@@ -106,56 +106,43 @@ impl Drop for TestServer {
 }
 
 async fn read_request(stream: &mut TcpStream) -> Option<Request> {
-    let mut raw = Vec::new();
-    let mut header_end = None;
-    let mut content_length = 0;
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).await.ok()? == 0 {
+        return None;
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
 
+    let mut headers = Vec::new();
     loop {
-        let mut chunk = [0_u8; 4096];
-        let read = stream.read(&mut chunk).await.ok()?;
-        if read == 0 {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.ok()? == 0 {
             return None;
         }
-        raw.extend_from_slice(&chunk[..read]);
-
-        if header_end.is_none()
-            && let Some(position) = raw.windows(4).position(|part| part == b"\r\n\r\n")
-        {
-            let end = position + 4;
-            content_length = String::from_utf8_lossy(&raw[..end])
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())?
-                })
-                .unwrap_or_default();
-            header_end = Some(end);
+        if line == "\r\n" || line == "\n" {
+            break;
         }
-
-        if let Some(end) = header_end
-            && raw.len() >= end + content_length
-        {
-            let head = String::from_utf8_lossy(&raw[..end]).into_owned();
-            let body = String::from_utf8_lossy(&raw[end..]).into_owned();
-            let mut lines = head.lines();
-            let mut request_line = lines.next()?.split_whitespace();
-            let method = request_line.next()?.to_string();
-            let path = request_line.next()?.to_string();
-            let headers = lines
-                .filter_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    Some((name.trim().to_string(), value.trim().to_string()))
-                })
-                .collect();
-            return Some(Request {
-                method,
-                path,
-                headers,
-                body,
-            });
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
         }
     }
+
+    let content_length = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; content_length];
+    reader.read_exact(&mut body).await.ok()?;
+
+    Some(Request {
+        method,
+        path,
+        headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
 }
 
 async fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
@@ -205,10 +192,11 @@ pub async fn fake_srun() -> TestServer {
         let count = request.json()["count"].as_u64().unwrap() as usize;
         let results: Vec<_> = (0..count)
             .map(|index| {
+                let mac = fake_mac(index);
                 serde_json::json!({
-                    "mac": fake_mac(index),
+                    "mac": mac,
                     "success": true,
-                    "data": {"ip": "10.0.0.8", "username": "campus-user", "mac": fake_mac(index)},
+                    "data": {"ip": "10.0.0.8", "username": "campus-user", "mac": mac},
                 })
             })
             .collect();

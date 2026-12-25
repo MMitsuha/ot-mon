@@ -52,7 +52,7 @@ impl SrunClient {
         userinfo_path: Option<&str>,
     ) -> Result<Vec<String>> {
         let mut macs = Vec::new();
-        let mut retries_remaining = max_retries;
+        let mut retries = 0_u32;
         let mut batch_count = 0_u32;
 
         while (macs.len() as u32) < needed {
@@ -63,12 +63,12 @@ impl SrunClient {
 
             let accepted = accept_batch(batch.results, requested as usize, &mut macs)?;
             if accepted < requested as usize {
-                if retries_remaining == 0 {
+                if retries >= max_retries {
                     break;
                 }
-                retries_remaining -= 1;
+                retries += 1;
                 tracing::info!(
-                    retry = max_retries - retries_remaining,
+                    retry = retries,
                     remaining = needed - macs.len() as u32,
                     "🔄 重试批量登录..."
                 );
@@ -240,7 +240,7 @@ mod tests {
     use super::{SrunClient, accept_batch};
     use crate::api::types::{SrunApiError, SrunLoginData, SrunRandomLoginResult};
     use crate::config::SrunConfig;
-    use crate::test_support::TestServer;
+    use crate::test_support::{TestServer, ok};
     use std::sync::Arc;
     use tokio::sync::oneshot;
     use tokio::time::{Duration, timeout};
@@ -321,10 +321,9 @@ mod tests {
 
     #[tokio::test]
     async fn sends_api_key_and_accepts_current_random_login_contract() {
-        let server = TestServer::sequence(vec![(
-            "200 OK",
-            successful_batch(&["02:11:22:33:44:55".to_string()]),
-        )])
+        let server = TestServer::sequence(vec![ok(successful_batch(&[
+            "02:11:22:33:44:55".to_string()
+        ]))])
         .await;
         let client = client(&server.url, Some("test-secret"));
 
@@ -346,10 +345,9 @@ mod tests {
 
     #[tokio::test]
     async fn omits_optional_request_fields() {
-        let server = TestServer::sequence(vec![(
-            "200 OK",
-            successful_batch(&["02:11:22:33:44:55".to_string()]),
-        )])
+        let server = TestServer::sequence(vec![ok(successful_batch(&[
+            "02:11:22:33:44:55".to_string()
+        ]))])
         .await;
 
         client(&server.url, None)
@@ -382,7 +380,7 @@ mod tests {
                 }]
             }
         }"#;
-        let server = TestServer::start(move |_| ("200 OK", response.to_string())).await;
+        let server = TestServer::start(move |_| ok(response)).await;
         let client = client(&server.url, None);
 
         let error = timeout(
@@ -427,7 +425,7 @@ mod tests {
                 ]
             }
         }"#;
-        let server = TestServer::sequence(vec![("200 OK", response.to_string())]).await;
+        let server = TestServer::sequence(vec![ok(response)]).await;
 
         let error = client(&server.url, None)
             .login_random_until_success(2, 0, None)
@@ -486,8 +484,8 @@ mod tests {
             .collect();
         let second_batch = vec!["02:00:00:00:00:fe".to_string()];
         let server = TestServer::sequence(vec![
-            ("200 OK", successful_batch(&first_batch)),
-            ("200 OK", successful_batch(&second_batch)),
+            ok(successful_batch(&first_batch)),
+            ok(successful_batch(&second_batch)),
         ])
         .await;
 

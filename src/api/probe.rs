@@ -8,7 +8,7 @@ use crate::api::types::DialStatus;
 use crate::config::ProbeConfig;
 use russh::client;
 use russh::keys::PublicKeyOrCertificate;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::future::Future;
 use std::net::Ipv4Addr;
 use std::pin::Pin;
@@ -115,18 +115,17 @@ impl OutboundProbe {
         let mut script = String::from(SCRIPT_HEAD);
         script.push_str("SVCS=(");
         for service in &self.config.echo_services {
-            script.push_str(&shell_quote(service));
-            script.push(' ');
+            let _ = write!(script, "{} ", shell_quote(service));
         }
         script.push_str(")\n");
         script.push_str(SCRIPT_BODY);
         for (index, target) in targets.iter().enumerate() {
-            script.push_str(&format!(
-                "probe {} {} {} &\n",
-                index,
+            let _ = writeln!(
+                script,
+                "probe {index} {} {} &",
                 shell_quote(&target.interface),
                 shell_quote(&target.ipaddr),
-            ));
+            );
         }
         script.push_str("wait\n");
         script
@@ -183,22 +182,11 @@ async fn run_script(
         return Err(ProbeError::Auth("用户名或密码被拒绝".to_string()));
     }
 
-    let mut channel = session
-        .channel_open_session()
-        .await
-        .map_err(|error| ProbeError::Session(error.to_string()))?;
-    channel
-        .exec(true, "bash -s")
-        .await
-        .map_err(|error| ProbeError::Session(error.to_string()))?;
-    channel
-        .data(script.as_bytes())
-        .await
-        .map_err(|error| ProbeError::Session(error.to_string()))?;
-    channel
-        .eof()
-        .await
-        .map_err(|error| ProbeError::Session(error.to_string()))?;
+    let session_err = |error: russh::Error| ProbeError::Session(error.to_string());
+    let mut channel = session.channel_open_session().await.map_err(session_err)?;
+    channel.exec(true, "bash -s").await.map_err(session_err)?;
+    channel.data(script.as_bytes()).await.map_err(session_err)?;
+    channel.eof().await.map_err(session_err)?;
 
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -219,16 +207,13 @@ async fn run_script(
 
     let stdout = String::from_utf8_lossy(&stdout).into_owned();
     if stdout.trim().is_empty() {
+        let status = exit_status.map_or_else(|| "未知".to_string(), |code| code.to_string());
         let stderr = String::from_utf8_lossy(&stderr);
-        let status = exit_status.map_or_else(|| "未知".to_string(), |status| status.to_string());
-        return Err(ProbeError::Protocol(format!(
-            " (退出状态 {status}{})",
-            if stderr.trim().is_empty() {
-                String::new()
-            } else {
-                format!(": {}", stderr.trim())
-            }
-        )));
+        let detail = match stderr.trim() {
+            "" => format!(" (退出状态 {status})"),
+            err => format!(" (退出状态 {status}: {err})"),
+        };
+        return Err(ProbeError::Protocol(detail));
     }
     Ok(stdout)
 }
@@ -250,38 +235,33 @@ impl client::Handler for AcceptAnyHostKey {
 
 fn parse_results(output: &str, expected: usize) -> Result<ProbeResults, ProbeError> {
     let mut results = vec![None; expected];
-    for line in output.lines() {
-        let mut fields = line.split('\t');
-        let Some(index) = fields
-            .next()
-            .and_then(|value| value.trim().parse::<usize>().ok())
-        else {
-            continue;
-        };
-        if index >= expected {
-            continue;
+    let mut parsed_any = false;
+    for (index, outcome) in output.lines().filter_map(parse_result_line) {
+        if let Some(slot) = results.get_mut(index) {
+            *slot = Some(outcome);
+            parsed_any = true;
         }
-        let status = fields.next().unwrap_or_default();
-        let detail = fields.next().unwrap_or_default().trim();
-        let outcome = match status {
-            "OK" if detail.parse::<Ipv4Addr>().is_ok() => {
-                ProbeOutcome::PublicIp(detail.to_string())
-            }
-            "NOADDR" => ProbeOutcome::NoPublicIp(NoPublicIp::MissingAddress),
-            "NONET" => ProbeOutcome::NoPublicIp(NoPublicIp::Unreachable),
-            _ => {
-                let Some(code) = status.strip_prefix("NOECHO:") else {
-                    continue;
-                };
-                ProbeOutcome::NoPublicIp(NoPublicIp::NoEcho(code.to_string()))
-            }
-        };
-        results[index] = Some(outcome);
     }
-    if results.iter().all(Option::is_none) {
+    if !parsed_any {
         return Err(ProbeError::Protocol(String::new()));
     }
     Ok(results)
+}
+
+fn parse_result_line(line: &str) -> Option<(usize, ProbeOutcome)> {
+    let mut fields = line.split('\t');
+    let index = fields.next()?.trim().parse::<usize>().ok()?;
+    let status = fields.next()?;
+    let detail = fields.next().unwrap_or_default().trim();
+    let outcome = match status {
+        "OK" if detail.parse::<Ipv4Addr>().is_ok() => ProbeOutcome::PublicIp(detail.to_string()),
+        "NOADDR" => ProbeOutcome::NoPublicIp(NoPublicIp::MissingAddress),
+        "NONET" => ProbeOutcome::NoPublicIp(NoPublicIp::Unreachable),
+        _ => ProbeOutcome::NoPublicIp(NoPublicIp::NoEcho(
+            status.strip_prefix("NOECHO:")?.to_string(),
+        )),
+    };
+    Some((index, outcome))
 }
 
 fn shell_quote(value: &str) -> String {

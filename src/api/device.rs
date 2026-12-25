@@ -2,6 +2,7 @@ use crate::api::types::{
     EncryptedRequest, HardwareStatusResponse, LoginInfoResponse, PppoeStatusResponse,
 };
 use crate::error::{OtMonError, Result};
+use jsonwebtoken::{EncodingKey, Header, encode};
 use md5::{Digest, Md5};
 use reqwest::header::COOKIE;
 use reqwest::{Client, RequestBuilder};
@@ -145,17 +146,17 @@ impl DeviceClient {
             &login_info.message,
         )?;
 
-        let sn = login_info
+        let Some(sn) = login_info
             .result
             .map(|result| result.sn)
-            .unwrap_or_default();
-        if sn.is_empty() {
+            .filter(|sn| !sn.is_empty())
+        else {
             return Err(OtMonError::DeviceProtocol {
                 device_ip: device_ip.to_string(),
                 endpoint: "login_info".to_string(),
                 message: "返回空 SN".to_string(),
             });
-        }
+        };
         generate_site_cookie(&sn)
     }
 }
@@ -184,8 +185,6 @@ fn ensure_success_code(
 
 /// 生成 site_cookie JWT (HS256): `{esn: MD5(SN)[:8], exp: now + 3 天, iss: "activation"}`
 fn generate_site_cookie(sn: &str) -> Result<String> {
-    use jsonwebtoken::{EncodingKey, Header, encode};
-
     #[derive(Serialize)]
     struct Claims<'a> {
         esn: &'a str,
@@ -212,17 +211,10 @@ fn generate_site_cookie(sn: &str) -> Result<String> {
 mod tests {
     use super::{DeviceClient, SetConfResponse, ensure_success_code};
     use crate::error::OtMonError;
-    use crate::test_support::TestServer;
+    use crate::test_support::{LOGIN_INFO_PATH, PPPOE_STATUS_PATH, TestServer, ok};
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use reqwest::StatusCode;
-
-    const LOGIN_INFO: &str = "/v1.0/login_info";
-    const PPPOE_STATUS: &str = "/v1.0/devices/multpppoe/status";
-
-    fn ok(body: &str) -> (&'static str, String) {
-        ("200 OK", body.to_string())
-    }
 
     #[tokio::test]
     async fn rejects_non_success_http_status_before_accepting_json() {
@@ -244,8 +236,10 @@ mod tests {
     #[tokio::test]
     async fn authenticates_status_requests_with_a_site_cookie() {
         let server = TestServer::start(|request| match request.path.as_str() {
-            LOGIN_INFO => ok(r#"{"code":0,"result":{"sn":"SN-0001"}}"#),
-            PPPOE_STATUS => ok(r#"{"totalline":1,"connectedline":1,"multidial":[{"tag":"wan1"}]}"#),
+            LOGIN_INFO_PATH => ok(r#"{"code":0,"result":{"sn":"SN-0001"}}"#),
+            PPPOE_STATUS_PATH => {
+                ok(r#"{"totalline":1,"connectedline":1,"multidial":[{"tag":"wan1"}]}"#)
+            }
             _ => ("404 Not Found", "{}".to_string()),
         })
         .await;
@@ -255,7 +249,7 @@ mod tests {
         assert_eq!(status.totalline, 1);
         assert_eq!(status.multidial[0].tag, "wan1");
 
-        let request = server.requests_to(PPPOE_STATUS).remove(0);
+        let request = server.requests_to(PPPOE_STATUS_PATH).remove(0);
         let cookie = request.header("cookie").unwrap();
         let token = cookie.strip_prefix("site_cookie=").unwrap();
         let claims = token.split('.').nth(1).unwrap();
@@ -269,21 +263,21 @@ mod tests {
     #[tokio::test]
     async fn falls_back_to_an_unauthenticated_status_request() {
         let server = TestServer::start(|request| match request.path.as_str() {
-            LOGIN_INFO => ok(r#"{"code":0,"result":{"sn":""}}"#),
+            LOGIN_INFO_PATH => ok(r#"{"code":0,"result":{"sn":""}}"#),
             _ => ok(r#"{"totalline":0,"multidial":[]}"#),
         })
         .await;
         let client = DeviceClient::with_port(server.port);
 
         client.get_pppoe_status("127.0.0.1").await.unwrap();
-        let request = server.requests_to(PPPOE_STATUS).remove(0);
+        let request = server.requests_to(PPPOE_STATUS_PATH).remove(0);
         assert_eq!(request.header("cookie"), None);
     }
 
     #[tokio::test]
     async fn rejects_status_error_envelopes_instead_of_reporting_zero_lines() {
         let server = TestServer::start(|request| match request.path.as_str() {
-            LOGIN_INFO => ("500 Internal Server Error", "{}".to_string()),
+            LOGIN_INFO_PATH => ("500 Internal Server Error", "{}".to_string()),
             _ => ok(r#"{"code":10016,"message":"登录过期，请重新登录"}"#),
         })
         .await;
