@@ -1,11 +1,9 @@
 mod commands;
 mod feed;
-mod state;
 
 use crate::context::AppContext;
 use crate::notify::events::{Notifier, NotifyMessage};
-use commands::Command;
-use state::BotState;
+use commands::{BotState, Command};
 use std::sync::Arc;
 use std::time::Duration;
 use teloxide::prelude::*;
@@ -132,57 +130,39 @@ async fn serve_commands(
 // and a later message may well get through. The senders return the message's
 // ID so callers can edit that message in place afterwards.
 
-/// Sends a plain-text message; returns its ID, or `None` when it failed.
-async fn send_text(bot: &Bot, chat: ChatId, text: impl Into<String>) -> Option<MessageId> {
-    match bot.send_message(chat, text).await {
+async fn send(
+    bot: &Bot,
+    chat: ChatId,
+    text: impl Into<String>,
+    parse_mode: Option<ParseMode>,
+) -> Option<MessageId> {
+    let mut request = bot.send_message(chat, text);
+    if let Some(mode) = parse_mode {
+        request = request.parse_mode(mode);
+    }
+    match request.await {
         Ok(message) => Some(message.id),
         Err(error) => {
             tracing::error!(%error, "❌ 发送 Telegram 消息失败");
             None
         }
     }
+}
+
+/// Sends a plain-text message; returns its ID, or `None` when it failed.
+async fn send_text(bot: &Bot, chat: ChatId, text: impl Into<String>) -> Option<MessageId> {
+    send(bot, chat, text, None).await
 }
 
 /// Sends a message rendered as Telegram HTML; returns its ID.
 async fn send_html(bot: &Bot, chat: ChatId, text: impl Into<String>) -> Option<MessageId> {
-    match bot
-        .send_message(chat, text)
-        .parse_mode(ParseMode::Html)
-        .await
-    {
-        Ok(message) => Some(message.id),
-        Err(error) => {
-            tracing::error!(%error, "❌ 发送 Telegram 消息失败");
-            None
-        }
-    }
-}
-
-/// Replaces a sent message in place. Returns `false` when Telegram rejected
-/// the edit (the operator may have deleted the message), so the caller can
-/// send a new one instead.
-async fn edit_html(bot: &Bot, chat: ChatId, message_id: MessageId, text: &str) -> bool {
-    match bot
-        .edit_message_text(chat, message_id, text)
-        .parse_mode(ParseMode::Html)
-        .await
-    {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                message_id = message_id.0,
-                "⚠️ 更新 Telegram 消息失败，将改发新消息"
-            );
-            false
-        }
-    }
+    send(bot, chat, text, Some(ParseMode::Html)).await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::commands::BotState;
     use super::serve_commands;
-    use super::state::BotState;
     use crate::notify::events::Notifier;
     use crate::test_support::{TestServer, app_context, fake_device, fake_srun, ok};
     use serde_json::json;
@@ -197,7 +177,18 @@ mod tests {
     /// How long a test waits for the bot before it fails.
     const PATIENCE: Duration = Duration::from_secs(10);
     const GET_ME: &str = "/bottest-token/GetMe";
-    const SEND_MESSAGE: &str = "/bottest-token/SendMessage";
+    pub(super) const SEND_MESSAGE: &str = "/bottest-token/SendMessage";
+
+    pub(super) fn test_bot(telegram_api: &TestServer) -> Bot {
+        Bot::new("test-token").set_api_url(telegram_api.url.parse().unwrap())
+    }
+
+    pub(super) fn sent_message_json(id: i32) -> String {
+        format!(
+            r#"{{"ok":true,"result":{{"message_id":{id},"date":0,
+                "chat":{{"id":42,"type":"private","first_name":"ops"}},"text":"ok"}}}}"#
+        )
+    }
 
     const ME: &str = r#"{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"ot-mon",
         "username":"ot_mon_bot","can_join_groups":false,
@@ -210,8 +201,6 @@ mod tests {
         "from":{"id":42,"is_bot":false,"first_name":"ops"},"text":"/help",
         "entities":[{"type":"bot_command","offset":0,"length":5}]}}]}"#;
     const NO_UPDATES: &str = r#"{"ok":true,"result":[]}"#;
-    const SENT: &str = r#"{"ok":true,"result":{"message_id":2,"date":0,
-        "chat":{"id":42,"type":"private","first_name":"ops"},"text":"ok"}}"#;
 
     /// A Bot API that answers like a proxy in front of an unreachable Telegram
     /// until `reachable` is set, then like Telegram with one `/help` waiting.
@@ -228,7 +217,7 @@ mod tests {
                     ok(HELP)
                 }
                 "/bottest-token/GetUpdates" => ok(NO_UPDATES),
-                SEND_MESSAGE => ok(SENT),
+                SEND_MESSAGE => ok(sent_message_json(2)),
                 _ => ("404 Not Found", "{}".to_string()),
             }
         })
@@ -237,7 +226,6 @@ mod tests {
 
     /// Serves commands for chat 42 through `telegram_api` until `cancel`.
     async fn serve(telegram_api: &TestServer, cancel: &CancellationToken) {
-        let bot = Bot::new("test-token").set_api_url(telegram_api.url.parse().unwrap());
         let device_api = fake_device(json!([]), ok("{}")).await;
         let srun_api = fake_srun().await;
         let (notifier, _notify_rx) = Notifier::channel(16);
@@ -246,7 +234,13 @@ mod tests {
             app: Arc::new(app_context(&device_api, &srun_api, Vec::new()).await),
             notifier,
         });
-        serve_commands(bot, state, Duration::from_millis(10), cancel).await;
+        serve_commands(
+            test_bot(telegram_api),
+            state,
+            Duration::from_millis(10),
+            cancel,
+        )
+        .await;
     }
 
     async fn until_requested(telegram_api: &TestServer, path: &str, count: usize) {

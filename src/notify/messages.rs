@@ -1,7 +1,6 @@
 use crate::api::probe::NoPublicIp;
 use crate::api::types::{DialStatus, PppoeStatusResponse, SrunApiError};
 use crate::error::OtMonError;
-use crate::monitor::cooldown::CooldownPolicy;
 use crate::monitor::relogin::{ReloginError, ReloginSummary};
 use crate::notify::events::{DisconnectedLine, NotifyMessage};
 use std::io::ErrorKind;
@@ -25,19 +24,25 @@ pub fn render(message: &NotifyMessage) -> String {
         NotifyMessage::ReloginComplete { summary } => format_relogin_summary(summary),
         NotifyMessage::ManualReloginComplete { summaries, .. } => match summaries.as_slice() {
             [summary] => format_relogin_summary(summary),
-            _ => format_manual_complete(summaries),
+            _ => format_batch_relogin_complete("手动重拨完成", summaries),
         },
         NotifyMessage::DailyReloginStart => "🔄 <b>每日定时重拨开始</b>".to_string(),
         NotifyMessage::DailyReloginComplete { summaries } => {
             format_batch_relogin_complete("每日重拨完成", summaries)
         }
-        NotifyMessage::DeviceUnreachable { device_name, error } => {
-            format_device_unreachable(device_name, error)
-        }
+        NotifyMessage::DeviceUnreachable { device_name, error } => format!(
+            "🔴 <b>{}</b>: 设备不可达\n原因: {}",
+            escape_html(device_name),
+            describe_error(error)
+        ),
         NotifyMessage::DeviceRecovered {
             device_name,
             outage,
-        } => format_device_recovered(device_name, *outage),
+        } => format!(
+            "🟢 <b>{}</b>: 设备已恢复 (断连 {})",
+            escape_html(device_name),
+            format_duration(*outage)
+        ),
     }
 }
 
@@ -76,40 +81,19 @@ fn format_disconnect(
 
 /// Telegram wording for why a connected line has no public IP. Returns HTML.
 fn describe_no_public_ip(reason: &NoPublicIp) -> String {
+    const NO_ECHO: &str =
+        "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页";
     match reason {
         NoPublicIp::MissingAddress => "线路接口没有内网 IP".to_string(),
         NoPublicIp::Unreachable => "线路不通，外网连接全部失败".to_string(),
-        NoPublicIp::NoEcho(code) if code.is_empty() || code == "000" => {
-            "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页）".to_string()
-        }
-        NoPublicIp::NoEcho(code) => format!(
-            "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页，HTTP {}）",
-            escape_html(code)
-        ),
+        NoPublicIp::NoEcho(code) if code.is_empty() || code == "000" => format!("{NO_ECHO}）"),
+        NoPublicIp::NoEcho(code) => format!("{NO_ECHO}，HTTP {}）", escape_html(code)),
     }
 }
 
 /// How long a paused device still waits for its automatic relogins.
 fn describe_cooldown(remaining: Duration) -> String {
     format!("自动重拨冷却中，剩余 {}", format_duration(remaining))
-}
-
-/// What a relogin that started a cooldown adds to its summary.
-fn describe_cooldown_start(policy: CooldownPolicy) -> String {
-    format!(
-        "{} 内已自动重拨 {} 次，暂停自动重拨 {} (手动重拨不受影响)",
-        format_duration(policy.window),
-        policy.limit,
-        format_duration(policy.cooldown)
-    )
-}
-
-fn format_device_unreachable(device_name: &str, error: &OtMonError) -> String {
-    format!(
-        "🔴 <b>{}</b>: 设备不可达\n原因: {}",
-        escape_html(device_name),
-        describe_error(error)
-    )
 }
 
 /// Telegram wording for the step a relogin stopped at. Returns HTML.
@@ -225,14 +209,6 @@ fn connect_failure_cause(error: &reqwest::Error) -> Option<&'static str> {
     None
 }
 
-fn format_device_recovered(device_name: &str, outage: Duration) -> String {
-    let device_name = escape_html(device_name);
-    format!(
-        "🟢 <b>{device_name}</b>: 设备已恢复 (断连 {})",
-        format_duration(outage)
-    )
-}
-
 /// Render a duration as `5s` / `2m30s` / `1h5m` / `1d2h` etc.
 /// Shows the two most significant units; sub-second values round up to `1s`.
 pub fn format_duration(d: Duration) -> String {
@@ -264,12 +240,11 @@ pub fn format_relogin_summary(s: &ReloginSummary) -> String {
         );
     }
 
-    let status_icon = s.status_icon();
     let mut msg = format!(
-        "{status_icon} <b>{}</b>: 重拨完成\n\
+        "{} <b>{device_name}</b>: 重拨完成\n\
          替换: {}/{} 条线路\n\
          配置上传: {}",
-        device_name,
+        s.status_icon(),
         s.replaced_count,
         s.total_lines,
         if s.config_uploaded {
@@ -279,17 +254,7 @@ pub fn format_relogin_summary(s: &ReloginSummary) -> String {
         },
     );
 
-    if s.failed_logins > 0 {
-        msg.push_str(&format!("\n⚠️ 登录失败: {} 条", s.failed_logins));
-    }
-
-    if let Some(ref err) = s.error {
-        msg.push_str(&format!("\n错误: {}", describe_relogin_error(err)));
-    }
-
-    if let Some(policy) = s.started_cooldown {
-        msg.push_str(&format!("\n⏸️ {}", describe_cooldown_start(policy)));
-    }
+    push_relogin_details(&mut msg, s, "", "⚠️ ");
 
     if !s.new_macs.is_empty() {
         msg.push_str("\n新MAC:");
@@ -301,6 +266,28 @@ pub fn format_relogin_summary(s: &ReloginSummary) -> String {
     msg
 }
 
+/// Appends optional login-failure, error, and cooldown lines shared by
+/// single-device and batched relogin summaries.
+fn push_relogin_details(msg: &mut String, s: &ReloginSummary, indent: &str, failed_prefix: &str) {
+    if s.failed_logins > 0 {
+        msg.push_str(&format!(
+            "\n{indent}{failed_prefix}登录失败: {} 条",
+            s.failed_logins
+        ));
+    }
+    if let Some(err) = &s.error {
+        msg.push_str(&format!("\n{indent}错误: {}", describe_relogin_error(err)));
+    }
+    if let Some(policy) = s.started_cooldown {
+        msg.push_str(&format!(
+            "\n{indent}⏸️ {} 内已自动重拨 {} 次，暂停自动重拨 {} (手动重拨不受影响)",
+            format_duration(policy.window),
+            policy.limit,
+            format_duration(policy.cooldown)
+        ));
+    }
+}
+
 /// A disconnect alert that resolves without a relogin: the lines reconnected
 /// before the relogin could replace them. Closes the alert with 🟢 like a
 /// recovery, instead of the ℹ️ a standalone no-op summary uses.
@@ -309,10 +296,6 @@ pub fn format_self_recovered(device_name: &str) -> String {
         "🟢 <b>{}</b>: 线路已恢复\n无需重拨",
         escape_html(device_name)
     )
-}
-
-pub fn format_manual_complete(summaries: &[ReloginSummary]) -> String {
-    format_batch_relogin_complete("手动重拨完成", summaries)
 }
 
 fn format_batch_relogin_complete(title: &str, summaries: &[ReloginSummary]) -> String {
@@ -336,24 +319,17 @@ fn format_batch_relogin_complete(title: &str, summaries: &[ReloginSummary]) -> S
     );
 
     for s in summaries {
-        let device_name = escape_html(&s.device_name);
-        let icon = s.status_icon();
         msg.push_str(&format!(
-            "\n\n{icon} <b>{}</b>: {}/{} 条",
-            device_name, s.replaced_count, s.total_lines
+            "\n\n{} <b>{}</b>: {}/{} 条",
+            s.status_icon(),
+            escape_html(&s.device_name),
+            s.replaced_count,
+            s.total_lines
         ));
         if s.is_noop() {
             msg.push_str("（无需重拨）");
         }
-        if s.failed_logins > 0 {
-            msg.push_str(&format!("\n  登录失败: {} 条", s.failed_logins));
-        }
-        if let Some(ref err) = s.error {
-            msg.push_str(&format!("\n  错误: {}", describe_relogin_error(err)));
-        }
-        if let Some(policy) = s.started_cooldown {
-            msg.push_str(&format!("\n  ⏸️ {}", describe_cooldown_start(policy)));
-        }
+        push_relogin_details(&mut msg, s, "  ", "");
     }
 
     msg
@@ -534,8 +510,8 @@ fn fit_telegram_limit(text: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        StatusRow, TELEGRAM_TEXT_LIMIT, describe_error, escape_html, format_duration,
-        format_manual_complete, format_relogin_summary, format_speed, format_status_report, render,
+        StatusRow, TELEGRAM_TEXT_LIMIT, describe_error, escape_html, format_batch_relogin_complete,
+        format_duration, format_relogin_summary, format_speed, format_status_report, render,
     };
     use crate::api::probe::NoPublicIp;
     use crate::api::types::{PppoeStatusResponse, SrunApiError};
@@ -663,7 +639,10 @@ mod tests {
 
     #[test]
     fn manual_summary_is_not_labeled_as_daily() {
-        let message = format_manual_complete(&[summary(2, 0, true, None)]);
+        let message = render(&NotifyMessage::ManualReloginComplete {
+            summaries: vec![summary(2, 0, true, None), summary(1, 0, true, None)],
+            start: None,
+        });
         assert!(message.contains("手动重拨完成"));
         assert!(!message.contains("每日重拨完成"));
     }
@@ -759,6 +738,14 @@ mod tests {
         assert_eq!(
             super::describe_no_public_ip(&NoPublicIp::Unreachable),
             "线路不通，外网连接全部失败"
+        );
+        assert_eq!(
+            super::describe_no_public_ip(&NoPublicIp::NoEcho(String::new())),
+            "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页）"
+        );
+        assert_eq!(
+            super::describe_no_public_ip(&NoPublicIp::NoEcho("000".to_string())),
+            "能连外网，但所有 IP 查询服务都没有返回有效结果（可能被劫持或跳转到提示页）"
         );
         assert_eq!(
             super::describe_no_public_ip(&NoPublicIp::NoEcho("<b>".to_string())),
@@ -1163,7 +1150,8 @@ mod tests {
         assert!(message.contains("\n错误: 批量登录失败，经过 4 个批次仍未获得可用 MAC"));
 
         let status = ReloginError::Status(device_rejected(10016, "登录过期"));
-        let message = format_manual_complete(&[summary(0, 0, false, Some(status))]);
+        let message =
+            format_batch_relogin_complete("手动重拨完成", &[summary(0, 0, false, Some(status))]);
         assert!(
             message
                 .contains("\n  错误: 获取线路状态失败，设备返回错误 <code>10016</code>: 登录过期")

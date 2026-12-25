@@ -1,10 +1,10 @@
-use super::{edit_html, send_html};
+use super::send_html;
 use crate::monitor::relogin::ReloginSummary;
 use crate::notify::events::NotifyMessage;
 use crate::notify::messages;
 use std::collections::HashMap;
 use teloxide::prelude::*;
-use teloxide::types::MessageId;
+use teloxide::types::{MessageId, ParseMode};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -61,90 +61,86 @@ impl Feed {
         mut notify_rx: mpsc::Receiver<NotifyMessage>,
         cancel: CancellationToken,
     ) {
-        loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                msg = notify_rx.recv() => {
-                    let Some(msg) = msg else { break };
-                    self.deliver(&msg).await;
-                }
-            }
+        while let Some(Some(msg)) = cancel.run_until_cancelled(notify_rx.recv()).await {
+            self.deliver(&msg).await;
         }
     }
 
     /// Delivers one notification, editing the message of the incident it
     /// belongs to while that message is open.
     async fn deliver(&mut self, message: &NotifyMessage) {
-        let previous = match message {
+        match message {
             NotifyMessage::LineDisconnected { device_name, .. } => {
-                self.ledger.lines.remove(device_name)
+                let previous = self.ledger.lines.remove(device_name);
+                if let Some(id) = self.send_rendered(previous, message).await {
+                    self.ledger.lines.insert(device_name.clone(), id);
+                }
             }
             NotifyMessage::ReloginComplete { summary } => {
-                self.ledger.lines.remove(&summary.device_name)
+                let previous = self.ledger.lines.remove(&summary.device_name);
+                let text = if previous.is_some() && summary.is_noop() {
+                    // A line that recovered before the relogin resolves an open alert.
+                    messages::format_self_recovered(&summary.device_name)
+                } else {
+                    messages::render(message)
+                };
+                if let Some(id) = self.edit_or_send(previous, &text).await {
+                    self.note_outcome(id, summary).await;
+                }
             }
-            NotifyMessage::ManualReloginComplete { start, .. } => *start,
-            NotifyMessage::DailyReloginStart => None,
-            NotifyMessage::DailyReloginComplete { .. } => self.ledger.daily.take(),
+            NotifyMessage::ManualReloginComplete { summaries, start } => {
+                if let Some(id) = self.send_rendered(*start, message).await {
+                    for summary in summaries {
+                        self.note_outcome(id, summary).await;
+                    }
+                }
+            }
+            NotifyMessage::DailyReloginStart => {
+                if let Some(id) = self.send_rendered(None, message).await {
+                    self.ledger.daily = Some(id);
+                }
+            }
+            NotifyMessage::DailyReloginComplete { summaries } => {
+                let previous = self.ledger.daily.take();
+                if let Some(id) = self.send_rendered(previous, message).await {
+                    let succeeded = !summaries.is_empty()
+                        && summaries.iter().all(ReloginSummary::is_successful);
+                    let stale = if succeeded {
+                        self.ledger.failed_daily.take()
+                    } else {
+                        self.ledger.failed_daily.replace(id)
+                    };
+                    if let Some(stale) = stale {
+                        self.delete(stale).await;
+                    }
+                }
+            }
             NotifyMessage::DeviceUnreachable { device_name, .. } => {
                 // An outage supersedes the device's stale line alert.
                 if let Some(stale) = self.ledger.lines.remove(device_name) {
                     self.delete(stale).await;
                 }
-                self.ledger.unreachable.remove(device_name)
+                let previous = self.ledger.unreachable.remove(device_name);
+                if let Some(id) = self.send_rendered(previous, message).await {
+                    self.ledger.unreachable.insert(device_name.clone(), id);
+                }
             }
             NotifyMessage::DeviceRecovered { device_name, .. } => {
-                self.ledger.unreachable.remove(device_name)
-            }
-        };
-        let text = match message {
-            // A line that recovered before the relogin resolves an open alert.
-            NotifyMessage::ReloginComplete { summary }
-                if previous.is_some() && summary.is_noop() =>
-            {
-                messages::format_self_recovered(&summary.device_name)
-            }
-            _ => messages::render(message),
-        };
-        let delivered = self.edit_or_send(previous, &text).await;
-
-        match (message, delivered) {
-            // A failure is stale even if the recovery message could not be sent.
-            (NotifyMessage::DeviceRecovered { device_name, .. }, _) => {
-                self.update_failure(device_name, None).await
-            }
-            (_, None) => {}
-            (NotifyMessage::LineDisconnected { device_name, .. }, Some(message_id)) => {
-                self.ledger.lines.insert(device_name.clone(), message_id);
-            }
-            (NotifyMessage::DeviceUnreachable { device_name, .. }, Some(message_id)) => {
-                self.ledger
-                    .unreachable
-                    .insert(device_name.clone(), message_id);
-            }
-            (NotifyMessage::ReloginComplete { summary }, Some(message_id)) => {
-                self.note_outcome(message_id, summary).await
-            }
-            (NotifyMessage::ManualReloginComplete { summaries, .. }, Some(message_id)) => {
-                for summary in summaries {
-                    self.note_outcome(message_id, summary).await;
-                }
-            }
-            (NotifyMessage::DailyReloginStart, Some(message_id)) => {
-                self.ledger.daily = Some(message_id)
-            }
-            (NotifyMessage::DailyReloginComplete { summaries }, Some(message_id)) => {
-                let succeeded =
-                    !summaries.is_empty() && summaries.iter().all(ReloginSummary::is_successful);
-                let stale = if succeeded {
-                    self.ledger.failed_daily.take()
-                } else {
-                    self.ledger.failed_daily.replace(message_id)
-                };
-                if let Some(stale) = stale {
-                    self.delete(stale).await;
-                }
+                let previous = self.ledger.unreachable.remove(device_name);
+                self.send_rendered(previous, message).await;
+                // A failure is stale even if the recovery message could not be sent.
+                self.update_failure(device_name, None).await;
             }
         }
+    }
+
+    async fn send_rendered(
+        &self,
+        previous: Option<MessageId>,
+        message: &NotifyMessage,
+    ) -> Option<MessageId> {
+        self.edit_or_send(previous, &messages::render(message))
+            .await
     }
 
     /// Records the outcome of one relogin of `device`: a successful one
@@ -174,14 +170,24 @@ impl Feed {
         }
     }
 
-    /// Replaces the message `message_id` with `text`, or sends a new one
-    /// when there is no message to replace or Telegram rejected the edit.
-    /// Returns the ID of the message now holding `text`.
+    /// Replaces `message_id` with `text`, or sends a new message when there is
+    /// none to replace or Telegram rejects the edit (the operator may have
+    /// deleted the message). Returns the ID of the message now holding `text`.
     async fn edit_or_send(&self, message_id: Option<MessageId>, text: &str) -> Option<MessageId> {
-        if let Some(message_id) = message_id
-            && edit_html(&self.bot, self.chat, message_id, text).await
-        {
-            return Some(message_id);
+        if let Some(message_id) = message_id {
+            match self
+                .bot
+                .edit_message_text(self.chat, message_id, text)
+                .parse_mode(ParseMode::Html)
+                .await
+            {
+                Ok(_) => return Some(message_id),
+                Err(error) => tracing::warn!(
+                    %error,
+                    message_id = message_id.0,
+                    "⚠️ 更新 Telegram 消息失败，将改发新消息"
+                ),
+            }
         }
         send_html(&self.bot, self.chat, text).await
     }
@@ -199,29 +205,22 @@ impl Feed {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{SEND_MESSAGE, sent_message_json, test_bot};
     use super::Feed;
     use crate::error::OtMonError;
     use crate::monitor::relogin::{ReloginError, ReloginSummary};
     use crate::notify::events::{DisconnectedLine, Notifier, NotifyMessage};
     use crate::notify::messages;
-    use crate::test_support::{Request, TestServer, ok};
+    use crate::test_support::{TestServer, ok};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use teloxide::types::{ChatId, MessageId};
     use tokio::time::{sleep, timeout};
     use tokio_util::sync::CancellationToken;
 
-    const SEND_MESSAGE: &str = "/bottest-token/SendMessage";
     const EDIT_MESSAGE: &str = "/bottest-token/EditMessageText";
     const DELETE_MESSAGE: &str = "/bottest-token/DeleteMessage";
     const PATIENCE: Duration = Duration::from_secs(10);
-
-    fn message(id: i32) -> String {
-        format!(
-            r#"{{"ok":true,"result":{{"message_id":{id},"date":0,
-                "chat":{{"id":42,"type":"private","first_name":"ops"}},"text":"ok"}}}}"#
-        )
-    }
 
     /// A Telegram API that hands out message IDs to sent messages. With
     /// `fail_edits`, every edit is rejected like Telegram rejects editing a
@@ -229,7 +228,9 @@ mod tests {
     async fn telegram_api(fail_edits: bool) -> TestServer {
         let next_id = AtomicUsize::new(100);
         TestServer::start(move |request| match request.path.as_str() {
-            SEND_MESSAGE => ok(message(next_id.fetch_add(1, Ordering::SeqCst) as i32)),
+            SEND_MESSAGE => ok(sent_message_json(
+                next_id.fetch_add(1, Ordering::SeqCst) as i32
+            )),
             EDIT_MESSAGE if fail_edits => (
                 "200 OK",
                 r#"{"ok":false,"error_code":400,"description":"message to edit not found"}"#
@@ -237,7 +238,7 @@ mod tests {
             ),
             EDIT_MESSAGE => {
                 let message_id = request.json()["message_id"].as_i64().unwrap_or(0);
-                ok(message(message_id as i32))
+                ok(sent_message_json(message_id as i32))
             }
             DELETE_MESSAGE => ok(r#"{"ok":true,"result":true}"#),
             _ => ("404 Not Found", "{}".to_string()),
@@ -246,8 +247,7 @@ mod tests {
     }
 
     fn feed(telegram_api: &TestServer) -> Feed {
-        let bot = teloxide::Bot::new("test-token").set_api_url(telegram_api.url.parse().unwrap());
-        Feed::new(bot, ChatId(42))
+        Feed::new(test_bot(telegram_api), ChatId(42))
     }
 
     fn disconnected(device: &str) -> NotifyMessage {
@@ -293,30 +293,27 @@ mod tests {
 
     /// The `text` of each request recorded for `path`, in order.
     fn sent_texts(telegram_api: &TestServer, path: &str) -> Vec<String> {
-        texts(telegram_api.requests_to(path))
-    }
-
-    fn texts(requests: Vec<Request>) -> Vec<String> {
-        requests
+        telegram_api
+            .requests_to(path)
             .iter()
             .map(|request| request.json()["text"].as_str().unwrap().to_string())
             .collect()
     }
 
-    fn deleted_ids(telegram_api: &TestServer) -> Vec<i64> {
+    fn message_ids(telegram_api: &TestServer, path: &str) -> Vec<i64> {
         telegram_api
-            .requests_to(DELETE_MESSAGE)
+            .requests_to(path)
             .iter()
             .map(|request| request.json()["message_id"].as_i64().unwrap())
             .collect()
     }
 
+    fn deleted_ids(telegram_api: &TestServer) -> Vec<i64> {
+        message_ids(telegram_api, DELETE_MESSAGE)
+    }
+
     fn edited_ids(telegram_api: &TestServer) -> Vec<i64> {
-        telegram_api
-            .requests_to(EDIT_MESSAGE)
-            .iter()
-            .map(|request| request.json()["message_id"].as_i64().unwrap())
-            .collect()
+        message_ids(telegram_api, EDIT_MESSAGE)
     }
 
     #[tokio::test]

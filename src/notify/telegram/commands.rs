@@ -2,9 +2,8 @@ use super::{send_html, send_text};
 use crate::config::{Config, DeviceConfig};
 use crate::context::AppContext;
 use crate::monitor::relogin::{self, ReloginScope, ReloginTrigger};
-use crate::notify::events::NotifyMessage;
+use crate::notify::events::{Notifier, NotifyMessage};
 use crate::notify::messages::{self, StatusRow};
-use crate::notify::telegram::state::BotState;
 use futures::future::join_all;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +13,15 @@ use teloxide::utils::command::{BotCommands, ParseError};
 
 /// Longest wait between attempts to publish the command menu.
 const MENU_RETRY_MAX_DELAY: Duration = Duration::from_secs(10 * 60);
+
+/// Shared runtime context held by every command handler.
+pub struct BotState {
+    pub allowed_chat_id: ChatId,
+    pub app: Arc<AppContext>,
+    /// Lets command handlers hand their results to the chat feed, which
+    /// replaces the command's start message with them.
+    pub notifier: Notifier,
+}
 
 #[derive(BotCommands, Clone)]
 #[command(rename_rule = "lowercase", description = "可用命令:")]
@@ -34,6 +42,7 @@ pub enum Command {
     ReloginAll(String),
 }
 
+// Avoids teloxide-macros' `Infallible::into()` unreachable_code warning on `String`.
 fn parse_device_name(input: String) -> Result<(String,), ParseError> {
     Ok((input,))
 }
@@ -44,10 +53,16 @@ fn parse_device_name(input: String) -> Result<(String,), ParseError> {
 /// set, so this only has to succeed once; it backs off while Telegram is
 /// unreachable.
 pub async fn register_menu(bot: Bot, chat: ChatId, retry_delay: Duration) {
+    // teloxide's `bot_commands()` keeps the "/" prefix, while the Bot API
+    // only allows lowercase letters, digits and underscores.
+    let commands: Vec<_> = Command::bot_commands()
+        .into_iter()
+        .map(|item| BotCommand::new(item.command.trim_start_matches('/'), item.description))
+        .collect();
     let mut delay = retry_delay;
     loop {
         let result = bot
-            .set_my_commands(menu_commands())
+            .set_my_commands(commands.clone())
             .scope(BotCommandScope::Chat {
                 chat_id: Recipient::Id(chat),
             })
@@ -69,15 +84,6 @@ pub async fn register_menu(bot: Bot, chat: ChatId, retry_delay: Duration) {
     }
 }
 
-/// The commands in Bot API form. teloxide's `bot_commands()` keeps the "/"
-/// prefix, but the API only allows lowercase letters, digits and underscores.
-fn menu_commands() -> Vec<BotCommand> {
-    Command::bot_commands()
-        .into_iter()
-        .map(|item| BotCommand::new(item.command.trim_start_matches('/'), item.description))
-        .collect()
-}
-
 pub async fn dispatch(
     bot: Bot,
     msg: Message,
@@ -85,7 +91,7 @@ pub async fn dispatch(
     state: Arc<BotState>,
 ) -> Result<(), teloxide::RequestError> {
     let chat = msg.chat.id;
-    if !chat_is_authorized(chat, state.allowed_chat_id) {
+    if chat != state.allowed_chat_id {
         tracing::warn!(
             chat_id = chat.0,
             allowed_chat_id = state.allowed_chat_id.0,
@@ -96,8 +102,7 @@ pub async fn dispatch(
 
     match cmd {
         Command::Help => {
-            bot.send_message(chat, Command::descriptions().to_string())
-                .await?;
+            send_text(&bot, chat, Command::descriptions().to_string()).await;
         }
         Command::Status => handle_status(&bot, chat, &state.app).await,
         Command::Relogin(name) => {
@@ -110,33 +115,23 @@ pub async fn dispatch(
     Ok(())
 }
 
-fn chat_is_authorized(chat: ChatId, allowed_chat: ChatId) -> bool {
-    chat == allowed_chat
-}
-
 /// Replies with one message covering every device. The monitored devices are
 /// queried at once, so an unreachable one delays the reply by its timeout
 /// only once, and each shows any relogin cooldown left; disabled devices are
 /// listed without being queried.
 async fn handle_status(bot: &Bot, chat: ChatId, app: &AppContext) {
-    let devices = app.config.monitored_devices();
-    let statuses =
-        join_all(devices.map(|device| app.device_client.get_pppoe_status(&device.ip))).await;
-    let report: Vec<_> = app
-        .config
-        .monitored_devices()
-        .zip(statuses)
-        .map(|(device, status)| StatusRow {
+    let (disabled, monitored): (Vec<_>, Vec<_>) =
+        app.config.devices.iter().partition(|device| device.disable);
+    let report = join_all(monitored.into_iter().map(|device| async {
+        StatusRow {
             name: &device.name,
-            status,
+            status: app.device_client.get_pppoe_status(&device.ip).await,
             cooldown_remaining: app.relogin_cooldown.remaining(&device.ip),
-        })
-        .collect();
-    let disabled: Vec<_> = app
-        .config
-        .devices
-        .iter()
-        .filter(|device| device.disable)
+        }
+    }))
+    .await;
+    let disabled: Vec<_> = disabled
+        .into_iter()
         .map(|device| device.name.as_str())
         .collect();
     send_html(
@@ -216,13 +211,13 @@ fn start_message(scope: ReloginScope<'_>, device_name: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{SEND_MESSAGE, sent_message_json, test_bot};
     use super::{
-        Command, chat_is_authorized, handle_relogin, handle_status, register_menu, start_message,
+        BotState, Command, dispatch, handle_relogin, handle_status, register_menu, start_message,
     };
     use crate::config::DeviceConfig;
     use crate::monitor::relogin::ReloginScope;
     use crate::notify::events::{Notifier, NotifyMessage};
-    use crate::notify::telegram::state::BotState;
     use crate::test_support::{
         LOGIN_INFO_PATH, PPPOE_STATUS_PATH, TestServer, app_context, fake_device, fake_srun,
         hourly_cooldown, ok,
@@ -230,19 +225,11 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use std::time::Duration;
-    use teloxide::Bot;
-    use teloxide::types::ChatId;
+    use teloxide::types::{ChatId, Message};
     use teloxide::utils::command::BotCommands;
     use tokio::time::timeout;
 
     const ACCEPTED: &str = r#"{"ok":true,"result":true}"#;
-    /// Telegram's answer to a sent message in chat 42.
-    const SENT: &str = r#"{"ok":true,"result":{"message_id":1,"date":0,
-        "chat":{"id":42,"type":"private","first_name":"ops"},"text":"ok"}}"#;
-
-    fn bot(telegram_api: &TestServer) -> Bot {
-        Bot::new("test-token").set_api_url(telegram_api.url.parse().unwrap())
-    }
 
     fn device(name: &str, ip: &str, disable: bool) -> DeviceConfig {
         DeviceConfig {
@@ -267,7 +254,7 @@ mod tests {
     async fn publishes_the_menu_for_the_allowed_chat_only() {
         let telegram_api = TestServer::sequence(vec![("200 OK", ACCEPTED.to_string())]).await;
 
-        let registration = register_menu(bot(&telegram_api), ChatId(-100123), Duration::ZERO);
+        let registration = register_menu(test_bot(&telegram_api), ChatId(-100123), Duration::ZERO);
         timeout(Duration::from_secs(5), registration).await.unwrap();
 
         let request = telegram_api.requests().remove(0);
@@ -329,9 +316,9 @@ mod tests {
             device("设备2", "127.0.0.1", false),
         ];
         let app = app_context(&device_api, &srun_api, devices).await;
-        let telegram_api = TestServer::start(|_| ok(SENT)).await;
+        let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
 
-        handle_status(&bot(&telegram_api), ChatId(42), &app).await;
+        handle_status(&test_bot(&telegram_api), ChatId(42), &app).await;
 
         let requests = telegram_api.requests();
         assert_eq!(
@@ -339,7 +326,7 @@ mod tests {
             1,
             "/status must answer with a single message"
         );
-        assert_eq!(requests[0].path, "/bottest-token/SendMessage");
+        assert_eq!(requests[0].path, SEND_MESSAGE);
         let body = requests[0].json();
         assert_eq!(body["chat_id"], 42);
         assert_eq!(body["parse_mode"], "HTML");
@@ -360,9 +347,9 @@ mod tests {
             device("设备2", "127.0.0.1", false),
         ];
         let app = app_context(&device_api, &srun_api, devices).await;
-        let telegram_api = TestServer::start(|_| ok(SENT)).await;
+        let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
 
-        handle_status(&bot(&telegram_api), ChatId(42), &app).await;
+        handle_status(&test_bot(&telegram_api), ChatId(42), &app).await;
 
         let monitored_host = format!("127.0.0.1:{}", device_api.port);
         assert_eq!(device_api.requests_to(PPPOE_STATUS_PATH).len(), 1);
@@ -390,9 +377,9 @@ mod tests {
         let mut app = app_context(&device_api, &srun_api, devices).await;
         app.relogin_cooldown = hourly_cooldown(1);
         app.relogin_cooldown.record("127.0.0.1");
-        let telegram_api = TestServer::start(|_| ok(SENT)).await;
+        let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
 
-        handle_status(&bot(&telegram_api), ChatId(42), &app).await;
+        handle_status(&test_bot(&telegram_api), ChatId(42), &app).await;
 
         // How much is left depends on the clock; `messages` tests its wording.
         let text = sent_texts(&telegram_api).remove(0);
@@ -416,14 +403,14 @@ mod tests {
         let srun_api = fake_srun().await;
         let devices = vec![device("设备1", "127.0.0.1", true)];
         let app = app_context(&device_api, &srun_api, devices).await;
-        let telegram_api = TestServer::start(|_| ok(SENT)).await;
+        let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
         let (notifier, mut notify_rx) = Notifier::channel(16);
         let state = BotState {
             allowed_chat_id: ChatId(42),
             app: Arc::new(app),
             notifier,
         };
-        let bot = bot(&telegram_api);
+        let bot = test_bot(&telegram_api);
 
         for scope in [ReloginScope::Disconnected, ReloginScope::All] {
             handle_relogin(&bot, ChatId(42), &state, scope, " 设备1 ").await;
@@ -461,17 +448,57 @@ mod tests {
         ])
         .await;
 
-        let registration = register_menu(bot(&telegram_api), ChatId(1), Duration::from_millis(10));
+        let registration = register_menu(
+            test_bot(&telegram_api),
+            ChatId(1),
+            Duration::from_millis(10),
+        );
         timeout(Duration::from_secs(5), registration)
             .await
             .expect("registration should finish once Telegram accepts the menu");
         assert_eq!(telegram_api.requests().len(), 2);
     }
 
-    #[test]
-    fn only_the_configured_chat_can_issue_commands() {
-        assert!(chat_is_authorized(ChatId(-100123), ChatId(-100123)));
-        assert!(!chat_is_authorized(ChatId(123), ChatId(-100123)));
+    #[tokio::test]
+    async fn only_the_configured_chat_can_issue_commands() {
+        let device_api = fake_device(json!([]), ok("{}")).await;
+        let srun_api = fake_srun().await;
+        let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
+        let (notifier, _notify_rx) = Notifier::channel(16);
+        let state = Arc::new(BotState {
+            allowed_chat_id: ChatId(-100123),
+            app: Arc::new(app_context(&device_api, &srun_api, Vec::new()).await),
+            notifier,
+        });
+        let help_from = |chat_id: i64| -> Message {
+            serde_json::from_value(json!({
+                "message_id": 1,
+                "date": 0,
+                "chat": {"id": chat_id, "type": "private", "first_name": "ops"},
+                "text": "/help"
+            }))
+            .unwrap()
+        };
+
+        dispatch(
+            test_bot(&telegram_api),
+            help_from(123),
+            Command::Help,
+            state.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(telegram_api.requests().is_empty());
+
+        dispatch(
+            test_bot(&telegram_api),
+            help_from(-100123),
+            Command::Help,
+            state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(telegram_api.requests_to(SEND_MESSAGE).len(), 1);
     }
 
     #[test]
