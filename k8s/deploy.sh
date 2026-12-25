@@ -12,9 +12,17 @@ case "${1:-}" in
     CI_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567
     ;;
   deploy)
-    : "${KUBE_CONFIG_FILE:?Missing production kubeconfig file variable}"
-    test -s "$KUBE_CONFIG_FILE"
-    export KUBECONFIG="$KUBE_CONFIG_FILE"
+    if [ -n "${KUBE_CONTEXT:-}" ]; then
+      kubectl config use-context "$KUBE_CONTEXT"
+      if [ -n "${HOMELAB_CA:-}" ] && [ -s "$HOMELAB_CA" ]; then
+        cluster=$(kubectl config view --minify -o jsonpath='{.clusters[0].name}')
+        kubectl config set-cluster "$cluster" --certificate-authority="$HOMELAB_CA"
+      fi
+    else
+      : "${KUBE_CONFIG_FILE:?Missing production KUBE_CONTEXT or KUBE_CONFIG_FILE variable}"
+      test -s "$KUBE_CONFIG_FILE"
+      export KUBECONFIG="$KUBE_CONFIG_FILE"
+    fi
     ;;
   *) echo 'Usage: sh k8s/deploy.sh check|deploy' >&2; exit 2 ;;
 esac

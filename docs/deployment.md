@@ -82,15 +82,17 @@ cloudflared tunnel run ot-mon
 
 ### 首次部署
 
-1. 用 `sh k8s/deploy.sh check` 离线检查清单。构建使用带 Docker 的 `docker, amd64` Runner，部署使用装有 `kubectl` 和 Kustomize 的 `deploy, arm64` Shell Runner。
+1. 用 `sh k8s/deploy.sh check` 离线检查清单。构建与部署均使用 `docker, amd64` Runner（部署阶段使用 `alpine/kubectl` 镜像并通过 GitLab Agent for Kubernetes 连接集群）。
 2. 检查 [应用](../k8s/apps.yaml) 和 [MongoDB](../k8s/mongodb.yaml) 的节点选择器。当前固定在 `r540-1-debian-k8s`，应用镜像为 AMD64。确认节点可拉取私有镜像，Pod 能访问设备、拨号服务和 Telegram。
 3. 准备 `ot-mon` 命名空间、默认 StorageClass 和支持 NetworkPolicy 的网络插件。MongoDB 7 采用单副本 StatefulSet 和 10 GiB PVC。数据库未启用认证，依靠 NetworkPolicy 仅允许同命名空间内带指定应用标签的 Pod 访问。限制该命名空间的工作负载创建权限。
 4. 创建名为 `ot-mon-registry`、类型为 `kubernetes.io/dockerconfigjson` 的 Secret。使用带 `read_registry` 权限的 GitLab Deploy Token，避免使用任务结束即失效的 CI 密码。
-5. 管理员执行 `kubectl -n ot-mon apply -f k8s/ci-access.yaml`，用 `ot-mon-ci` 的凭据生成 kubeconfig 并定期轮换。将下表中的 GitLab 变量设为 Protected，环境范围限定为 `production`。
+5. 管理员执行 `kubectl -n ot-mon apply -f k8s/ci-access.yaml` 创建最小权限 `Role/ot-mon-ci`，推荐通过 GitLab Agent for Kubernetes 绑定该 Role 并设置受保护变量 `KUBE_CONTEXT`（如 `<agent-project>:<agent-name>`，免静态 kubeconfig 与轮换）；未启用 Agent 时仍可使用 `KUBE_CONFIG_FILE`。将下表中的 GitLab 变量设为 Protected，环境范围限定为 `production`（`HOMELAB_CA` 可设为 `*`）。
 
 | 变量 | 类型 | 内容 |
 | --- | --- | --- |
-| `KUBE_CONFIG_FILE` | File | 生产 kubeconfig，使用文件内当前上下文 |
+| `KUBE_CONTEXT` | Variable | GitLab Agent 上下文（推荐，与 `KUBE_CONFIG_FILE` 二选一） |
+| `KUBE_CONFIG_FILE` | File | 仅在未使用 GitLab Agent 时提供的静态 kubeconfig |
+| `HOMELAB_CA` | File | 可选，内网自签根证书 PEM（使用自签证书的 GitLab 实例时用于信任代理 TLS） |
 | `OT_MON_CONFIG_FILE` | File | 完整的守护进程配置 |
 | `KUBE_NAMESPACE` | Variable | 默认 `ot-mon` |
 | `WEB_AUTH_USERNAME` | Variable | 登录用户名 |

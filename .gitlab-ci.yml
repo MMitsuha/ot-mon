@@ -157,7 +157,10 @@ default:
 
 "deploy:production":
   stage: deploy
-  tags: [deploy, arm64]
+  image:
+    name: alpine/kubectl:1.36.3@sha256:dae261106d5555008acede256b7102c8a6decde7209198434f5999f051460f57
+    entrypoint: [""]
+  tags: [docker, amd64]
   timeout: 20m
   interruptible: false
   resource_group: production
