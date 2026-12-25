@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-label="ot-mon: 多设备 PPPoE 线路监控、自动重拨与运维仪表盘">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1d1b1a"/>
+      <stop offset="55%" stop-color="#221f1e"/>
+      <stop offset="100%" stop-color="#282320"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="78%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#e1ad66" stop-opacity="0.13"/>
+      <stop offset="60%" stop-color="#e1ad66" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#e1ad66" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="uploadFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e1ad66" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#e1ad66" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="downloadLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ebe7e3" stop-opacity="0.18"/>
+      <stop offset="30%" stop-color="#ebe7e3" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#ebe7e3" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="uploadLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#e1ad66" stop-opacity="0.35"/>
+      <stop offset="35%" stop-color="#e1ad66" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#facb8d" stop-opacity="1"/>
+    </linearGradient>
+    <clipPath id="cardClip">
+      <rect x="0.75" y="0.75" width="1198.5" height="278.5" rx="14"/>
+    </clipPath>
+    <clipPath id="chartClip">
+      <rect x="720" y="34" width="424" height="212" rx="10"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <rect width="1200" height="280" fill="url(#bg)"/>
+    <rect width="1200" height="280" fill="url(#glow)"/>
+
+    <!-- Subtle top hairline accent -->
+    <rect x="56" y="0" width="148" height="2.5" rx="1.25" fill="#e1ad66" opacity="0.85"/>
+
+    <!-- Subtle background dots pattern on left-bottom corner -->
+    <g fill="#ebe7e3" opacity="0.045">
+      <circle cx="72" cy="240" r="1.5"/>
+      <circle cx="96" cy="240" r="1.5"/>
+      <circle cx="120" cy="240" r="1.5"/>
+      <circle cx="144" cy="240" r="1.5"/>
+      <circle cx="168" cy="240" r="1.5"/>
+      <circle cx="192" cy="240" r="1.5"/>
+    </g>
+
+    <!-- Right-side telemetry panel echoing the dashboard's Classical chart style -->
+    <rect x="720" y="34" width="424" height="212" rx="10" fill="#272524" fill-opacity="0.58" stroke="#ebe7e3" stroke-opacity="0.1"/>
+
+    <g clip-path="url(#chartClip)">
+      <!-- Horizontal grid lines -->
+      <g stroke="#ebe7e3" stroke-opacity="0.08" stroke-width="1" stroke-dasharray="3 5">
+        <line x1="720" y1="80" x2="1144" y2="80"/>
+        <line x1="720" y1="126" x2="1144" y2="126"/>
+        <line x1="720" y1="172" x2="1144" y2="172"/>
+        <line x1="720" y1="214" x2="1144" y2="214"/>
+      </g>
+
+      <!-- Subtle vertical divider marking current poll bucket -->
+      <line x1="1096" y1="34" x2="1096" y2="246" stroke="#e1ad66" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="2 4"/>
+
+      <!-- Area under upload curve -->
+      <path d="M 720 194 C 756 190, 774 166, 808 162 C 842 158, 862 178, 898 168 C 934 158, 950 112, 990 108 C 1026 104, 1048 134, 1096 116 L 1144 102 L 1144 246 L 720 246 Z" fill="url(#uploadFill)"/>
+
+      <!-- Download line (warm ink) -->
+      <path d="M 720 144 C 756 138, 780 114, 816 118 C 852 122, 870 96, 906 94 C 942 92, 962 128, 998 118 C 1034 108, 1054 84, 1096 86 L 1144 76" fill="none" stroke="url(#downloadLine)" stroke-width="2" stroke-linecap="round"/>
+
+      <!-- Tertiary reference line (series blue) -->
+      <path d="M 720 210 C 760 208, 796 202, 836 204 C 876 206, 910 194, 954 196 C 998 198, 1040 190, 1096 188 L 1144 184" fill="none" stroke="#88c0f9" stroke-opacity="0.52" stroke-width="1.5" stroke-linecap="round"/>
+
+      <!-- Upload line (burnished gold) -->
+      <path d="M 720 194 C 756 190, 774 166, 808 162 C 842 158, 862 178, 898 168 C 934 158, 950 112, 990 108 C 1026 104, 1048 134, 1096 116 L 1144 102" fill="none" stroke="url(#uploadLine)" stroke-width="2.6" stroke-linecap="round"/>
+
+      <!-- Highlight dots at the latest sampled bucket -->
+      <circle cx="1096" cy="86" r="3.5" fill="#1d1b1a" stroke="#ebe7e3" stroke-width="1.8"/>
+      <circle cx="1096" cy="116" r="7" fill="#e1ad66" opacity="0.22"/>
+      <circle cx="1096" cy="116" r="4" fill="#1d1b1a" stroke="#e1ad66" stroke-width="2.2"/>
+      <circle cx="1096" cy="188" r="2.8" fill="#1d1b1a" stroke="#88c0f9" stroke-width="1.6"/>
+    </g>
+
+    <!-- Chart panel header legend -->
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" letter-spacing="0.06em" fill="#cfc9c2" opacity="0.78">
+      <circle cx="742" cy="56" r="3" fill="#e1ad66"/>
+      <text x="752" y="59.5">UPLOAD</text>
+      <circle cx="818" cy="56" r="3" fill="#ebe7e3" opacity="0.75"/>
+      <text x="828" y="59.5">DOWNLOAD</text>
+      <circle cx="910" cy="56" r="3" fill="#88c0f9"/>
+      <text x="920" y="59.5">LINES</text>
+      <text x="1122" y="59.5" text-anchor="end" fill="#e1ad66" opacity="0.9">LIVE · 60S</text>
+    </g>
+
+    <!-- Left column: logo mark adapted from web/src/app/icon.svg -->
+    <g transform="translate(56, 52)">
+      <rect x="0" y="0" width="52" height="52" rx="8" fill="#272524" stroke="#e1ad66" stroke-opacity="0.8" stroke-width="1.8"/>
+      <path d="M 9 35 L 18 25 L 26 29 L 35 16 L 43 20.5" fill="none" stroke="#e1ad66" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 9 40.5 L 18 36.5 L 26 38.5 L 35 33 L 43 35" fill="none" stroke="#ebe7e3" stroke-opacity="0.85" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Wordmark -->
+    <text x="128" y="91" font-family="Georgia, 'Cormorant Garamond', 'Times New Roman', serif" font-size="56" font-weight="600" letter-spacing="0.015em" fill="#ebe7e3">ot-mon</text>
+
+    <!-- Subtitle -->
+    <text x="58" y="148" font-family="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="19" font-weight="400" fill="#d7d1ca">多设备 PPPoE 线路监控 · 自动重拨 · 运维仪表盘</text>
+    <text x="58" y="178" font-family="system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" fill="#9f9890">Rust 守护进程轮询与自愈  ·  Telegram 通知与命令  ·  Next.js 实时监控面板</text>
+
+    <!-- Tech pills -->
+    <g transform="translate(58, 204)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" letter-spacing="0.02em">
+      <g transform="translate(0, 0)">
+        <rect width="108" height="27" rx="13.5" fill="#272524" stroke="#e1ad66" stroke-opacity="0.38"/>
+        <circle cx="15" cy="13.5" r="2.8" fill="#e1ad66"/>
+        <text x="25" y="17.5" fill="#ebe7e3">Rust 1.89</text>
+      </g>
+      <g transform="translate(118, 0)">
+        <rect width="116" height="27" rx="13.5" fill="#272524" stroke="#ebe7e3" stroke-opacity="0.18"/>
+        <circle cx="15" cy="13.5" r="2.8" fill="#ebe7e3" opacity="0.72"/>
+        <text x="25" y="17.5" fill="#d7d1ca">Next.js 16</text>
+      </g>
+      <g transform="translate(244, 0)">
+        <rect width="108" height="27" rx="13.5" fill="#272524" stroke="#ebe7e3" stroke-opacity="0.18"/>
+        <circle cx="15" cy="13.5" r="2.8" fill="#88c0f9"/>
+        <text x="25" y="17.5" fill="#d7d1ca">MongoDB 7</text>
+      </g>
+      <g transform="translate(362, 0)">
+        <rect width="130" height="27" rx="13.5" fill="#272524" stroke="#ebe7e3" stroke-opacity="0.18"/>
+        <circle cx="15" cy="13.5" r="2.8" fill="#e1ad66" opacity="0.8"/>
+        <text x="25" y="17.5" fill="#d7d1ca">Telegram Bot</text>
+      </g>
+      <g transform="translate(502, 0)">
+        <rect width="130" height="27" rx="13.5" fill="#272524" stroke="#ebe7e3" stroke-opacity="0.18"/>
+        <circle cx="15" cy="13.5" r="2.8" fill="#d7d1ca" opacity="0.65"/>
+        <text x="25" y="17.5" fill="#d7d1ca">Docker · K8s</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- Outer frame -->
+  <rect x="0.75" y="0.75" width="1198.5" height="278.5" rx="14" fill="none" stroke="#e1ad66" stroke-opacity="0.26" stroke-width="1.5"/>
+</svg>

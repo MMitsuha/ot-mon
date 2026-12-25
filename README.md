@@ -1,16 +1,68 @@
-# ot-mon
+<p align="center">
+  <img src="docs/banner.svg" alt="ot-mon — 多设备 PPPoE 线路监控、自动重拨与运维仪表盘" width="100%" />
+</p>
 
-ot-mon 监控多台设备的 PPPoE 线路，在断线时通过 [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial) 申请新 MAC 并更新设备配置。Rust 守护进程负责轮询、重拨和 Telegram 通知，Next.js 仪表盘从 MongoDB 读取线路、硬件、磁盘和重拨记录。
+<p align="center">
+  监控多台设备的 PPPoE 多拨线路，在断线或假连接时通过 <a href="https://github.com/MMitsuha/srun-auto-dial">srun-auto-dial</a> 申请新 MAC 并下发配置。
+</p>
 
-**首次运行建议只监控一台设备。** 模板中有两台设备允许实际重拨，还启用了每天 04:00 的全量重拨。先按下文设置 `dry = true`，确认设备和线路都正确后再开启重拨。
+<p align="center">
+  <a href="#架构与特性">架构与特性</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#重拨与探测">重拨与探测</a> ·
+  <a href="#telegram-命令">Telegram 命令</a> ·
+  <a href="#仪表盘与访问控制">仪表盘与访问控制</a> ·
+  <a href="#本地开发">本地开发</a> ·
+  <a href="docs/deployment.md">部署与迁移</a>
+</p>
 
-## 用 Docker Compose 启动
+---
 
-需要 Docker Compose、可访问的设备 HTTP API（`8080` 端口）、srun-auto-dial 服务和 Telegram Bot。仓库的 [Compose 配置](docker-compose.yml) 自带 MongoDB 7。构建 Web 镜像时需要能下载 Google Fonts。
+**ot-mon** 由两部分组成：**Rust 守护进程**负责状态轮询、自动/手动重拨、可选 SSH 出网探测与 Telegram 通知；**Next.js 仪表盘**从 MongoDB 聚合展示线路速率、硬件负载、磁盘 IO 与重拨事件，并提供受认证保护的设备管理反向代理。
+
+> [!WARNING]
+> **首次运行建议只监控一台设备。** 配置模板 [`config.example.toml`](config.example.toml) 中有两台设备（`设备2`、`设备3`）允许实际重拨，并启用了每天 `04:00` 的全量重拨。请先按下文设置 `dry = true` 并注释 `daily_relogin_time`，确认设备和线路均正确后再开启重拨。
+
+---
+
+## 架构与特性
+
+```mermaid
+flowchart LR
+    User["浏览器 / 反向代理"] -->|"HTTP(S) :3000"| Web["ot-mon web (Next.js)"]
+    Web -->|"聚合查询"| Mongo[("MongoDB 7 (ot_mon)")]
+    Web -.->|"/manage/IP[:port]"| Devices["监控设备 (HTTP :8080 / SSH :22)"]
+
+    Daemon["ot-mon daemon (Rust)"] -->|"定时轮询 / 上传配置"| Devices
+    Daemon -.->|"可选出网探测 (SSH)"| Devices
+    Daemon -->|"申请新 MAC"| Srun["srun-auto-dial"]
+    Daemon -->|"告警与运维命令"| TG["Telegram Bot"]
+    Daemon -->|"写入采样与事件"| Mongo
+```
+
+| 能力 | 说明 |
+| --- | --- |
+| **多线监控与自愈** | 连续断线阈值判定、可选低速假连接 SSH 探测、重拨冷却限流；设备不可达时仅告警一次，恢复后汇报中断时长 |
+| **Telegram 运维** | 仅响应指定会话并自动注册命令菜单；支持 `/status`、`/relogin`、`/reloginall`，接口异常时自动退避重试 |
+| **Classical 仪表盘** | `All devices` 聚合视图、`1H`–`30D` 时间范围、`MB/s` 与 `Mbps` 切换、浅色/深色主题、磁盘 IO 多维图表与事件筛选 |
+| **访问控制与部署** | 生产环境强制鉴权（Cookie 会话 + Basic Auth），可选内网免登录；内置 Docker Compose（自带 MongoDB 7）与 Kubernetes 清单 |
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- Docker Compose
+- 可从容器访问的设备 HTTP API（`8080` 端口）
+- 可用的 [srun-auto-dial](https://github.com/MMitsuha/srun-auto-dial) 服务与 Telegram Bot
+- 构建 Web 镜像时需要能够下载 Google Fonts
+
+仓库的 [`docker-compose.yml`](docker-compose.yml) 已自带 MongoDB 7，无需额外准备数据库。
 
 ### 1. 配置设备
 
-在仓库根目录复制 [配置模板](config.example.toml)。已有 `config.toml` 时直接编辑原文件。
+在仓库根目录复制配置模板（已有 `config.toml` 时直接编辑原文件）：
 
 ```sh
 cp config.example.toml config.toml
@@ -18,21 +70,24 @@ cp config.example.toml config.toml
 
 | 配置段 | 首次运行要改的内容 |
 | --- | --- |
-| `[monitor]` | 注释掉 `daily_relogin_time`，保留模板的 `disconnect_threshold = 3` |
-| `[srun]` | 填写 HTTP(S) 根地址 `url` 和 Linux 父接口 `parent_interface`。上游启用认证时填写 `api_key`，请求会携带 `X-API-Key` |
-| `[telegram]` | 填写 `bot_token` 和用引号包裹的非零整数 `chat_id`。该会话能接收通知并执行命令 |
-| `[[devices]]` | 只保留一个设备段，填入真实的 `name` 和 IPv4 地址 `ip`，设置 `dry = true`。每台设备的名称和地址都须唯一 |
+| `[monitor]` | 注释掉 `daily_relogin_time`，保留模板中的 `disconnect_threshold = 3` |
+| `[srun]` | 填写 HTTP(S) 根地址 `url` 和 Linux 父接口 `parent_interface`；上游启用认证时填写 `api_key`（请求携带 `X-API-Key`） |
+| `[telegram]` | 填写 `bot_token` 和**用引号包裹的非零整数** `chat_id`，该会话用于接收通知并执行命令 |
+| `[[devices]]` | 只保留一个设备段，填入真实的 `name` 和 IPv4 地址 `ip`，设置 `dry = true`；每台设备的名称和地址须唯一 |
 
-只有在拨号服务需要按设备选择凭据时才填写 `userinfo_path`。路径由 **srun-auto-dial 所在环境** 解析，省略时使用其默认凭据。不同运营商的凭据应分开存放。
+> [!TIP]
+> 只有在拨号服务需要按设备选择凭据时才填写 `userinfo_path`。路径由 **srun-auto-dial 所在环境**解析，省略时使用其默认凭据。不同运营商的凭据应分开存放。
 
 ### 2. 配置网页登录
 
-在仓库根目录新建 `.env`。用下面两条命令分别生成密码和会话签名密钥，将输出填入对应位置。示例占位值会被拒绝。
+使用以下两条命令分别生成随机密码和会话签名密钥：
 
 ```sh
 openssl rand -base64 24
 openssl rand -base64 32
 ```
+
+在仓库根目录创建 `.env`，填入上述输出（示例 `replace-with-*` 占位值会被拒绝）：
 
 ```dotenv
 WEB_AUTH_USERNAME=operator
@@ -41,7 +96,8 @@ WEB_AUTH_SECRET=replace-with-second-output
 WEB_AUTH_LAN_BYPASS=off
 ```
 
-请妥善保管 `config.toml`、`.env` 和 `web/.env.local`。不要提交真实设备清单、拨号凭据、数据库连接串、令牌或密钥。
+> [!CAUTION]
+> 请妥善保管 `config.toml`、`.env` 和 `web/.env.local`。切勿提交真实设备清单、拨号凭据、数据库连接串、令牌或密钥。
 
 ### 3. 启动并检查
 
@@ -51,92 +107,137 @@ docker compose ps
 docker compose logs -f daemon
 ```
 
-- 日志出现 `设备列表已同步到 MongoDB` 和 `状态轮询启动` 后，打开 [本机仪表盘](http://localhost:3000) 登录。设备列表在启动时写入，**第一次采样要等一个轮询间隔**，默认 60 秒。
-- 在配置的 Telegram 会话发送 `/status`，核对设备名和在线线路数。设备不可达时只告警一次，恢复后会报告中断时长。
-- 确认无误后，对允许重拨的设备设置 `dry = false`。修改 `config.toml` 后运行 `docker compose up -d --force-recreate daemon` 重新加载。修改 `.env` 后运行 `docker compose up -d web` 更新 Web 容器。
+1. **打开仪表盘**：日志出现 `设备列表已同步到 MongoDB` 和 `状态轮询启动` 后，访问 [`http://localhost:3000`](http://localhost:3000) 登录。设备列表在启动时写入，**第一次采样需等待一个轮询间隔**（默认 60 秒）。
+2. **核对机器人**：在配置的 Telegram 会话发送 `/status`，确认设备名和在线线路数。
+3. **开启实际重拨**：确认无误后，对允许重拨的设备设置 `dry = false`：
+   - 修改 `config.toml` 后执行 `docker compose up -d --force-recreate daemon` 重新加载
+   - 修改 `.env` 后执行 `docker compose up -d web` 更新 Web 容器
 
-Compose 将 Web 和 MongoDB 分别绑定到 `127.0.0.1:3000` 和 `127.0.0.1:27017`。两个应用固定使用 `mongodb://mongodb:27017` 的 `ot_mon` 数据库，数据保存在 `mongo-data` 卷中。`docker compose down` 保留数据，**加 `-v` 会删除数据卷**。
+> [!NOTE]
+> Compose 默认将 Web 和 MongoDB 分别绑定到 `127.0.0.1:3000` 和 `127.0.0.1:27017`，两个应用固定使用 `mongodb://mongodb:27017` 的 `ot_mon` 数据库，数据保存在 `mongo-data` 卷中。`docker compose down` 会保留数据，**加 `-v` 会删除数据卷**。
 
-## 哪些线路会重拨
+---
 
-设备默认允许重拨。`dry = true` 保留状态采集，跳过 SSH 探测和所有重拨。`disable = true` 优先级更高，同时停止轮询和状态查询。禁用的设备仍会显示在列表中，可以查看历史数据。
+## 重拨与探测
 
-| 触发方式 | 处理范围 |
-| --- | --- |
-| 自动断线重拨 | 同一线路连续断线达到 `disconnect_threshold` 次后，重新读取设备状态，只替换仍需重拨的线路 |
-| 低速线路探测 | 启用 SSH 探测后，持续低速且探测结果显示没有公网 IPv4 的已连接线路也会被重拨 |
-| 每日定时重拨 | 到达 `daily_relogin_time` 时，对允许重拨且未在冷却中的设备执行全量重拨 |
-| Telegram 手动重拨 | 按命令选择断线线路或全部线路，跳过 `dry` 和已禁用设备，不受自动重拨冷却限制 |
+### 设备模式
 
-### 轮询和冷却
+| 模式 | 状态轮询 | SSH 探测 | 自动 / 手动重拨 | 仪表盘展示 |
+| --- | :---: | :---: | :---: | :---: |
+| 默认 | 是 | 按配置 | 是 | 正常展示与管理入口 |
+| `dry = true` | 是 | 跳过 | 跳过 | 标记 `Dry · monitor only` |
+| `disable = true` | 跳过 | 跳过 | 跳过 | 仍显示在列表中，可查历史，隐藏管理入口 |
 
-以下是 `[monitor]` 中**省略字段时**的默认值。模板另外设置了连续断线 3 次、每日 04:00 全量重拨，以及每小时自动重拨 5 次后冷却 1 小时。
+`disable = true` 优先级高于 `dry = true`，在 `/status` 中仅列出设备名而不发起查询。
 
-| 字段 | 默认值 | 作用 |
-| --- | --- | --- |
-| `poll_interval_secs` | `60` | 每轮逐台查询前等待的秒数 |
-| `disconnect_threshold` | `1` | 连续断线次数。设备查询失败或线路消失会中断计数 |
-| `daily_relogin_time` | 关闭 | 格式 `HH:MM`，按进程本地时区执行。Compose 的 `TZ` 默认是 `Asia/Shanghai` |
-| `relogin_limit` | 不限 | 单台设备在统计窗口内触发冷却的自动重拨次数 |
-| `relogin_window_secs` | `3600` | 统计窗口，单位为秒 |
-| `relogin_cooldown_secs` | `3600` | 达到上限后暂停自动重拨的秒数 |
-| `log_level` | `info` | 日志级别，可用 `RUST_LOG` 覆盖 |
+### 重拨触发方式
 
-达到上限的那次重拨照常执行。自动重拨一旦开始拨号就计数，失败也计数。没有可替换线路的检查和手动命令不计数。冷却期间仍会告警，结束后首轮轮询会处理仍达断线阈值的线路。重启守护进程会清空冷却记录。
+| 触发方式 | 处理范围 | 受冷却限制 |
+| --- | --- | :---: |
+| 自动断线重拨 | 同一线路连续断线达到 `disconnect_threshold` 次后，重新读取设备状态，只替换仍需重拨的线路 | 是 |
+| 低速线路探测 | 启用 SSH 探测后，持续低速且探测确认没有公网 IPv4 的已连接线路也会被重拨 | 是 |
+| 每日定时重拨 | 到达 `daily_relogin_time` 时，对所有允许重拨且未在冷却中的设备执行全量重拨 | 是 |
+| Telegram 手动重拨 | 按命令选择断线线路或全部线路，跳过 `dry` 和已禁用设备 | 否 |
 
-### 可选的 SSH 出网探测
+### 轮询与冷却参数
 
-低速线路可能只是空闲。上行连续低于 `monitor.dead_line_upspeed_bytes_per_sec`（默认 10240 字节/秒）达 `monitor.dead_line_low_speed_secs`（默认 600 秒）后，守护进程才会通过 SSH 在设备上绑定线路接口查询公网 IPv4。同一设备的两次自动探测至少间隔一个低速窗口。
+下表列出 `[monitor]` 中**省略字段时**的默认值。模板 [`config.example.toml`](config.example.toml) 另外设置了 `disconnect_threshold = 3`、`daily_relogin_time = "04:00"`、`relogin_limit = 5`。
 
-- 在 `[monitor.probe]` 设置 `enabled = true`，填写 `username`、`password`。设备需要 `bash`、`curl`、`awk` 和 `ip`。默认端口 `22`，单台设备的 `timeout_secs` 默认 `30`。
-- `echo_services` 默认依次尝试 `http://myip.ipip.net` 和 `http://cip.cc`。所有服务都未返回有效公网 IP 时，线路可能被重拨。SSH 连接失败或探测超时本身不会触发重拨。
-- 默认关闭探测。将速率阈值设为 `0` 也可关闭低速检查。设备没有上报 `upspeed` 时跳过判定。
-- **SSH 客户端不校验设备主机密钥**，密码以明文保存在配置文件中。仅在可信网络启用，建议使用权限受限的账户。
+| 字段 | 省略默认值 | 模板值 | 作用 |
+| --- | --- | --- | --- |
+| `poll_interval_secs` | `60` | `60` | 每轮逐台查询前等待的秒数 |
+| `disconnect_threshold` | `1` | `3` | 连续断线次数；设备查询失败或线路消失会中断计数 |
+| `daily_relogin_time` | 关闭 | `"04:00"` | 格式 `HH:MM`，按进程本地时区执行（Compose `TZ` 默认 `Asia/Shanghai`） |
+| `dead_line_upspeed_bytes_per_sec` | `10240` | `10240` | 低速上行阈值（字节/秒）；设为 `0` 可关闭低速检查 |
+| `dead_line_low_speed_secs` | `600` | `600` | 触发自动 SSH 探测所需的连续低速时长（秒） |
+| `relogin_limit` | 不限 | `5` | 单台设备在统计窗口内触发冷却的自动重拨次数 |
+| `relogin_window_secs` | `3600` | `3600` | 冷却统计窗口（秒） |
+| `relogin_cooldown_secs` | `3600` | `3600` | 达到上限后暂停自动重拨的时长（秒） |
+| `log_level` | `"info"` | `"info"` | 日志级别，可用 `RUST_LOG` 环境变量覆盖 |
 
-### Telegram 命令
+- 达到上限的那次重拨照常执行；自动重拨一旦开始拨号就计数（失败也计数）。
+- 没有可替换线路的检查和 Telegram 手动命令不计数。
+- 冷却期间仍会告警，冷却结束后首轮轮询会处理仍达断线阈值的线路；重启守护进程会清空冷却记录。
+
+### 可选：SSH 出网探测
+
+低速线路可能只是暂时空闲。只有已连接线路的上行速率连续低于 `dead_line_upspeed_bytes_per_sec` 达 `dead_line_low_speed_secs` 后，守护进程才会通过 SSH 在设备上绑定线路接口查询公网 IPv4。
+
+```toml
+[monitor.probe]
+enabled = true
+port = 22
+username = "xyuser"
+password = "replace-with-the-device-ssh-password"
+timeout_secs = 30
+# echo_services = ["http://myip.ipip.net", "http://cip.cc"]
+```
+
+- 默认关闭。设备端需要 `bash`、`curl`、`awk` 和 `ip`，设备没有上报 `upspeed` 时跳过判定。
+- 同一设备的两次自动探测至少间隔一个低速窗口；手动 `/relogin` 会立即探测当前低速的已连接线路。
+- `echo_services` 默认按顺序尝试 `http://myip.ipip.net` 和 `http://cip.cc`。所有服务都未返回有效公网 IP 时线路可能被重拨；**SSH 连接失败或超时本身不会触发重拨**。
+
+> [!WARNING]
+> **SSH 客户端不校验设备主机密钥**，密码以明文保存在 `config.toml` 中。请仅在可信网络启用，并建议使用权限受限的账户。
+
+---
+
+## Telegram 命令
 
 | 命令 | 作用 |
 | --- | --- |
 | `/help` | 显示命令列表 |
-| `/status` | 查询当前线路状态和冷却剩余时间，已禁用设备只列出名称 |
-| `/relogin [设备名]` | 重拨断线线路。启用探测时立即检查当前低速的已连接线路，无需等待低速窗口 |
+| `/status` | 查询所有设备当前线路状态与冷却剩余时间；已禁用设备只列出名称 |
+| `/relogin [设备名]` | 重拨断线线路；启用探测时立即检查当前低速的已连接线路，无需等待低速窗口 |
 | `/reloginall [设备名]` | 全量重拨，包括正常在线的线路 |
 
-**省略设备名会操作所有允许重拨的设备。** 例如只处理“设备1”的断线线路时，发送 `/relogin 设备1`。机器人只接受 `telegram.chat_id` 对应会话的命令。Telegram 暂时不可用时，命令处理和菜单注册会自动重试。
+- **省略设备名会操作所有允许重拨的设备**，例如只处理「设备1」的断线线路请发送 `/relogin 设备1`。
+- 机器人仅接受 `telegram.chat_id` 对应会话的命令；Telegram 暂时不可用时，命令处理与菜单注册会自动退避重试。
+
+---
 
 ## 仪表盘与访问控制
 
-仪表盘每 60 秒刷新主要指标。设备和时间范围保存在链接中，例如 [所有设备最近 24 小时](http://localhost:3000/?device=all&range=24h)。网速可切换 MB/s 和 Mbps，主题和单位保存在浏览器本地。
+### 功能与数据说明
 
-- **All devices** 先按时间段汇总每台设备或每块磁盘，再相加。CPU 和磁盘 IO 利用率之和可能超过 100%。内存和磁盘容量使用率按合计容量计算。部分设备缺样时，最多回看 5 分钟，所有设备都缺样的时间段留空。
-- **昨日流量** 按浏览器本地日期估算。每个采样速率乘以到下一次采样的间隔，最多计 120 秒。最后一条最多计 60 秒，截止到当天结束。
-- **历史数据** 来自 `pppoe_status` 和 `hardware_status`，两者都有 30 天 TTL 索引。设备列表合并历史采样和 `devices`，以启动时同步的配置为准。`relogin_events` 按尝试重拨的线路记录，未设置 TTL。列表每次最多返回最近 1000 条事件。
+- **实时与分享**：主要指标每 60 秒自动刷新；设备与时间范围（`1H` / `6H` / `24H` / `7D` / `30D`）保存在 URL 中，例如 [`/?device=all&range=24h`](http://localhost:3000/?device=all&range=24h)。
+- **个性化视图**：网速支持 `MB/s` 与 `Mbps` 切换，主题（浅色/深色）与单位保存在浏览器本地。
+- **All devices 聚合**：先按时间段汇总每台设备或每块磁盘再相加，CPU 与磁盘 IO 利用率之和可能超过 100%；内存和磁盘容量使用率按合计容量计算。部分设备缺样时最多回看 5 分钟，全部缺样时留空。
+- **磁盘与事件**：磁盘图表默认展示吞吐（`Read` / `Write`），可按需切换延迟（`R await` / `W await` / `Svctm`）与利用率/空间（`Util` / `Space`）；重拨事件支持 `All` / `Disconnect` / `Daily` / `Manual` / `Failed` 筛选，列表最多返回最近 `1000` 条记录。
+- **昨日流量**：按浏览器本地日期估算，每个采样速率乘以到下一次采样的间隔（最多计 120 秒），最后一条最多计 60 秒，截止到当天结束。
+- **数据保留**：`pppoe_status` 与 `hardware_status` 均配置 **30 天 TTL 索引**；`relogin_events` 按尝试重拨的线路记录且不设 TTL；`devices` 集合在守护进程启动时同步。
 
-**仅向可信用户开放仪表盘。** `/manage/<IPv4>[:端口]` 可代理到 Web 服务能访问的设备，默认端口 `8080`。它校验 IPv4 和端口，但不要求目标在监控清单中。禁用设备会隐藏管理入口，无法阻止通过地址直接访问。
+### 访问控制与管理代理
 
-网页登录与 HTTP Basic Auth 共用凭据，保护仪表盘、数据 API 和管理代理。远程访问请使用 HTTPS。更换密码或签名密钥会使已有会话失效。
+> [!WARNING]
+> **仅向可信用户开放仪表盘，不要将 Web 端口直接暴露到公网。**
+> `/manage/<IPv4>[:端口]` 会代理到 Web 服务可访问的目标（默认端口 `8080`）。它校验 IPv4 和端口，但不要求目标位于监控清单中；禁用设备仅隐藏界面入口，无法阻止通过地址直接访问。
+
+网页登录与 HTTP Basic Auth 共用凭据，共同保护仪表盘、数据 API 与管理代理。远程访问请使用 HTTPS；更换密码或签名密钥会使已有会话失效。
 
 | Web 环境变量 | 约束与默认值 |
 | --- | --- |
-| `WEB_AUTH_USERNAME` | 生产必填，不能包含冒号、控制字符或首尾空白 |
-| `WEB_AUTH_PASSWORD` | 生产必填，至少 12 字节 |
-| `WEB_AUTH_SECRET` | 生产必填，至少 32 字节，必须与密码不同 |
-| `WEB_AUTH_SESSION_TTL_SECONDS` | 默认 `43200`，允许 `300` 至 `604800` 秒 |
-| `WEB_AUTH_LAN_BYPASS` | `on` 或 `off`。应用默认 `on`，上面的示例和 Kubernetes 脚本设为 `off` |
-| `WEB_AUTH_TRUSTED_PROXIES` | 默认 `127.0.0.0/8`。自定义列表会替换默认值，最多 16 个 IPv4 或 CIDR，用逗号分隔 |
+| `WEB_AUTH_USERNAME` | 生产必填；1–128 字节，不能包含冒号、控制字符或首尾空白 |
+| `WEB_AUTH_PASSWORD` | 生产必填；12–1024 字节，拒绝 `replace-with-*` 占位值 |
+| `WEB_AUTH_SECRET` | 生产必填；32–4096 字节，必须与密码不同，拒绝 `replace-with-*` 占位值 |
+| `WEB_AUTH_SESSION_TTL_SECONDS` | 默认 `43200`，允许 `300`–`604800` 秒 |
+| `WEB_AUTH_LAN_BYPASS` | `on` 或 `off`；应用默认 `on`，本文示例与 `k8s/deploy.sh` 设为 `off` |
+| `WEB_AUTH_TRUSTED_PROXIES` | 默认 `127.0.0.0/8`；自定义列表会替换默认值，最多 16 个 IPv4 或 CIDR，逗号分隔 |
 
-启用内网免登录后，`192.168.0.0/24`、`192.168.1.0/24`、`192.168.5.0/24` 和 `192.168.201.0/24` 中符合代理检查的客户端也能直接使用管理代理。**不要将 Web 端口直接暴露到公网。** 代理必须覆盖或可靠追加 `X-Forwarded-For`，无法保证时请关闭免登录。详见 [反向代理、容器和 Kubernetes 部署](docs/deployment.md)。
+启用内网免登录后，`192.168.0.0/24`、`192.168.1.0/24`、`192.168.5.0/24` 和 `192.168.201.0/24` 中通过代理校验的客户端也能直接使用管理代理。反向代理必须覆盖或可靠追加 `X-Forwarded-For`，无法保证时请保持 `WEB_AUTH_LAN_BYPASS=off`。完整反向代理、Cloudflare Tunnel 与 Kubernetes 配置见 [`docs/deployment.md`](docs/deployment.md)。
+
+---
 
 ## 本地开发
 
-准备 Rust 1.89、Node.js 22 和 Bun。按上文准备 `config.toml`，然后在仓库根目录运行以下命令。如果已启动整套 Compose 服务，先执行 `docker compose stop daemon web`，避免重复轮询和端口冲突。
+准备 **Rust 1.89**、**Node.js 22** 和 **Bun**。按上文准备好 `config.toml` 后，在仓库根目录启动依赖与守护进程（若已运行整套 Compose，先执行 `docker compose stop daemon web` 以免重复轮询和端口冲突）：
 
 ```sh
 docker compose up -d mongodb
 cargo run -- config.toml
 ```
 
-在另一个终端启动仪表盘。只在本机开发时，可以让三项 Web 凭据和会话有效期全部留空，这会关闭认证。
+在另一个终端启动 Web 仪表盘。仅在本机开发时，可让三项 Web 凭据与会话有效期全部留空以关闭认证：
 
 ```sh
 cd web
@@ -145,23 +246,65 @@ bun install --frozen-lockfile
 bun run dev --hostname 127.0.0.1
 ```
 
-本机两个进程默认使用 `MONGODB_URI=mongodb://localhost:27017` 和 `MONGODB_DATABASE=ot_mon`。需要覆盖时，为守护进程设置环境变量，并在 [Web 环境文件](web/.env.local.example) 的本地副本中填写相同值。`config.toml` 不包含 MongoDB 配置。
+本机两个进程默认使用 `MONGODB_URI=mongodb://localhost:27017` 和 `MONGODB_DATABASE=ot_mon`（`config.toml` 不包含 MongoDB 配置）。如需覆盖，请为守护进程设置环境变量并在 `web/.env.local` 中填写相同值。
 
 ### 提交前检查
 
 ```sh
+# Rust 守护进程与 Kubernetes 清单
 cargo check --all-targets
 cargo test --all-targets
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 sh k8s/deploy.sh check
 
+# Next.js 仪表盘
 cd web
 bun run test
 bun run lint
 bunx tsc --noEmit
 bun run build
 ```
+
+<details>
+<summary><b>项目结构</b></summary>
+
+```text
+ot-mon/
+├── src/
+│   ├── main.rs              # 守护进程入口与任务监管
+│   ├── config.rs            # TOML 配置与环境变量校验
+│   ├── context.rs           # 共享 AppContext
+│   ├── crypto.rs            # 设备配置加密
+│   ├── api/                 # 设备 HTTP API、srun-auto-dial、SSH 探测客户端
+│   ├── monitor/             # 轮询、重拨流程、每日调度、冷却策略
+│   ├── db/                  # MongoDB 连接、索引、集合模型
+│   └── notify/              # 通知事件、消息模板与 Telegram Bot
+├── web/
+│   └── src/
+│       ├── app/             # Next.js App Router、API 路由与 /manage 反代
+│       ├── components/      # 仪表盘组件与 CSS Modules
+│       ├── hooks/           # SWR 数据与速率单位 Hooks
+│       ├── lib/             # 聚合管道、图表计算、鉴权与代理校验
+│       └── proxy.ts         # 请求鉴权中间件
+├── k8s/                     # Kubernetes 清单与部署脚本
+├── docs/
+│   ├── banner.svg           # README 头图
+│   └── deployment.md        # 反向代理、容器、Cloudflare Tunnel 与 K8s 指南
+├── config.example.toml      # 守护进程配置模板
+└── docker-compose.yml       # 含 MongoDB 7 的一键编排
+```
+
+</details>
+
+---
+
+## 相关文档
+
+- [部署与迁移指南（反向代理 / Cloudflare Tunnel / Kubernetes / GitLab CI）](docs/deployment.md)
+- [守护进程配置模板 `config.example.toml`](config.example.toml)
+- [Web 环境变量模板 `web/.env.local.example`](web/.env.local.example)
+- [Docker Compose 编排 `docker-compose.yml`](docker-compose.yml)
 
 ## 许可证
 
