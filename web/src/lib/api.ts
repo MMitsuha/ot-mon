@@ -1,7 +1,9 @@
+import { type NextRequest, NextResponse } from "next/server";
 import { ALL_DEVICES } from "@/lib/all-devices";
 import { DeviceTargetError, parseDeviceTarget } from "@/lib/device-target";
 import { DASHBOARD_TIME_RANGES, DEFAULT_HOURS } from "@/lib/time-range";
 
+const HOUR_MS = 3_600_000;
 type SearchParams = Pick<URLSearchParams, "get">;
 
 export type ApiQueryResult<T> =
@@ -59,7 +61,7 @@ export function parseHistoryQuery(
       deviceIp: device.value,
       hours,
       intervalMinutes: range.intervalMinutes,
-      startDate: new Date(now - hours * 3_600_000),
+      startDate: new Date(now - hours * HOUR_MS),
     },
   };
 }
@@ -73,7 +75,7 @@ export function parseYesterdayQuery(
   const start = new Date(searchParams.get("start") ?? "");
   const end = new Date(searchParams.get("end") ?? "");
   const duration = end.getTime() - start.getTime();
-  if (!Number.isFinite(duration) || duration <= 0 || duration > 26 * 3_600_000) {
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 26 * HOUR_MS) {
     return {
       ok: false,
       error: "start/end must be a valid ascending range of at most 26 hours",
@@ -81,4 +83,21 @@ export function parseYesterdayQuery(
   }
 
   return { ok: true, value: { deviceIp: device.value, start, end } };
+}
+
+export function queryRoute<Q, T>(
+  parse: (params: URLSearchParams) => ApiQueryResult<Q>,
+  load: (query: Q) => Promise<T>,
+) {
+  return async function GET(request: NextRequest) {
+    const query = parse(request.nextUrl.searchParams);
+    if (!query.ok) {
+      return NextResponse.json({ error: query.error }, { status: 400 });
+    }
+    return NextResponse.json(await load(query.value));
+  };
+}
+
+export function historyRoute<T>(load: (query: HistoryQuery) => Promise<T>) {
+  return queryRoute(parseHistoryQuery, load);
 }

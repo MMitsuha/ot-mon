@@ -7,12 +7,17 @@ export const BASIC_AUTH_CHALLENGE = 'Basic realm="ot-mon", charset="UTF-8"';
 export const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
 
 const SESSION_VERSION = "v1";
+const SESSION_TOKEN_PATTERN = new RegExp(
+  `^${SESSION_VERSION}\\.(\\d+)\\.([A-Za-z0-9_-]{43})$`,
+);
 const DEFAULT_SESSION_TTL_SECONDS = 12 * 60 * 60;
 const MIN_SESSION_TTL_SECONDS = 5 * 60;
 const MAX_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 const SESSION_CLOCK_SKEW_SECONDS = 60;
 const MAX_BASIC_HEADER_LENGTH = 4096;
 const REPLACEMENT_PREFIX = "replace-with-";
+const INTERNAL_ORIGIN = "http://ot-mon.local";
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 interface AuthEnvironment {
   readonly NODE_ENV?: string;
@@ -164,14 +169,14 @@ export function parseBasicAuthorization(
   const encoded = match[1];
   if (encoded.length % 4 === 1) return null;
 
+  const bytes = Buffer.from(encoded, "base64");
+  if (bytes.toString("base64").replace(/=+$/, "") !== encoded.replace(/=+$/, "")) {
+    return null;
+  }
+
   let decoded: string;
   try {
-    const bytes = Buffer.from(encoded, "base64");
-    const canonicalInput = encoded.replace(/=+$/, "");
-    if (bytes.toString("base64").replace(/=+$/, "") !== canonicalInput) {
-      return null;
-    }
-    decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    decoded = UTF8_DECODER.decode(bytes);
   } catch {
     return null;
   }
@@ -266,18 +271,10 @@ export function sessionTokenIsValid(
 ): boolean {
   if (!token || token.length > 256) return false;
 
-  const [version, rawExpiresAt, rawSignature, extra] = token.split(".");
-  if (
-    extra !== undefined ||
-    version !== SESSION_VERSION ||
-    !/^\d+$/.test(rawExpiresAt ?? "") ||
-    !rawSignature ||
-    !/^[A-Za-z0-9_-]{43}$/.test(rawSignature)
-  ) {
-    return false;
-  }
+  const match = token.match(SESSION_TOKEN_PATTERN);
+  if (!match) return false;
 
-  const expiresAt = Number(rawExpiresAt);
+  const expiresAt = Number(match[1]);
   if (
     !Number.isSafeInteger(expiresAt) ||
     expiresAt <= nowSeconds ||
@@ -287,13 +284,7 @@ export function sessionTokenIsValid(
     return false;
   }
 
-  let suppliedSignature: Buffer;
-  try {
-    suppliedSignature = Buffer.from(rawSignature, "base64url");
-  } catch {
-    return false;
-  }
-
+  const suppliedSignature = Buffer.from(match[2], "base64url");
   const expectedSignature = sessionSignature(
     sessionPayload(expiresAt),
     config,
@@ -316,9 +307,9 @@ export function sanitizeNextPath(value: string | undefined): string {
   }
 
   try {
-    const url = new URL(value, "http://ot-mon.local");
+    const url = new URL(value, INTERNAL_ORIGIN);
     if (
-      url.origin !== "http://ot-mon.local" ||
+      url.origin !== INTERNAL_ORIGIN ||
       url.pathname === "/auth" ||
       url.pathname.startsWith("/auth/")
     ) {

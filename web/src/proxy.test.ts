@@ -368,3 +368,35 @@ describe("browser login", () => {
     });
   });
 });
+
+describe("device manage referer rewriting", () => {
+  test("rewrites root-relative requests from a same-origin manage page", () => {
+    const response = proxy(
+      new NextRequest("http://localhost:3000/v1.0/status?full=1", {
+        headers: {
+          referer: "http://localhost:3000/manage/10.0.0.1:8080/index.html",
+        },
+      }),
+    );
+
+    expect(response.headers.get("x-middleware-rewrite")).toBe(
+      "http://localhost:3000/manage/10.0.0.1:8080/v1.0/status?full=1",
+    );
+  });
+
+  test("ignores cross-origin and malformed referers", () => {
+    const crossOrigin = proxy(
+      new NextRequest("http://localhost:3000/v1.0/status", {
+        headers: { referer: "https://other.example/manage/10.0.0.1/" },
+      }),
+    );
+    const malformed = proxy(
+      new NextRequest("http://localhost:3000/v1.0/status", {
+        headers: { referer: "not-a-url" },
+      }),
+    );
+
+    expect(crossOrigin.headers.get("x-middleware-rewrite")).toBeNull();
+    expect(malformed.headers.get("x-middleware-rewrite")).toBeNull();
+  });
+});

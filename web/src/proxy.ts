@@ -70,37 +70,52 @@ function authenticationMisconfigured(request: NextRequest): NextResponse {
   });
 }
 
-export function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+function checkAuthentication(request: NextRequest): NextResponse | null {
+  try {
+    const authConfig = readWebAuthConfig();
+    if (!authConfig) return null;
+    const authorized =
+      requestIsFromInternalNetwork(
+        request.headers,
+        readInternalAccessConfig(),
+      ) ||
+      basicAuthorizationIsValid(
+        request.headers.get("authorization"),
+        authConfig,
+      ) ||
+      sessionTokenIsValid(
+        request.cookies.get(AUTH_COOKIE_NAME)?.value,
+        authConfig,
+      );
+    return authorized ? null : authenticationRequired(request);
+  } catch (error) {
+    if (error instanceof WebAuthConfigurationError) {
+      return authenticationMisconfigured(request);
+    }
+    throw error;
+  }
+}
 
+function manageRefererDevice(request: NextRequest): string | null {
+  const referer = request.headers.get("referer");
+  if (!referer) return null;
+
+  try {
+    const refererUrl = new URL(referer);
+    if (refererUrl.origin !== request.nextUrl.origin) return null;
+    return refererUrl.pathname.match(MANAGE_REFERRER_PATTERN)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function proxy(request: NextRequest): NextResponse {
+  const { pathname } = request.nextUrl;
   if (PUBLIC_AUTH_PATHS.has(pathname)) return NextResponse.next();
 
   if (!isPublicAsset(pathname)) {
-    try {
-      const authConfig = readWebAuthConfig();
-      if (
-        authConfig &&
-        !requestIsFromInternalNetwork(
-          request.headers,
-          readInternalAccessConfig(),
-        ) &&
-        !basicAuthorizationIsValid(
-          request.headers.get("authorization"),
-          authConfig,
-        ) &&
-        !sessionTokenIsValid(
-          request.cookies.get(AUTH_COOKIE_NAME)?.value,
-          authConfig,
-        )
-      ) {
-        return authenticationRequired(request);
-      }
-    } catch (error) {
-      if (error instanceof WebAuthConfigurationError) {
-        return authenticationMisconfigured(request);
-      }
-      throw error;
-    }
+    const denied = checkAuthentication(request);
+    if (denied) return denied;
   }
 
   if (
@@ -111,29 +126,10 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const referer = request.headers.get("referer");
-  if (!referer) {
-    return NextResponse.next();
-  }
-
-  let refererUrl: URL;
-  try {
-    refererUrl = new URL(referer);
-  } catch {
-    return NextResponse.next();
-  }
-
-  if (refererUrl.origin !== request.nextUrl.origin) {
-    return NextResponse.next();
-  }
-
-  const deviceIp = refererUrl.pathname.match(MANAGE_REFERRER_PATTERN)?.[1];
-  if (!deviceIp) {
-    return NextResponse.next();
-  }
+  const deviceIp = manageRefererDevice(request);
+  if (!deviceIp) return NextResponse.next();
 
   const rewrittenUrl = request.nextUrl.clone();
   rewrittenUrl.pathname = `/manage/${deviceIp}${pathname}`;
-
   return NextResponse.rewrite(rewrittenUrl);
 }

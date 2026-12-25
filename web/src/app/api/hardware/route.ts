@@ -1,4 +1,4 @@
-import { historyRoute } from "@/lib/history-route";
+import { historyRoute } from "@/lib/api";
 import { aggregate, HARDWARE_STATUS_COLLECTION } from "@/lib/mongodb";
 import { hardwarePipeline } from "@/lib/pipelines";
 import type { HardwareDataPoint } from "@/lib/types";

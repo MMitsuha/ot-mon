@@ -1,15 +1,26 @@
 import "server-only";
 
 import { createHash, createHmac } from "node:crypto";
-import { DeviceTargetError, parseDeviceTarget } from "@/lib/device-target";
+import {
+  type DeviceTarget,
+  DeviceTargetError,
+  parseDeviceTarget,
+} from "@/lib/device-target";
 
 const JWT_KEY = "guyf131gIS2g1";
+const JWT_HEADER = Buffer.from(
+  JSON.stringify({ alg: "HS256", typ: "JWT" }),
+).toString("base64url");
 const LOGIN_INFO_TIMEOUT_MS = 10_000;
 
 interface LoginInfoResponse {
   result?: {
     sn?: string | null;
   } | null;
+}
+
+export interface DeviceProxyContext extends DeviceTarget {
+  siteCookie: string;
 }
 
 export class DeviceAccessError extends Error {
@@ -22,19 +33,8 @@ export class DeviceAccessError extends Error {
   }
 }
 
-export function generateSiteCookie(sn: string): string {
-  const normalizedSn = sn.trim();
-  if (!normalizedSn) {
-    throw new DeviceAccessError("设备 SN 为空，无法生成 site_cookie", 502);
-  }
-
-  const esn = createHash("md5").update(normalizedSn).digest("hex").slice(0, 8);
-  const header = Buffer.from(
-    JSON.stringify({
-      alg: "HS256",
-      typ: "JWT",
-    }),
-  ).toString("base64url");
+function generateSiteCookie(sn: string): string {
+  const esn = createHash("md5").update(sn).digest("hex").slice(0, 8);
   const payload = Buffer.from(
     JSON.stringify({
       esn,
@@ -43,26 +43,24 @@ export function generateSiteCookie(sn: string): string {
     }),
   ).toString("base64url");
   const signature = createHmac("sha256", JWT_KEY)
-    .update(`${header}.${payload}`)
+    .update(`${JWT_HEADER}.${payload}`)
     .digest("base64url");
 
-  return `${header}.${payload}.${signature}`;
+  return `${JWT_HEADER}.${payload}.${signature}`;
 }
 
-export async function getDeviceProxyContext(deviceTarget: string): Promise<{
-  deviceIp: string;
-  deviceOrigin: string;
-  siteCookie: string;
-}> {
-  let deviceIp: string;
-  let deviceOrigin: string;
+export async function getDeviceProxyContext(
+  deviceTarget: string,
+): Promise<DeviceProxyContext> {
+  let target: DeviceTarget;
   try {
-    ({ deviceIp, deviceOrigin } = parseDeviceTarget(deviceTarget));
+    target = parseDeviceTarget(deviceTarget);
   } catch (error) {
     const message =
       error instanceof DeviceTargetError ? error.message : "设备标识不合法";
     throw new DeviceAccessError(message, 400);
   }
+  const { deviceIp, deviceOrigin } = target;
 
   let response: Response;
   try {

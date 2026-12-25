@@ -28,10 +28,11 @@ const FINAL_SAMPLE_SECONDS = 60;
  */
 export const FLEET_LOOKBACK_MS = 5 * 60_000;
 
-/** The device bound of a query, or every device for the fleet view. */
-function deviceMatch(deviceIp: string) {
-  return deviceIp === ALL_DEVICES ? { $gt: "" } : deviceIp;
-}
+/**
+ * Non-empty string IPs: `$gt` matches only its own type while staying an index
+ * bound, unlike `$type`, so MongoDB avoids scanning every retained sample.
+ */
+const ANY_DEVICE = { $gt: "" } as const;
 
 /**
  * Keep the fleet timestamp match separate so the TTL index bounds the scan.
@@ -42,10 +43,7 @@ function sampleMatches(
   timestamp: { $gte: Date; $lt?: Date },
 ): Document[] {
   if (deviceIp === ALL_DEVICES) {
-    return [
-      { $match: { timestamp } },
-      { $match: { device_ip: { $gt: "" } } },
-    ];
+    return [{ $match: { timestamp } }, { $match: { device_ip: ANY_DEVICE } }];
   }
   return [{ $match: { device_ip: deviceIp, timestamp } }];
 }
@@ -161,14 +159,12 @@ function deviceBucketStages(
 }
 
 /** Totals the per-line speeds of each pppoe_status sample. */
-function addLineSpeedTotals() {
-  return {
-    $addFields: {
-      totalDown: { $sum: "$multidial.downspeed" },
-      totalUp: { $sum: "$multidial.upspeed" },
-    },
-  };
-}
+const ADD_LINE_SPEED_TOTALS: Document = {
+  $addFields: {
+    totalDown: { $sum: "$multidial.downspeed" },
+    totalUp: { $sum: "$multidial.upspeed" },
+  },
+};
 
 /** Sums one capacity field over every disk of a hardware_status sample. */
 function sumDiskInfo(field: string) {
@@ -191,10 +187,7 @@ function sumDiskInfo(field: string) {
  */
 export function devicesPipeline(devicesCollection: string): Document[] {
   return [
-    // Non-empty string IPs: `$gt` matches only its own type. Unlike `$type`
-    // it bounds the index, so with the sort below MongoDB reads just each
-    // device's newest sample (a distinct scan), not every retained one.
-    { $match: { device_ip: { $gt: "" } } },
+    { $match: { device_ip: ANY_DEVICE } },
     // This order matches the daemon's compound index and makes $first
     // deterministic without globally sorting every retained sample.
     { $sort: { device_ip: 1, timestamp: -1 } },
@@ -209,7 +202,7 @@ export function devicesPipeline(devicesCollection: string): Document[] {
       $unionWith: {
         coll: devicesCollection,
         pipeline: [
-          { $match: { device_ip: { $gt: "" } } },
+          { $match: { device_ip: ANY_DEVICE } },
           {
             $project: {
               _id: "$device_ip",
@@ -270,7 +263,7 @@ const SPEED_BUCKET_FIELDS = {
 export function speedPipeline(query: HistoryQuery): Document[] {
   return [
     ...historyStages(query),
-    addLineSpeedTotals(),
+    ADD_LINE_SPEED_TOTALS,
     ...deviceBucketStages(query, SPEED_BUCKET_FIELDS),
     {
       $project: {
@@ -351,7 +344,7 @@ function trafficDurationStages(query: YesterdayQuery): Document[] {
 export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
   return [
     ...sampleMatches(query.deviceIp, { $gte: query.start, $lt: query.end }),
-    addLineSpeedTotals(),
+    ADD_LINE_SPEED_TOTALS,
     ...trafficDurationStages(query),
     {
       $group: {
@@ -575,7 +568,9 @@ export function reloginEventsPipeline(
       $match: {
         device_ip: deviceIps
           ? { $in: [...deviceIps] }
-          : deviceMatch(query.deviceIp),
+          : query.deviceIp === ALL_DEVICES
+            ? ANY_DEVICE
+            : query.deviceIp,
         timestamp: { $gte: query.startDate },
       },
     },

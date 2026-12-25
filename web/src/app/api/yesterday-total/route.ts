@@ -1,5 +1,4 @@
-import { parseYesterdayQuery } from "@/lib/api";
-import { queryRoute } from "@/lib/history-route";
+import { parseYesterdayQuery, queryRoute } from "@/lib/api";
 import { aggregate, PPPOE_STATUS_COLLECTION } from "@/lib/mongodb";
 import { yesterdayTotalPipeline } from "@/lib/pipelines";
 import type { YesterdayTotal } from "@/lib/types";

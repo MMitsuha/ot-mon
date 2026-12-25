@@ -1,5 +1,5 @@
 import { ALL_DEVICES } from "@/lib/all-devices";
-import { historyRoute } from "@/lib/history-route";
+import { historyRoute } from "@/lib/api";
 import {
   aggregate,
   listDevices,

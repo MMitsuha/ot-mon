@@ -1,4 +1,4 @@
-import { historyRoute } from "@/lib/history-route";
+import { historyRoute } from "@/lib/api";
 import { aggregate, PPPOE_STATUS_COLLECTION } from "@/lib/mongodb";
 import { speedPipeline } from "@/lib/pipelines";
 import type { SpeedDataPoint } from "@/lib/types";

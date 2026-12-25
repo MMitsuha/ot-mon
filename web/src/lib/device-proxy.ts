@@ -33,10 +33,7 @@ export function buildUpstreamUrl(
   path: readonly string[],
   search: string,
 ): URL {
-  const encodedPath = path
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-  const url = new URL(`${deviceOrigin}/${encodedPath}`);
+  const url = new URL(`${deviceOrigin}/${path.map(encodeURIComponent).join("/")}`);
   url.search = search;
   return url;
 }
@@ -65,24 +62,22 @@ export function buildUpstreamHeaders(
   return headers;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const BASE_TAG_PATTERN = /<base\b[^>]*>/i;
+const BASE_HREF_PATTERN = /\bhref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
 
-function ensureBaseHref(html: string, manageBasePath: string): string {
-  const href = `${manageBasePath}/`;
-  const basePattern = /<base\b[^>]*>/i;
-  if (basePattern.test(html)) {
-    return html.replace(basePattern, (tag) => {
-      const hrefPattern = /\bhref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
-      if (hrefPattern.test(tag)) {
-        return tag.replace(hrefPattern, `href="${href}"`);
-      }
-      return tag.replace(/^<base\b/i, `<base href="${href}"`);
-    });
+function ensureBaseHref(html: string, proxiedRoot: string): string {
+  if (!BASE_TAG_PATTERN.test(html)) {
+    return html.replace(
+      /<head([^>]*)>/i,
+      `<head$1><base href="${proxiedRoot}">`,
+    );
   }
 
-  return html.replace(/<head([^>]*)>/i, `<head$1><base href="${href}">`);
+  return html.replace(BASE_TAG_PATTERN, (tag) =>
+    BASE_HREF_PATTERN.test(tag)
+      ? tag.replace(BASE_HREF_PATTERN, `href="${proxiedRoot}"`)
+      : tag.replace(/^<base\b/i, `<base href="${proxiedRoot}"`),
+  );
 }
 
 export function rewriteLocationHeader(
@@ -144,13 +139,18 @@ export function stripDecodedBodyHeaders(headers: Headers): void {
   headers.delete("content-length");
 }
 
-export function isRewritableContentType(contentType: string): boolean {
+function classifyContentType(contentType: string) {
   const normalized = contentType.toLowerCase();
-  return (
-    normalized.includes("text/html") ||
-    normalized.includes("text/css") ||
-    normalized.includes("javascript")
-  );
+  return {
+    html: normalized.includes("text/html"),
+    css: normalized.includes("text/css"),
+    js: normalized.includes("javascript"),
+  };
+}
+
+export function isRewritableContentType(contentType: string): boolean {
+  const { html, css, js } = classifyContentType(contentType);
+  return html || css || js;
 }
 
 export function rewriteTextResponse(
@@ -159,50 +159,38 @@ export function rewriteTextResponse(
   deviceOrigin: string,
   manageBasePath: string,
 ): string {
-  const normalizedContentType = contentType.toLowerCase();
+  const kind = classifyContentType(contentType);
   const proxiedRoot = `${manageBasePath}/`;
-  let rewritten = body.replace(
-    new RegExp(escapeRegExp(deviceOrigin), "g"),
-    manageBasePath,
-  );
+  let rewritten = body.replaceAll(deviceOrigin, () => manageBasePath);
 
-  if (normalizedContentType.includes("text/html")) {
-    rewritten = ensureBaseHref(rewritten, manageBasePath);
-    rewritten = rewritten.replace(
+  if (kind.html) {
+    rewritten = ensureBaseHref(rewritten, proxiedRoot).replace(
       /((?:href|src|action)\s*=\s*["'])\/(?!\/|manage\/)/gi,
-      `$1${manageBasePath}/`,
+      `$1${proxiedRoot}`,
     );
   }
 
-  if (
-    normalizedContentType.includes("text/html") ||
-    normalizedContentType.includes("javascript")
-  ) {
-    rewritten = rewritten.replace(
-      /((?:window\.)?routerBase\s*=\s*["'])\/(["'])/gi,
-      `$1${proxiedRoot}$2`,
-    );
-    rewritten = rewritten.replace(
-      /((?:window\.)?(?:publicPath|basename)\s*[:=]\s*["'])\/(["'])/gi,
-      `$1${proxiedRoot}$2`,
-    );
-    rewritten = rewritten.replace(
-      /([A-Za-z_$][\w$]*\.p\s*=\s*["'])\/(["'])/g,
-      `$1${proxiedRoot}$2`,
-    );
-    rewritten = rewritten.replace(
-      /(["'])\/(?!manage\/)(v1\.0|cgi-bin|static|assets|js|css|img|images|login|logout)/gi,
-      `$1${manageBasePath}/$2`,
-    );
+  if (kind.html || kind.js) {
+    rewritten = rewritten
+      .replace(
+        /((?:window\.)?routerBase\s*=\s*["'])\/(["'])/gi,
+        `$1${proxiedRoot}$2`,
+      )
+      .replace(
+        /((?:window\.)?(?:publicPath|basename)\s*[:=]\s*["'])\/(["'])/gi,
+        `$1${proxiedRoot}$2`,
+      )
+      .replace(/([A-Za-z_$][\w$]*\.p\s*=\s*["'])\/(["'])/g, `$1${proxiedRoot}$2`)
+      .replace(
+        /(["'])\/(?!manage\/)(v1\.0|cgi-bin|static|assets|js|css|img|images|login|logout)/gi,
+        `$1${proxiedRoot}$2`,
+      );
   }
 
-  if (
-    normalizedContentType.includes("text/html") ||
-    normalizedContentType.includes("text/css")
-  ) {
+  if (kind.html || kind.css) {
     rewritten = rewritten.replace(
       /url\((["']?)\/(?!\/|manage\/)/gi,
-      `url($1${manageBasePath}/`,
+      `url($1${proxiedRoot}`,
     );
   }
 

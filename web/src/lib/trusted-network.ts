@@ -11,7 +11,7 @@ import { WebAuthConfigurationError } from "@/lib/web-auth";
  * Networks whose clients may use the dashboard without logging in. Every other
  * address, including the remaining RFC 1918 ranges, still needs credentials.
  */
-export const INTERNAL_NETWORKS = [
+const INTERNAL_NETWORKS = [
   "192.168.0.0/24",
   "192.168.1.0/24",
   "192.168.5.0/24",
@@ -68,7 +68,7 @@ export interface InternalAccessConfig {
  * Anything that is not an IPv4 address - IPv6, garbage, an obfuscated
  * identifier - returns `null` and is treated as external.
  */
-export function normalizeForwardedAddress(rawValue: string): number | null {
+function normalizeForwardedAddress(rawValue: string): number | null {
   let address = rawValue.trim();
   if (!address || address.length > 64) return null;
 
@@ -94,7 +94,7 @@ const COMPILED_DEFAULT_TRUSTED_PROXIES = parseIpv4Networks(
   DEFAULT_TRUSTED_PROXIES,
 );
 
-export function addressIsInternal(address: number): boolean {
+function addressIsInternal(address: number): boolean {
   return addressIsInNetworks(address, COMPILED_INTERNAL_NETWORKS);
 }
 
@@ -115,12 +115,10 @@ export function readInternalAccessConfig(
     );
   }
 
+  const enabled = rawBypass !== "off";
   const rawProxies = environment.WEB_AUTH_TRUSTED_PROXIES?.trim();
   if (!rawProxies) {
-    return {
-      enabled: rawBypass !== "off",
-      trustedProxies: COMPILED_DEFAULT_TRUSTED_PROXIES,
-    };
+    return { enabled, trustedProxies: COMPILED_DEFAULT_TRUSTED_PROXIES };
   }
 
   const entries = rawProxies.split(",").map((entry) => entry.trim());
@@ -140,7 +138,7 @@ export function readInternalAccessConfig(
     return network;
   });
 
-  return { enabled: rawBypass !== "off", trustedProxies };
+  return { enabled, trustedProxies };
 }
 
 /**

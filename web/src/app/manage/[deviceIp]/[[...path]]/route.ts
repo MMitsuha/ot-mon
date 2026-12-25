@@ -1,5 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { DeviceAccessError, getDeviceProxyContext } from "@/lib/device-auth";
+import {
+  DeviceAccessError,
+  type DeviceProxyContext,
+  getDeviceProxyContext,
+} from "@/lib/device-auth";
 import {
   buildManageBasePath,
   buildProxyResponseHeaders,
@@ -36,7 +40,7 @@ async function proxyToDevice(
 ): Promise<NextResponse> {
   const { deviceIp, path = [] } = await context.params;
 
-  let proxyContext: Awaited<ReturnType<typeof getDeviceProxyContext>>;
+  let proxyContext: DeviceProxyContext;
   try {
     proxyContext = await getDeviceProxyContext(deviceIp);
   } catch (error) {
@@ -86,7 +90,6 @@ async function proxyToDevice(
   // Device responses can contain configuration data. Never let a shared
   // Cloudflare or browser cache reuse them across authenticated sessions.
   responseHeaders.set("cache-control", "private, no-store");
-  const contentType = upstreamResponse.headers.get("content-type") ?? "";
 
   let body: BodyInit | null = null;
   if (
@@ -95,6 +98,7 @@ async function proxyToDevice(
     upstreamResponse.status !== 304
   ) {
     stripDecodedBodyHeaders(responseHeaders);
+    const contentType = upstreamResponse.headers.get("content-type") ?? "";
     if (isRewritableContentType(contentType)) {
       body = rewriteTextResponse(
         await upstreamResponse.text(),

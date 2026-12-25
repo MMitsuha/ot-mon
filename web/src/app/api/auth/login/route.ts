@@ -33,13 +33,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return jsonError("Web 认证尚未启用", 409);
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return jsonError("请求格式不正确", 400);
-  }
-
+  const body: unknown = await request.json().catch(() => null);
   if (!body || typeof body !== "object") {
     return jsonError("请求格式不正确", 400);
   }
