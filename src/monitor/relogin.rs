@@ -84,6 +84,10 @@ impl ReloginSummary {
         }
     }
 
+    fn aborted(device: &DeviceConfig, error: ReloginError) -> Self {
+        Self::without_upload(device, 0, 0, Some(error))
+    }
+
     fn without_upload(
         device: &DeviceConfig,
         total_lines: usize,
@@ -210,21 +214,9 @@ pub async fn relogin_device(
     scope: ReloginScope<'_>,
     trigger: ReloginTrigger,
 ) -> ReloginSummary {
-    if device.disable {
-        tracing::warn!(
-            device = %device.name,
-            "⚠️ 设备已禁用，不能执行{}",
-            scope.label()
-        );
-        return ReloginSummary::without_upload(device, 0, 0, Some(ReloginError::Disabled));
-    }
-    if device.dry {
-        tracing::warn!(
-            device = %device.name,
-            "⚠️ 设备配置为 dry 模式，不能执行{}",
-            scope.label()
-        );
-        return ReloginSummary::without_upload(device, 0, 0, Some(ReloginError::Dry));
+    if let Some(error) = device_relogin_block(device) {
+        tracing::warn!(device = %device.name, "⚠️ {error}，不能执行{}", scope.label());
+        return ReloginSummary::aborted(device, error);
     }
 
     let workflow_guard = app.srun.lock_relogin_workflow().await;
@@ -239,29 +231,21 @@ pub async fn relogin_device(
             "⚠️ 自动重拨冷却中，跳过{}",
             scope.label()
         );
-        let error = ReloginError::CoolingDown { remaining };
-        return ReloginSummary::without_upload(device, 0, 0, Some(error));
+        return ReloginSummary::aborted(device, ReloginError::CoolingDown { remaining });
     }
 
     // Read the status under the workflow lock. A snapshot taken before waiting
     // for another relogin could otherwise restore that workflow's old MACs.
     let lines = match app.device_client.get_pppoe_status(&device.ip).await {
         Ok(status) => status.multidial,
-        Err(error) => {
-            return ReloginSummary::without_upload(device, 0, 0, Some(ReloginError::Status(error)));
-        }
+        Err(error) => return ReloginSummary::aborted(device, ReloginError::Status(error)),
     };
 
-    let probed_no_public_ip =
-        if matches!(scope, ReloginScope::Disconnected) && app.outbound_probe.enabled() {
-            probe_before_relogin(app, device, &lines).await
-        } else {
-            HashSet::new()
-        };
+    let probed_no_public_ip = probe_before_relogin(app, device, scope, &lines).await;
     let should_replace = |line: &DialStatus| scope.includes(line, &probed_no_public_ip);
-    let attempted = lines.iter().filter(|line| should_replace(line));
+    let attempted: Vec<_> = lines.iter().filter(|line| should_replace(line)).collect();
     let total = lines.len();
-    let replace_count = attempted.clone().count();
+    let replace_count = attempted.len();
     if replace_count == 0 {
         // A full relogin covers every line, so only an empty device gets here.
         let error = matches!(scope, ReloginScope::All).then_some(ReloginError::NoLines);
@@ -277,29 +261,7 @@ pub async fn relogin_device(
     );
     let started_cooldown = count_toward_limit(app, device, trigger);
 
-    let mut summary = match app
-        .srun
-        .login_random_until_success(
-            replace_count as u32,
-            LOGIN_RETRIES,
-            device.userinfo_path.as_deref(),
-        )
-        .await
-    {
-        Ok(new_macs) => {
-            // 仅拿到新 MAC 的线路使用精简格式，其余线路保留完整配置。
-            let entries = build_network_entries(&lines, &new_macs, should_replace);
-            let upload_error = upload_config(app, device, &entries).await.err();
-            let failed_logins = replace_count - new_macs.len();
-            ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error)
-        }
-        Err(error) => ReloginSummary::without_upload(
-            device,
-            total,
-            replace_count,
-            Some(ReloginError::Login(error)),
-        ),
-    };
+    let mut summary = login_and_upload(app, device, &lines, replace_count, should_replace).await;
     drop(workflow_guard);
     summary.started_cooldown = started_cooldown;
     log_completion(device, scope, trigger, &summary);
@@ -311,12 +273,61 @@ pub async fn relogin_device(
     summary
 }
 
+fn device_relogin_block(device: &DeviceConfig) -> Option<ReloginError> {
+    if device.disable {
+        Some(ReloginError::Disabled)
+    } else if device.dry {
+        Some(ReloginError::Dry)
+    } else {
+        None
+    }
+}
+
+async fn login_and_upload(
+    app: &AppContext,
+    device: &DeviceConfig,
+    lines: &[DialStatus],
+    replace_count: usize,
+    should_replace: impl Fn(&DialStatus) -> bool,
+) -> ReloginSummary {
+    let total = lines.len();
+    let new_macs = match app
+        .srun
+        .login_random_until_success(
+            replace_count as u32,
+            LOGIN_RETRIES,
+            device.userinfo_path.as_deref(),
+        )
+        .await
+    {
+        Ok(new_macs) => new_macs,
+        Err(error) => {
+            return ReloginSummary::without_upload(
+                device,
+                total,
+                replace_count,
+                Some(ReloginError::Login(error)),
+            );
+        }
+    };
+
+    // 仅拿到新 MAC 的线路使用精简格式，其余线路保留完整配置。
+    let entries = build_network_entries(lines, &new_macs, should_replace);
+    let upload_error = upload_config(app, device, &entries).await.err();
+    let failed_logins = replace_count - new_macs.len();
+    ReloginSummary::after_upload(device, total, new_macs, failed_logins, upload_error)
+}
+
 /// 手动 /relogin 立即探测当前低速的已连接线路。自动重拨直接使用轮询器的结果。
 async fn probe_before_relogin(
     app: &AppContext,
     device: &DeviceConfig,
+    scope: ReloginScope<'_>,
     lines: &[DialStatus],
 ) -> HashSet<String> {
+    if !matches!(scope, ReloginScope::Disconnected) || !app.outbound_probe.enabled() {
+        return HashSet::new();
+    }
     let threshold = app.config.monitor.dead_line_upspeed_bytes_per_sec;
     let targets: Vec<_> = lines
         .iter()
@@ -332,8 +343,9 @@ async fn probe_before_relogin(
         Ok(outcomes) => targets
             .into_iter()
             .zip(outcomes)
-            .filter(|(_, outcome)| matches!(outcome, Some(ProbeOutcome::NoPublicIp(_))))
-            .map(|(target, _)| target.key)
+            .filter_map(|(target, outcome)| {
+                matches!(outcome, Some(ProbeOutcome::NoPublicIp(_))).then_some(target.key)
+            })
             .collect(),
         Err(error) => {
             tracing::warn!(device = %device.name, %error, "⚠️ 出网探测失败，只重拨状态断线的线路");
@@ -482,11 +494,25 @@ async fn upload_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{ReloginScope, ReloginTrigger, build_network_entries, build_relogin_event};
+    use super::{
+        ReloginError, ReloginScope, ReloginSummary, ReloginTrigger, build_network_entries,
+        build_relogin_event, build_relogin_events,
+    };
     use crate::api::types::{DialStatus, NetworkLineEntry};
     use crate::config::DeviceConfig;
     use crate::error::OtMonError;
     use std::collections::HashSet;
+    use std::time::Duration;
+
+    fn test_device() -> DeviceConfig {
+        DeviceConfig {
+            name: "test-device".to_string(),
+            ip: "192.0.2.1".to_string(),
+            dry: false,
+            disable: false,
+            userinfo_path: None,
+        }
+    }
 
     fn upload_rejected() -> OtMonError {
         OtMonError::DeviceRejected {
@@ -550,19 +576,18 @@ mod tests {
         let mut probe_dead = line("connected", "00:00:00:00:00:03", "eth3");
         probe_dead.tag = "wan3".to_string();
 
-        let manual_probe = HashSet::new();
-        assert!(!scope.includes(&below_threshold, &manual_probe));
-        assert!(scope.includes(&over_threshold, &manual_probe));
-        assert!(!scope.includes(&selected_without_mac, &manual_probe));
-        assert!(!scope.includes(&recovered, &manual_probe));
-        assert!(scope.includes(&probe_dead, &manual_probe));
+        let none = HashSet::new();
+        assert!(!scope.includes(&below_threshold, &none));
+        assert!(scope.includes(&over_threshold, &none));
+        assert!(!scope.includes(&selected_without_mac, &none));
+        assert!(!scope.includes(&recovered, &none));
+        assert!(scope.includes(&probe_dead, &none));
         assert!(!probe_dead.needs_relogin());
         probe_dead.disable = true;
-        assert!(!scope.includes(&probe_dead, &manual_probe));
+        assert!(!scope.includes(&probe_dead, &none));
 
         // A manual relogin replaces offline lines and the connected lines its
         // own probe confirmed have no public IP.
-        let none = HashSet::new();
         assert!(ReloginScope::Disconnected.includes(&below_threshold, &none));
         let mut connected = line("connected", "00:00:00:00:00:05", "eth5");
         connected.tag = "wan5".to_string();
@@ -601,13 +626,7 @@ mod tests {
         assert_eq!(ReloginTrigger::DailySchedule.as_str(), "daily_schedule");
         assert_eq!(ReloginTrigger::Manual.as_str(), "manual");
 
-        let device = DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "192.0.2.1".to_string(),
-            dry: false,
-            disable: false,
-            userinfo_path: None,
-        };
+        let device = test_device();
         let mut line = line("disconnected", "00:00:00:00:00:01", "eth0");
         line.lineid = 7;
         line.tag = "wan7".to_string();
@@ -637,15 +656,7 @@ mod tests {
 
     #[test]
     fn every_attempt_gets_an_event_even_if_login_is_short_or_fails() {
-        use super::{ReloginError, ReloginSummary, build_relogin_events};
-
-        let device = DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "192.0.2.1".to_string(),
-            dry: false,
-            disable: false,
-            userinfo_path: None,
-        };
+        let device = test_device();
         let lines = [
             DialStatus {
                 lineid: 2,
@@ -710,31 +721,17 @@ mod tests {
 
     #[test]
     fn status_icons_follow_the_relogin_outcome() {
-        let device = DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "192.0.2.1".to_string(),
-            dry: false,
-            disable: false,
-            userinfo_path: None,
-        };
-        let noop = super::ReloginSummary::without_upload(&device, 2, 0, None);
-        let success = super::ReloginSummary::after_upload(&device, 2, vec!["m".into()], 0, None);
-        let partial = super::ReloginSummary::after_upload(&device, 2, vec!["m".into()], 1, None);
-        let failed = super::ReloginSummary::after_upload(
+        let device = test_device();
+        let noop = ReloginSummary::without_upload(&device, 2, 0, None);
+        let success = ReloginSummary::after_upload(&device, 2, vec!["m".into()], 0, None);
+        let partial = ReloginSummary::after_upload(&device, 2, vec!["m".into()], 1, None);
+        let failed =
+            ReloginSummary::after_upload(&device, 2, vec!["m".into()], 0, Some(upload_rejected()));
+        let paused = ReloginSummary::aborted(
             &device,
-            2,
-            vec!["m".into()],
-            0,
-            Some(upload_rejected()),
-        );
-
-        let paused = super::ReloginSummary::without_upload(
-            &device,
-            0,
-            0,
-            Some(super::ReloginError::CoolingDown {
-                remaining: std::time::Duration::from_secs(60),
-            }),
+            ReloginError::CoolingDown {
+                remaining: Duration::from_secs(60),
+            },
         );
 
         assert_eq!(noop.status_icon(), "ℹ️");
@@ -746,14 +743,8 @@ mod tests {
 
     #[test]
     fn failed_upload_does_not_report_lines_as_replaced() {
-        let device = DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "192.0.2.1".to_string(),
-            dry: false,
-            disable: false,
-            userinfo_path: None,
-        };
-        let summary = super::ReloginSummary::after_upload(
+        let device = test_device();
+        let summary = ReloginSummary::after_upload(
             &device,
             2,
             vec!["02:11:22:33:44:55".to_string()],
@@ -762,10 +753,7 @@ mod tests {
         );
 
         assert!(!summary.config_uploaded);
-        assert!(matches!(
-            summary.error,
-            Some(super::ReloginError::Upload(_))
-        ));
+        assert!(matches!(summary.error, Some(ReloginError::Upload(_))));
         assert_eq!(summary.replaced_count, 0);
         assert_eq!(summary.new_macs.len(), 1);
     }
@@ -776,8 +764,9 @@ mod workflow_tests {
     use super::{
         ReloginError, ReloginScope, ReloginSummary, ReloginTrigger, relogin_device, relogin_fleet,
     };
-    use crate::api::probe::{NoPublicIp, ProbeError, ProbeOutcome};
+    use crate::api::probe::{NoPublicIp, ProbeError, ProbeOutcome, ProbeResults};
     use crate::config::DeviceConfig;
+    use crate::context::AppContext;
     use crate::error::OtMonError;
     use crate::test_support::{
         FakeProbe, PPPOE_STATUS_PATH, RANDOM_LOGIN_PATH, Response, SET_CONFIG_PATH, TestServer,
@@ -841,6 +830,49 @@ mod workflow_tests {
 
     fn upload_rejected() -> Response {
         ok(r#"{"code":1,"message":"rejected"}"#)
+    }
+
+    struct ProbeRun {
+        summary: ReloginSummary,
+        probe: Arc<FakeProbe>,
+        device_api: TestServer,
+        srun_api: TestServer,
+    }
+
+    async fn run_manual_probe(
+        lines: serde_json::Value,
+        responses: Vec<Result<ProbeResults, ProbeError>>,
+    ) -> ProbeRun {
+        let device_api = upload_ok_device(lines).await;
+        let srun_api = fake_srun().await;
+        let device = device(false);
+        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
+        let probe = Arc::new(FakeProbe::new(responses));
+        app.outbound_probe = probe.clone();
+        let summary = relogin_device(
+            &app,
+            &device,
+            ReloginScope::Disconnected,
+            ReloginTrigger::Manual,
+        )
+        .await;
+        ProbeRun {
+            summary,
+            probe,
+            device_api,
+            srun_api,
+        }
+    }
+
+    async fn cooldown_context(
+        device_api: &TestServer,
+        srun_api: &TestServer,
+        limit: u32,
+    ) -> (AppContext, DeviceConfig) {
+        let device = device(false);
+        let mut app = app_context(device_api, srun_api, vec![device.clone()]).await;
+        app.relogin_cooldown = hourly_cooldown(limit);
+        (app, device)
     }
 
     #[tokio::test]
@@ -909,108 +941,68 @@ mod workflow_tests {
 
     #[tokio::test]
     async fn manual_relogin_probes_low_speed_lines_and_replaces_the_dead_ones() {
-        let device_api = upload_ok_device(json!([
-            speed_line("wan1", "00:00:00:00:00:01", 500),
-            speed_line("wan2", "00:00:00:00:00:02", 5_000_000),
-        ]))
-        .await;
-        let srun_api = fake_srun().await;
-        let device = device(false);
-        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
-        let probe = Arc::new(FakeProbe::new(vec![Ok(vec![Some(
-            ProbeOutcome::NoPublicIp(NoPublicIp::NoEcho("200".to_string())),
-        )])]));
-        app.outbound_probe = probe.clone();
-
-        let summary = relogin_device(
-            &app,
-            &device,
-            ReloginScope::Disconnected,
-            ReloginTrigger::Manual,
+        let run = run_manual_probe(
+            json!([
+                speed_line("wan1", "00:00:00:00:00:01", 500),
+                speed_line("wan2", "00:00:00:00:00:02", 5_000_000),
+            ]),
+            vec![Ok(vec![Some(ProbeOutcome::NoPublicIp(
+                NoPublicIp::NoEcho("200".to_string()),
+            ))])],
         )
         .await;
 
         // Only the slow line was probed and, with no public IP, replaced.
-        assert_eq!(probe.calls(), 1);
-        assert_eq!(summary.total_lines, 2);
-        assert_eq!(summary.replaced_count, 1);
-        assert!(summary.config_uploaded);
+        assert_eq!(run.probe.calls(), 1);
+        assert_eq!(run.summary.total_lines, 2);
+        assert_eq!(run.summary.replaced_count, 1);
+        assert!(run.summary.config_uploaded);
         assert_eq!(
-            srun_api.requests_to(RANDOM_LOGIN_PATH)[0].json()["count"],
+            run.srun_api.requests_to(RANDOM_LOGIN_PATH)[0].json()["count"],
             1
         );
     }
 
     #[tokio::test]
     async fn manual_relogin_does_not_probe_lines_with_a_normal_speed() {
-        let device_api =
-            upload_ok_device(json!([speed_line("wan1", "00:00:00:00:00:01", 5_000_000)])).await;
-        let srun_api = fake_srun().await;
-        let device = device(false);
-        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
-        let probe = Arc::new(FakeProbe::new(Vec::new()));
-        app.outbound_probe = probe.clone();
-
-        let summary = relogin_device(
-            &app,
-            &device,
-            ReloginScope::Disconnected,
-            ReloginTrigger::Manual,
+        let run = run_manual_probe(
+            json!([speed_line("wan1", "00:00:00:00:00:01", 5_000_000)]),
+            Vec::new(),
         )
         .await;
 
-        assert!(summary.is_noop());
-        assert_eq!(probe.calls(), 0);
-        assert!(srun_api.requests().is_empty());
+        assert!(run.summary.is_noop());
+        assert_eq!(run.probe.calls(), 0);
+        assert!(run.srun_api.requests().is_empty());
     }
 
     #[tokio::test]
     async fn manual_relogin_keeps_a_low_speed_line_that_still_has_a_public_ip() {
-        let device_api =
-            upload_ok_device(json!([speed_line("wan1", "00:00:00:00:00:01", 500)])).await;
-        let srun_api = fake_srun().await;
-        let device = device(false);
-        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
-        let probe = Arc::new(FakeProbe::new(vec![Ok(vec![Some(
-            ProbeOutcome::PublicIp("183.157.180.153".to_string()),
-        )])]));
-        app.outbound_probe = probe.clone();
-
-        let summary = relogin_device(
-            &app,
-            &device,
-            ReloginScope::Disconnected,
-            ReloginTrigger::Manual,
+        let run = run_manual_probe(
+            json!([speed_line("wan1", "00:00:00:00:00:01", 500)]),
+            vec![Ok(vec![Some(ProbeOutcome::PublicIp(
+                "183.157.180.153".to_string(),
+            ))])],
         )
         .await;
 
-        assert_eq!(probe.calls(), 1);
-        assert!(summary.is_noop());
-        assert!(srun_api.requests().is_empty());
-        assert!(device_api.requests_to(SET_CONFIG_PATH).is_empty());
+        assert_eq!(run.probe.calls(), 1);
+        assert!(run.summary.is_noop());
+        assert!(run.srun_api.requests().is_empty());
+        assert!(run.device_api.requests_to(SET_CONFIG_PATH).is_empty());
     }
 
     #[tokio::test]
     async fn manual_relogin_does_not_replace_lines_when_the_probe_fails() {
-        let device_api =
-            upload_ok_device(json!([speed_line("wan1", "00:00:00:00:00:01", 500)])).await;
-        let srun_api = fake_srun().await;
-        let device = device(false);
-        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
-        let probe = Arc::new(FakeProbe::new(vec![Err(ProbeError::Timeout)]));
-        app.outbound_probe = probe.clone();
-
-        let summary = relogin_device(
-            &app,
-            &device,
-            ReloginScope::Disconnected,
-            ReloginTrigger::Manual,
+        let run = run_manual_probe(
+            json!([speed_line("wan1", "00:00:00:00:00:01", 500)]),
+            vec![Err(ProbeError::Timeout)],
         )
         .await;
 
-        assert_eq!(probe.calls(), 1);
-        assert!(summary.is_noop());
-        assert!(srun_api.requests().is_empty());
+        assert_eq!(run.probe.calls(), 1);
+        assert!(run.summary.is_noop());
+        assert!(run.srun_api.requests().is_empty());
     }
 
     #[tokio::test]
@@ -1180,9 +1172,7 @@ mod workflow_tests {
         ]))
         .await;
         let srun_api = fake_srun().await;
-        let device = device(false);
-        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
-        app.relogin_cooldown = hourly_cooldown(2);
+        let (app, device) = cooldown_context(&device_api, &srun_api, 2).await;
         let auto = || {
             relogin_device(
                 &app,
@@ -1222,9 +1212,7 @@ mod workflow_tests {
         ]))
         .await;
         let srun_api = failing_srun().await;
-        let device = device(false);
-        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
-        app.relogin_cooldown = hourly_cooldown(1);
+        let (app, device) = cooldown_context(&device_api, &srun_api, 1).await;
 
         let noop = relogin_device(
             &app,
@@ -1253,9 +1241,7 @@ mod workflow_tests {
         let device_api =
             upload_ok_device(json!([line("wan1", "disconnected", "00:00:00:00:00:01")])).await;
         let srun_api = fake_srun().await;
-        let device = device(false);
-        let mut app = app_context(&device_api, &srun_api, vec![device.clone()]).await;
-        app.relogin_cooldown = hourly_cooldown(1);
+        let (app, device) = cooldown_context(&device_api, &srun_api, 1).await;
         let relogin = |trigger| relogin_device(&app, &device, ReloginScope::All, trigger);
 
         for _ in 0..2 {
