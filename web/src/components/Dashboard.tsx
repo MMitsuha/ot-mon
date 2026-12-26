@@ -308,12 +308,11 @@ export default function Dashboard({
   };
 
   // How old the figures behind an error banner are.
-  let freshness = "Nothing has loaded yet.";
-  if (data.stale) {
-    freshness = "Dimmed figures are still from the previous selection.";
-  } else if (data.updatedAt !== undefined) {
-    freshness = `The figures below are from the last successful load at ${formatClock(data.updatedAt)}.`;
-  }
+  const freshness = data.stale
+    ? "Dimmed figures are still from the previous selection."
+    : data.updatedAt !== undefined
+      ? `The figures below are from the last successful load at ${formatClock(data.updatedAt)}.`
+      : "Nothing has loaded yet.";
 
   // A section dims while it shows another selection's figures, and stays
   // dimmed until the whole new selection has arrived.
@@ -321,6 +320,8 @@ export default function Dashboard({
     resource.stale || data.switching;
 
   const noDevices = devices !== undefined && devices.length === 0;
+  const dry = device?.dry ?? false;
+  const disable = device?.disable ?? false;
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
@@ -357,73 +358,77 @@ export default function Dashboard({
             </CardContent>
           </Card>
         ) : (
-          <DeviceHeader
-            deviceIp={deviceIp}
-            deviceName={deviceName}
-            dry={device?.dry ?? false}
-            disable={device?.disable ?? false}
-            details={details}
-            loading={fleet.loading || data.loading || retrying}
-            hours={hours}
-            onHoursChange={setHours}
-          />
-        )}
-
-        {deviceIp && !noDevices ? (
           <>
-            <StatFigures
-              figures={figures}
-              dimmed={held(data.speed) || held(data.hardware)}
-            />
-            <SpeedSection
-              model={speedModel}
-              loading={data.speed.loading}
-              dimmed={held(data.speed)}
-              context={[
-                deviceName,
-                allDevices ? "combined" : deviceIp,
-                rangeLabel(hours),
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-              download={download ?? "–"}
-              upload={upload ?? "–"}
-              unit={speedUnit}
-              onUnitChange={setSpeedUnit}
+            <DeviceHeader
+              deviceIp={deviceIp}
+              deviceName={deviceName}
+              dry={dry}
+              disable={disable}
+              details={details}
+              loading={fleet.loading || data.loading || retrying}
               hours={hours}
               onHoursChange={setHours}
             />
-            <UsageSections
-              cpuModel={cpuModel}
-              memoryModel={memoryModel}
-              cpuNote={
-                cpu &&
-                `${allDevices ? "Total across devices · " : ""}Now ${cpu.current} · Avg ${cpu.average}`
-              }
-              memory={
-                latestHardware && latestHardware.memTotal > 0 ? memory : undefined
-              }
-              loading={data.hardware.loading}
-              dimmed={held(data.hardware)}
-            />
-            <DisksSection
-              disks={diskViews}
-              shown={diskSeries}
-              onToggle={toggleDiskSeries}
-              allDevices={allDevices}
-              dimmed={held(data.disks)}
-            />
-            <EventsSection
-              response={events?.payload}
-              view={events ? `${events.device}|${events.query.hours}` : ""}
-              rangeLabel={rangeLabel(events?.query.hours ?? hours)}
-              allDevices={allDevices}
-              dry={device?.dry ?? false}
-              disable={device?.disable ?? false}
-              dimmed={held(data.events)}
-            />
+
+            {deviceIp ? (
+              <>
+                <StatFigures
+                  figures={figures}
+                  dimmed={held(data.speed) || held(data.hardware)}
+                />
+                <SpeedSection
+                  model={speedModel}
+                  loading={data.speed.loading}
+                  dimmed={held(data.speed)}
+                  context={[
+                    deviceName,
+                    allDevices ? "combined" : deviceIp,
+                    rangeLabel(hours),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  download={download ?? "–"}
+                  upload={upload ?? "–"}
+                  unit={speedUnit}
+                  onUnitChange={setSpeedUnit}
+                  hours={hours}
+                  onHoursChange={setHours}
+                />
+                <UsageSections
+                  cpuModel={cpuModel}
+                  memoryModel={memoryModel}
+                  cpuNote={
+                    cpu &&
+                    `${allDevices ? "Total across devices · " : ""}Now ${cpu.current} · Avg ${cpu.average}`
+                  }
+                  memory={
+                    latestHardware && latestHardware.memTotal > 0
+                      ? memory
+                      : undefined
+                  }
+                  loading={data.hardware.loading}
+                  dimmed={held(data.hardware)}
+                />
+                <DisksSection
+                  disks={diskViews}
+                  shown={diskSeries}
+                  onToggle={toggleDiskSeries}
+                  allDevices={allDevices}
+                  dimmed={held(data.disks)}
+                />
+                <EventsSection
+                  response={events?.payload}
+                  view={events ? `${events.device}|${events.query.hours}` : ""}
+                  rangeLabel={rangeLabel(events?.query.hours ?? hours)}
+                  allDevices={allDevices}
+                  dry={dry}
+                  disable={disable}
+                  dimmed={held(data.events)}
+                />
+              </>
+            ) : null}
           </>
-        ) : null}
+        )}
       </main>
 
       <footer className="w-full">

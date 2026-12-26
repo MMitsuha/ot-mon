@@ -142,7 +142,6 @@ export default function SpeedSection(props: SpeedSectionProps) {
             <div className="ml-auto flex flex-wrap items-center gap-2.5">
               <UnitControl unit={props.unit} onChange={props.onUnitChange} />
               <RangeControl
-                name="range-fullscreen"
                 hours={props.hours}
                 onChange={props.onHoursChange}
               />

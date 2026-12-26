@@ -98,12 +98,9 @@ export default function DisksSection({
                     aria-labelledby={labelId}
                     value={selected}
                     onValueChange={(nextValues) => {
-                      const prevSet = new Set<string>(selected);
                       const nextSet = new Set(nextValues);
                       for (const series of chart.series) {
-                        if (
-                          prevSet.has(series.key) !== nextSet.has(series.key)
-                        ) {
+                        if (shown.has(series.key) !== nextSet.has(series.key)) {
                           onToggle(series.key);
                         }
                       }
@@ -132,118 +129,117 @@ export default function DisksSection({
           </div>
         </CardHeader>
 
-        {disks?.length === 0 ? (
+        {disks ? (
           <CardContent className="py-6">
-            <p className="text-sm text-muted-foreground">
-              {allDevices
-                ? "No disks reported by any device in the selected range."
-                : "No disks reported by this device in the selected range."}
-            </p>
-          </CardContent>
-        ) : null}
-
-        {disks && disks.length > 0 ? (
-          <CardContent className="py-6">
-            <div className="divide-y divide-border">
-              {disks.map((disk) => (
-                <article
-                  key={disk.sn}
-                  aria-label={`Disk ${disk.sn}`}
-                  className="grid grid-cols-1 gap-6 py-6 first:pt-0 last:pb-0 lg:grid-cols-[280px_minmax(0,1fr)]"
-                >
-                  <div className="flex min-w-0 flex-col gap-4">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <span className="min-w-0 font-mono text-base font-semibold tracking-tight tabular-nums break-all">
-                        {disk.sn}
-                      </span>
-                      {disk.type ? (
-                        <Badge
-                          variant="secondary"
-                          className="font-mono text-[11px]"
-                        >
-                          {disk.type}
-                        </Badge>
-                      ) : null}
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-baseline justify-between gap-2 font-mono text-xs tabular-nums">
-                        <span className="text-muted-foreground">
-                          {disk.capacity}
-                        </span>
-                        <span
-                          className={cn(
-                            "font-medium",
-                            disk.percent > 90
-                              ? "text-warning"
-                              : "text-foreground",
-                          )}
-                        >
-                          {disk.percent.toFixed(1)}%
-                        </span>
-                      </div>
-                      <Progress
-                        value={disk.percent}
-                        className="h-1.5"
-                        indicatorClassName={
-                          disk.percent > 90 ? "bg-warning" : "bg-series-accent"
-                        }
-                        aria-label={`Disk ${disk.sn} space in use`}
-                      />
-                    </div>
-
-                    <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-                      {disk.metrics.map((metric) => (
-                        <div
-                          key={metric.label}
-                          className="flex flex-col gap-0.5 border-t border-border pt-2"
-                        >
-                          <dt className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                            {metric.label}
-                          </dt>
-                          <dd className="font-mono text-base font-medium tabular-nums text-foreground">
-                            {metric.value}
-                          </dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </div>
-
-                  <div className="flex min-w-0 flex-col gap-5">
-                    {disk.charts.map((chart) => (
-                      <div
-                        key={chart.key}
-                        className="flex min-w-0 flex-col gap-2"
-                      >
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                            {chart.title}
+            {disks.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                {allDevices
+                  ? "No disks reported by any device in the selected range."
+                  : "No disks reported by this device in the selected range."}
+              </p>
+            ) : (
+              <div className="divide-y divide-border">
+                {disks.map((disk) => {
+                  const high = disk.percent > 90;
+                  return (
+                    <article
+                      key={disk.sn}
+                      aria-label={`Disk ${disk.sn}`}
+                      className="grid grid-cols-1 gap-6 py-6 first:pt-0 last:pb-0 lg:grid-cols-[280px_minmax(0,1fr)]"
+                    >
+                      <div className="flex min-w-0 flex-col gap-4">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="min-w-0 font-mono text-base font-semibold tracking-tight tabular-nums break-all">
+                            {disk.sn}
                           </span>
-                          <Legend items={chart.model.series} />
+                          {disk.type ? (
+                            <Badge
+                              variant="secondary"
+                              className="font-mono text-[11px]"
+                            >
+                              {disk.type}
+                            </Badge>
+                          ) : null}
                         </div>
-                        <TimeChart
-                          model={chart.model}
-                          title={
-                            allDevices
-                              ? `All devices ${chart.title.toLowerCase()}`
-                              : `Disk ${disk.sn} ${chart.title.toLowerCase()}`
-                          }
-                          height={disk.charts.length > 1 ? "150px" : "200px"}
-                          dimmed={dimmed}
-                        />
+
+                        <div className="flex flex-col gap-2">
+                          <div className="flex items-baseline justify-between gap-2 font-mono text-xs tabular-nums">
+                            <span className="text-muted-foreground">
+                              {disk.capacity}
+                            </span>
+                            <span
+                              className={cn(
+                                "font-medium",
+                                high ? "text-warning" : "text-foreground",
+                              )}
+                            >
+                              {disk.percent.toFixed(1)}%
+                            </span>
+                          </div>
+                          <Progress
+                            value={disk.percent}
+                            className="h-1.5"
+                            indicatorClassName={
+                              high ? "bg-warning" : "bg-series-accent"
+                            }
+                            aria-label={`Disk ${disk.sn} space in use`}
+                          />
+                        </div>
+
+                        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                          {disk.metrics.map((metric) => (
+                            <div
+                              key={metric.label}
+                              className="flex flex-col gap-0.5 border-t border-border pt-2"
+                            >
+                              <dt className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                                {metric.label}
+                              </dt>
+                              <dd className="font-mono text-base font-medium tabular-nums text-foreground">
+                                {metric.value}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
                       </div>
-                    ))}
-                    {disk.charts.length === 0 ? (
-                      <div className="flex min-h-[120px] items-center justify-center rounded-lg border border-dashed border-border p-6 text-center">
-                        <p className="text-sm text-muted-foreground">
-                          Pick a series above to chart it.
-                        </p>
+
+                      <div className="flex min-w-0 flex-col gap-5">
+                        {disk.charts.map((chart) => (
+                          <div
+                            key={chart.key}
+                            className="flex min-w-0 flex-col gap-2"
+                          >
+                            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                              <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                                {chart.title}
+                              </span>
+                              <Legend items={chart.model.series} />
+                            </div>
+                            <TimeChart
+                              model={chart.model}
+                              title={
+                                allDevices
+                                  ? `All devices ${chart.title.toLowerCase()}`
+                                  : `Disk ${disk.sn} ${chart.title.toLowerCase()}`
+                              }
+                              height={disk.charts.length > 1 ? "150px" : "200px"}
+                              dimmed={dimmed}
+                            />
+                          </div>
+                        ))}
+                        {disk.charts.length === 0 ? (
+                          <div className="flex min-h-[120px] items-center justify-center rounded-lg border border-dashed border-border p-6 text-center">
+                            <p className="text-sm text-muted-foreground">
+                              Pick a series above to chart it.
+                            </p>
+                          </div>
+                        ) : null}
                       </div>
-                    ) : null}
-                  </div>
-                </article>
-              ))}
-            </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
           </CardContent>
         ) : null}
       </Card>

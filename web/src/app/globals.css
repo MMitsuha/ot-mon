@@ -84,7 +84,6 @@
   /* Wait threshold before dimming charts and shared motion timings. */
   --wait-delay: 500ms;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --motion-fast: 120ms;
   --motion-base: 220ms;
   --motion-chart: 700ms;
 }
@@ -135,6 +134,13 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
+  }
+}
+
+@layer components {
+  /* Stale-section dimming: quick reveal when fresh, delayed fade while waiting. */
+  .dimmable {
+    @apply transition-opacity duration-150 ease-out data-[dimmed]:opacity-50 data-[dimmed]:duration-300 data-[dimmed]:ease-in data-[dimmed]:delay-[var(--wait-delay)];
   }
 }
 

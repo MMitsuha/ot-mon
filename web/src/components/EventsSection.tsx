@@ -71,13 +71,12 @@ export default function EventsSection({
   const shown = filterEvents(events, filter);
   const rows = expanded ? shown : shown.slice(0, EVENT_PREVIEW_LIMIT);
 
-  let summary = "";
-  if (response && events.length > 0) {
-    summary = `${response.truncated ? "Latest " : ""}${events.length} in the last ${rangeLabel}${
-      failed ? ` · ${failed} failed` : ""
-    }`;
-  }
-
+  const summary =
+    response && events.length > 0
+      ? `${response.truncated ? "Latest " : ""}${events.length} in the last ${rangeLabel}${
+          failed ? ` · ${failed} failed` : ""
+        }`
+      : "";
   let emptyText = "";
   if (response && shown.length === 0) {
     if (events.length > 0) {
@@ -94,14 +93,13 @@ export default function EventsSection({
         : `No relogins recorded in the last ${rangeLabel}.`;
     }
   }
-
   const hasBody = Boolean(emptyText) || rows.length > 0;
 
   return (
     <section
       aria-labelledby="events-title"
       data-dimmed={dimmed ? "" : undefined}
-      className="transition-opacity duration-150 ease-out data-[dimmed]:opacity-50 data-[dimmed]:duration-300 data-[dimmed]:ease-in data-[dimmed]:delay-[var(--wait-delay)]"
+      className="dimmable"
     >
       <Card className="gap-0 overflow-hidden py-0">
         <CardHeader
@@ -155,9 +153,7 @@ export default function EventsSection({
           <CardContent className="py-6">
             <p className="text-sm text-muted-foreground">{emptyText}</p>
           </CardContent>
-        ) : null}
-
-        {rows.length > 0 ? (
+        ) : rows.length > 0 ? (
           <CardContent className="px-0 py-0">
             <Table className={allDevices ? "min-w-[780px]" : "min-w-[640px]"}>
               <TableHeader>
@@ -172,7 +168,7 @@ export default function EventsSection({
                   <TableHead className="min-w-[240px] pr-6">Result</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody data-expanded={expanded ? "" : undefined}>
+              <TableBody>
                 {rows.map((event) => {
                   const trigger = describeTrigger(event.trigger);
                   return (
@@ -196,15 +192,18 @@ export default function EventsSection({
                       <TableCell className="font-mono text-xs tracking-wide tabular-nums whitespace-nowrap text-muted-foreground">
                         {event.macaddr || "—"}
                       </TableCell>
-                      {event.success ? (
-                        <TableCell className="min-w-[240px] pr-6 whitespace-normal">
+                      <TableCell
+                        className={cn(
+                          "min-w-[240px] pr-6 whitespace-normal",
+                          !event.success && "font-medium text-destructive",
+                        )}
+                      >
+                        {event.success ? (
                           <Badge variant="success">Reconnected</Badge>
-                        </TableCell>
-                      ) : (
-                        <TableCell className="min-w-[240px] pr-6 font-medium text-destructive whitespace-normal">
-                          Failed{event.error ? ` — ${event.error}` : ""}
-                        </TableCell>
-                      )}
+                        ) : (
+                          <>Failed{event.error ? ` — ${event.error}` : ""}</>
+                        )}
+                      </TableCell>
                     </TableRow>
                   );
                 })}
@@ -221,16 +220,11 @@ export default function EventsSection({
                   onClick={() => setExpandedView(expanded ? null : expandedKey)}
                 >
                   {expanded ? (
-                    <>
-                      <ChevronUp className="size-4" aria-hidden="true" />
-                      Show fewer
-                    </>
+                    <ChevronUp className="size-4" aria-hidden="true" />
                   ) : (
-                    <>
-                      <ChevronDown className="size-4" aria-hidden="true" />
-                      Show all {shown.length}
-                    </>
+                    <ChevronDown className="size-4" aria-hidden="true" />
                   )}
+                  {expanded ? "Show fewer" : `Show all ${shown.length}`}
                 </Button>
               </div>
             ) : null}

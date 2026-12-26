@@ -30,6 +30,9 @@ interface TopNavProps {
   canSignOut: boolean;
 }
 
+const DISABLED_BADGE_CLASS =
+  "px-1.5 py-0 text-[10px] uppercase tracking-wider text-muted-foreground";
+
 export default function TopNav({
   devices,
   deviceIp,
@@ -44,7 +47,18 @@ export default function TopNav({
     event.preventDefault();
     onSelectDevice(ip);
   };
-  const tabCount = devices.length + (devices.length > 0 ? 1 : 0);
+  const items =
+    devices.length === 0
+      ? []
+      : [
+          { ip: ALL_DEVICES, name: ALL_DEVICES_NAME, ipLabel: "", disable: false },
+          ...devices.map((device) => ({
+            ip: device.device_ip,
+            name: device.device_name,
+            ipLabel: device.device_ip,
+            disable: device.disable,
+          })),
+        ];
 
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur-md">
@@ -67,7 +81,7 @@ export default function TopNav({
             devices.length === 0 && "hidden sm:block",
           )}
         >
-          {tabCount > MAX_DEVICE_TABS ? (
+          {items.length > MAX_DEVICE_TABS ? (
             <div className="flex min-w-0 items-center gap-2.5">
               <Select
                 value={deviceIp}
@@ -83,31 +97,32 @@ export default function TopNav({
                   <SelectValue placeholder="Select device" />
                 </SelectTrigger>
                 <SelectContent align="start">
-                  {devices.length > 0 ? (
-                    <SelectItem value={ALL_DEVICES} textValue={ALL_DEVICES_NAME}>
-                      <span>{ALL_DEVICES_NAME}</span>
-                    </SelectItem>
-                  ) : null}
-                  {devices.map((device) => (
+                  {items.map((item) => (
                     <SelectItem
-                      key={device.device_ip}
-                      value={device.device_ip}
-                      textValue={`${device.device_name} ${device.device_ip}`}
+                      key={item.ip}
+                      value={item.ip}
+                      textValue={
+                        item.ipLabel ? `${item.name} ${item.ipLabel}` : item.name
+                      }
                     >
-                      <span className="inline-flex min-w-0 items-center gap-2">
-                        <span className="truncate">{device.device_name}</span>
-                        <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                          {device.device_ip}
+                      {item.ipLabel ? (
+                        <span className="inline-flex min-w-0 items-center gap-2">
+                          <span className="truncate">{item.name}</span>
+                          <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                            {item.ipLabel}
+                          </span>
+                          {item.disable ? (
+                            <Badge
+                              variant="outline"
+                              className={cn("shrink-0", DISABLED_BADGE_CLASS)}
+                            >
+                              Disabled
+                            </Badge>
+                          ) : null}
                         </span>
-                        {device.disable ? (
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 px-1.5 py-0 text-[10px] uppercase tracking-wider text-muted-foreground"
-                          >
-                            Disabled
-                          </Badge>
-                        ) : null}
-                      </span>
+                      ) : (
+                        <span>{item.name}</span>
+                      )}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -124,51 +139,30 @@ export default function TopNav({
               className="flex flex-wrap items-center gap-1"
               aria-label="Devices"
             >
-              {devices.length > 0 ? (
-                <li>
-                  <a
-                    href={dashboardSearch(ALL_DEVICES, hours)}
-                    aria-current={
-                      deviceIp === ALL_DEVICES ? "page" : undefined
-                    }
-                    onClick={(event) => select(event, ALL_DEVICES)}
-                    className={cn(
-                      "inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                      deviceIp === ALL_DEVICES
-                        ? "border-border bg-card font-medium text-foreground shadow-xs"
-                        : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
-                    )}
-                  >
-                    <span>{ALL_DEVICES_NAME}</span>
-                  </a>
-                </li>
-              ) : null}
-              {devices.map((device) => {
-                const active = device.device_ip === deviceIp;
+              {items.map((item) => {
+                const active = item.ip === deviceIp;
                 return (
-                  <li key={device.device_ip}>
+                  <li key={item.ip}>
                     <a
-                      href={dashboardSearch(device.device_ip, hours)}
+                      href={dashboardSearch(item.ip, hours)}
                       aria-current={active ? "page" : undefined}
-                      data-disabled={device.disable ? "" : undefined}
-                      onClick={(event) => select(event, device.device_ip)}
+                      onClick={(event) => select(event, item.ip)}
                       className={cn(
                         "inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                         active
                           ? "border-border bg-card font-medium text-foreground shadow-xs"
                           : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
-                        device.disable && !active && "opacity-75",
+                        item.disable && !active && "opacity-75",
                       )}
                     >
-                      <span>{device.device_name}</span>
-                      <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {device.device_ip}
-                      </span>
-                      {device.disable ? (
-                        <Badge
-                          variant="outline"
-                          className="px-1.5 py-0 text-[10px] uppercase tracking-wider text-muted-foreground"
-                        >
+                      <span>{item.name}</span>
+                      {item.ipLabel ? (
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {item.ipLabel}
+                        </span>
+                      ) : null}
+                      {item.disable ? (
+                        <Badge variant="outline" className={DISABLED_BADGE_CLASS}>
                           Disabled
                         </Badge>
                       ) : null}

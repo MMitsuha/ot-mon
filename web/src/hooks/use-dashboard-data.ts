@@ -21,14 +21,14 @@ type Query = Record<string, string | number>;
 type RangeQuery = { hours: DashboardHours };
 
 /** A response with the request it answers and the time it arrived. */
-export interface Snapshot<T, Q extends Query = RangeQuery> {
+interface Snapshot<T, Q extends Query = RangeQuery> {
   device: string;
   query: Q;
   payload: T;
   fetchedAt: number;
 }
 
-export interface Resource<T, Q extends Query = RangeQuery> {
+interface Resource<T, Q extends Query = RangeQuery> {
   /**
    * The newest response. While another device or range loads this is still
    * the previous one, so the page can hold its frame instead of flashing.
@@ -111,7 +111,7 @@ export function useDevices(initial?: DeviceInfo[]) {
 }
 
 export function useDeviceData(device: string, hours: DashboardHours) {
-  const history: RangeQuery = { hours };
+  const history = { hours };
   const speed = useResource<SpeedDataPoint[]>("/api/speed", device, history);
   const hardware = useResource<HardwareDataPoint[]>(
     "/api/hardware",

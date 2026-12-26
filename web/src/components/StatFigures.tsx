@@ -20,7 +20,7 @@ export default function StatFigures({
 }) {
   return (
     <section
-      className="grid grid-cols-2 gap-3 transition-opacity duration-150 ease-out sm:gap-4 md:grid-cols-3 lg:grid-cols-5 data-[dimmed]:opacity-50 data-[dimmed]:duration-300 data-[dimmed]:ease-in data-[dimmed]:delay-[var(--wait-delay)]"
+      className="dimmable grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-5"
       aria-label="Current figures"
       data-dimmed={dimmed ? "" : undefined}
     >

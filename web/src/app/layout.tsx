@@ -40,7 +40,7 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOTSTRAP_SCRIPT }} />
       </head>
-      <body className="font-sans antialiased bg-background text-foreground min-h-screen">
+      <body className="min-h-screen">
         {children}
       </body>
     </html>

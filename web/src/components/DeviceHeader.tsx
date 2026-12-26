@@ -11,11 +11,9 @@ import { DASHBOARD_TIME_RANGES, type DashboardHours } from "@/lib/time-range";
 import { cn } from "@/lib/utils";
 
 export function RangeControl({
-  name,
   hours,
   onChange,
 }: {
-  name: string;
   hours: DashboardHours;
   onChange: (hours: DashboardHours) => void;
 }) {
@@ -25,7 +23,6 @@ export function RangeControl({
       variant="outline"
       size="sm"
       aria-label="Time range"
-      data-name={name}
       value={String(hours)}
       onValueChange={(value) => {
         if (value) onChange(Number(value) as DashboardHours);
@@ -100,19 +97,12 @@ export default function DeviceHeader({
               <span>{detail}</span>
             </Fragment>
           ))}
-          {disable ? (
+          {disable || dry ? (
             <Badge
-              variant="secondary"
+              variant={disable ? "secondary" : "warning"}
               className={cn(details.length > 0 && "ml-1")}
             >
-              Disabled · not monitored
-            </Badge>
-          ) : dry ? (
-            <Badge
-              variant="warning"
-              className={cn(details.length > 0 && "ml-1")}
-            >
-              Dry · monitor only
+              {disable ? "Disabled · not monitored" : "Dry · monitor only"}
             </Badge>
           ) : null}
         </p>
@@ -134,7 +124,7 @@ export default function DeviceHeader({
             </span>
           ) : null}
         </span>
-        <RangeControl name="range" hours={hours} onChange={onHoursChange} />
+        <RangeControl hours={hours} onChange={onHoursChange} />
         {deviceIp && !disable && !fleet ? (
           <Button asChild size="sm">
             <a

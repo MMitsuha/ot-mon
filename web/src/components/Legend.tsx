@@ -3,10 +3,14 @@ import { cn } from "@/lib/utils";
 
 export type LegendKind = SeriesTone | "average";
 
-const SWATCH_CLASS: Record<LegendKind, string> = {
+export const SERIES_SWATCH_CLASS: Record<SeriesTone, string> = {
   accent: "border-t-2 border-series-accent",
   ink: "border-t-[1.5px] border-series-ink",
   blue: "border-t-[1.5px] border-series-blue",
+};
+
+const SWATCH_CLASS: Record<LegendKind, string> = {
+  ...SERIES_SWATCH_CLASS,
   average: "border-t border-dashed border-muted-foreground",
 };
 
@@ -29,7 +33,6 @@ export default function Legend({
         <span key={item.label} className="inline-flex items-center gap-2">
           <span
             className={cn("inline-block w-4 shrink-0", SWATCH_CLASS[item.tone])}
-            data-kind={item.tone}
             aria-hidden="true"
           />
           <span>{item.label}</span>

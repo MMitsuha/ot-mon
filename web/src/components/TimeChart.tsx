@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import {
+  type ChartAverage,
   type ChartModel,
   locate,
   type SeriesTone,
@@ -15,45 +16,40 @@ import {
 } from "@/lib/chart";
 import { formatClock, formatDateTime, formatMonthDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { SERIES_SWATCH_CLASS } from "./Legend";
 
 /** About the tooltip's width; it flips sides to stay inside the plot. */
 const TOOLTIP_WIDTH = 190;
 const TOOLTIP_OFFSET = 12;
 
-const TONE_AREA_CLASS: Record<SeriesTone, string> = {
-  accent: "fill-series-accent",
-  ink: "fill-series-ink",
-  blue: "fill-series-blue",
-};
+const TONE_STYLE = {
+  accent: {
+    area: "fill-series-accent",
+    line: "stroke-series-accent",
+    strokeWidth: 1.75,
+    border: "border-series-accent",
+    label: "text-series-accent-label",
+  },
+  ink: {
+    area: "fill-series-ink",
+    line: "stroke-series-ink",
+    strokeWidth: 1.25,
+    border: "border-series-ink",
+    label: "text-series-ink-label",
+  },
+  blue: {
+    area: "fill-series-blue",
+    line: "stroke-series-blue",
+    strokeWidth: 1.5,
+    border: "border-series-blue",
+    label: "text-series-blue-label",
+  },
+} satisfies Record<SeriesTone, object>;
 
-const TONE_LINE_CLASS: Record<SeriesTone, string> = {
-  accent: "stroke-series-accent",
-  ink: "stroke-series-ink",
-  blue: "stroke-series-blue",
-};
-
-const TONE_STROKE_WIDTH: Record<SeriesTone, number> = {
-  accent: 1.75,
-  ink: 1.25,
-  blue: 1.5,
-};
-
-const TONE_BORDER_CLASS: Record<SeriesTone, string> = {
-  accent: "border-series-accent",
-  ink: "border-series-ink",
-  blue: "border-series-blue",
-};
-
-const TONE_LABEL_CLASS: Record<SeriesTone, string> = {
-  accent: "text-series-accent-label",
-  ink: "text-series-ink-label",
-  blue: "text-series-blue-label",
-};
-
-const TONE_TOOLTIP_KEY_CLASS: Record<SeriesTone, string> = {
-  accent: "border-t-2 border-series-accent",
-  ink: "border-t-[1.5px] border-series-ink",
-  blue: "border-t-[1.5px] border-series-blue",
+const AVERAGE_SIDE_CLASS: Record<ChartAverage["side"], string> = {
+  left: "left-1.5",
+  right: "right-1.5",
+  middle: "left-1/2 -translate-x-1/2",
 };
 
 interface TimeChartProps {
@@ -154,7 +150,7 @@ export default function TimeChart({
 }: TimeChartProps) {
   const [hover, setHover] = useState<Hover | null>(null);
   const active = readout(model, hover);
-  const showLoading = model.empty && loading;
+  const fill = height === undefined;
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (model.empty) return;
@@ -170,27 +166,34 @@ export default function TimeChart({
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const { samples } = model;
     if (samples.length === 0) return;
-    if (event.key === "Escape") {
-      setHover(null);
-      return;
-    }
 
     const last = samples.length - 1;
     const current =
       hover?.by === "keyboard"
         ? samples.findIndex((sample) => sample.time === hover.time)
         : -1;
-    const steps: Record<string, number> = {
-      ArrowLeft: Math.max(0, current - 1),
-      ArrowRight: Math.min(last, current + 1),
-      Home: 0,
-      End: last,
-    };
-    if (!(event.key in steps)) return;
+    let index: number;
+    switch (event.key) {
+      case "Escape":
+        setHover(null);
+        return;
+      case "Home":
+        index = 0;
+        break;
+      case "End":
+        index = last;
+        break;
+      // The first arrow press starts from the newest sample.
+      case "ArrowLeft":
+        index = current < 0 ? last : Math.max(0, current - 1);
+        break;
+      case "ArrowRight":
+        index = current < 0 ? last : Math.min(last, current + 1);
+        break;
+      default:
+        return;
+    }
     event.preventDefault();
-    // The first arrow press starts from the newest sample.
-    const index =
-      current < 0 && event.key.startsWith("Arrow") ? last : steps[event.key];
     setHover({
       by: "keyboard",
       time: samples[index].time,
@@ -200,11 +203,18 @@ export default function TimeChart({
 
   return (
     <figure
-      className="group m-0 flex w-full min-w-0 flex-col gap-2 transition-opacity duration-150 ease-out data-[fill]:h-full data-[dimmed]:opacity-50 data-[dimmed]:duration-300 data-[dimmed]:ease-in data-[dimmed]:delay-[var(--wait-delay)]"
-      data-fill={height === undefined ? "" : undefined}
+      className={cn(
+        "dimmable m-0 flex w-full min-w-0 flex-col gap-2",
+        fill && "h-full",
+      )}
       data-dimmed={dimmed ? "" : undefined}
     >
-      <div className="grid min-h-0 flex-1 grid-cols-[72px_minmax(0,1fr)] group-data-[fill]:grid-rows-[minmax(0,1fr)]">
+      <div
+        className={cn(
+          "grid min-h-0 flex-1 grid-cols-[72px_minmax(0,1fr)]",
+          fill && "grid-rows-[minmax(0,1fr)]",
+        )}
+      >
         <div className="relative" aria-hidden="true">
           {model.yTicks.map((tick) => (
             <span
@@ -218,10 +228,13 @@ export default function TimeChart({
         </div>
 
         <div
-          className="relative cursor-crosshair touch-pan-y border-b border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card data-[empty]:cursor-default data-[empty]:border-t data-[empty]:border-border/70"
-          style={height === undefined ? undefined : { height }}
-          data-chart-plot=""
-          data-empty={model.empty ? "" : undefined}
+          className={cn(
+            "relative touch-pan-y border-b border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card",
+            model.empty
+              ? "cursor-default border-t border-border/70"
+              : "cursor-crosshair",
+          )}
+          style={fill ? undefined : { height }}
           role="img"
           aria-label={describe(title, model)}
           tabIndex={model.empty ? undefined : 0}
@@ -262,7 +275,7 @@ export default function TimeChart({
                   key={`area-${series.label}`}
                   className={cn(
                     "chart-ink-in stroke-none opacity-[0.12]",
-                    TONE_AREA_CLASS[series.tone],
+                    TONE_STYLE[series.tone].area,
                   )}
                   d={series.area}
                 />
@@ -280,9 +293,9 @@ export default function TimeChart({
                     key={`line-${series.label}`}
                     className={cn(
                       "chart-ink-in fill-none",
-                      TONE_LINE_CLASS[series.tone],
+                      TONE_STYLE[series.tone].line,
                     )}
-                    strokeWidth={TONE_STROKE_WIDTH[series.tone]}
+                    strokeWidth={TONE_STYLE[series.tone].strokeWidth}
                     vectorEffect="non-scaling-stroke"
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -297,21 +310,17 @@ export default function TimeChart({
               key={index}
               className={cn(
                 "pointer-events-none absolute inset-x-0 border-t border-dashed opacity-90",
-                TONE_BORDER_CLASS[average.tone],
+                TONE_STYLE[average.tone].border,
               )}
               style={{ top: `${average.position}%` }}
             >
               <span
                 className={cn(
                   "absolute whitespace-nowrap rounded-xs bg-card px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums",
-                  TONE_LABEL_CLASS[average.tone],
-                  average.side === "left" && "left-1.5",
-                  average.side === "right" && "right-1.5",
-                  average.side === "middle" && "left-1/2 -translate-x-1/2",
+                  TONE_STYLE[average.tone].label,
+                  AVERAGE_SIDE_CLASS[average.side],
                   average.above ? "bottom-[3px]" : "top-[3px]",
                 )}
-                data-side={average.side}
-                data-place={average.above ? "above" : "below"}
               >
                 {average.label}
               </span>
@@ -330,7 +339,7 @@ export default function TimeChart({
                     key={row.label}
                     className={cn(
                       "pointer-events-none absolute -ml-1 -mt-1 size-2 rounded-full border-2 bg-card animate-in fade-in-0 zoom-in-50 duration-150",
-                      TONE_BORDER_CLASS[row.tone],
+                      TONE_STYLE[row.tone].border,
                     )}
                     style={{ left: `${active.x}%`, top: `${row.y}%` }}
                   />
@@ -353,7 +362,7 @@ export default function TimeChart({
                       <span
                         className={cn(
                           "inline-block w-3.5 shrink-0",
-                          TONE_TOOLTIP_KEY_CLASS[row.tone],
+                          SERIES_SWATCH_CLASS[row.tone],
                         )}
                       />
                       <span className="flex-1 font-sans text-muted-foreground">
@@ -374,7 +383,7 @@ export default function TimeChart({
               className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-4 text-center animate-in fade-in-0 duration-200"
               role="status"
             >
-              {showLoading ? (
+              {loading ? (
                 <span className="text-sm font-medium text-muted-foreground">
                   Loading samples…
                 </span>
