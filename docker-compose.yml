@@ -51,20 +51,15 @@ services:
     restart: unless-stopped
     ports:
       - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000"
-    # The LAN login bypass needs the container to see each client's real IP.
-    # Docker's default userland-proxy rewrites the source to the bridge
-    # gateway, which never matches an internal network. Set
-    # {"userland-proxy": false} in /etc/docker/daemon.json (then restart
-    # Docker) so DNAT preserves the client address; no compose change needed.
+    # Preserve the client address. When using a reverse proxy, trust its
+    # socket address as seen inside this container (see docs/deployment.md).
     environment:
       MONGODB_URI: mongodb://mongodb:27017
       MONGODB_DATABASE: ot_mon
-      WEB_AUTH_USERNAME: ${WEB_AUTH_USERNAME:-}
-      WEB_AUTH_PASSWORD: ${WEB_AUTH_PASSWORD:-}
-      WEB_AUTH_SECRET: ${WEB_AUTH_SECRET:-}
-      WEB_AUTH_SESSION_TTL_SECONDS: ${WEB_AUTH_SESSION_TTL_SECONDS:-}
-      WEB_AUTH_LAN_BYPASS: ${WEB_AUTH_LAN_BYPASS:-}
-      WEB_AUTH_TRUSTED_PROXIES: ${WEB_AUTH_TRUSTED_PROXIES:-}
+      # Leave the token empty for LAN-only access.
+      WEB_API_TOKEN: ${WEB_API_TOKEN:-}
+      WEB_AUTH_SESSION_TTL_SECONDS: ${WEB_AUTH_SESSION_TTL_SECONDS:-43200}
+      WEB_AUTH_TRUSTED_PROXIES: ${WEB_AUTH_TRUSTED_PROXIES:-127.0.0.0/8}
     depends_on:
       mongodb:
         condition: service_healthy

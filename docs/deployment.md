@@ -1,12 +1,24 @@
 # 部署与迁移
 
-常规部署请先按 [README](../README.md) 配置设备和 Web 凭据。以下命令均从仓库根目录执行。
+首次部署请按 [README](../README.md) 配置设备和 Web 访问。以下命令均从仓库根目录执行。
+
+## 迁移到单一 Web 令牌
+
+> [!WARNING]
+> **升级前先检查入口和网络隔离。** 旧版内网免登录开关即使设为 `off`，升级后也无法再强制内网登录。可信入口确认真实客户端 IP 属于 `192.168.0.0/24`、`192.168.1.0/24`、`192.168.5.0/24` 或 `192.168.201.0/24` 时，无论服务端令牌是否配置正确，都直接授予完整权限。若需限制这些客户端，请在防火墙或入口执行访问控制。
+
+1. 确认 Web 镜像和所用部署配置均已支持新令牌。按下文[核对真实客户端 IP](#真实客户端-ip)，只允许可信入口连接 Web 后端。
+2. 用 `openssl rand -hex 32` 生成令牌，将完整输出设为 `WEB_API_TOKEN` 的值。Compose 使用仓库根目录的 `.env`，本地开发使用 `web/.env.local`，GitLab 部署使用受保护的 CI 变量。仅供上述内网访问时可省略令牌。
+3. 从环境文件、CI 变量和自管 Secret 中移除旧的 `WEB_AUTH_USERNAME`、`WEB_AUTH_PASSWORD`、`WEB_AUTH_SECRET` 和 `WEB_AUTH_LAN_BYPASS`。更新脚本以发送 Bearer 令牌，重新部署全部 Web 实例。非内网用户需用新令牌重新登录。
+4. 分别从内网入口和远程入口验证权限。在没有登录会话时打开仪表盘并请求 `/api/devices`，对照[访问结果](#反向代理与登录)检查响应。仅从 `localhost` 检查无法验证内网免登录。
+
+令牌须为 32–4096 个 ASCII 字符，符合 Bearer `b64token` 语法（英文字母、数字和 `-._~+/`，仅末尾可有 `=`）。令牌区分大小写，空白和 `replace-with-*` 等占位值无效。Web 认证迁移不影响 Rust 守护进程、设备的 `dry` / `disable` 行为或 Telegram 命令授权。
 
 ## Compose 与独立容器
 
 [Compose](../docker-compose.yml) 固定使用栈内的 MongoDB 7。`IMAGE_TAG` 默认 `latest`，`TZ` 默认 `Asia/Shanghai`。`WEB_BIND_ADDRESS` 和 `WEB_PORT` 控制 Web 的宿主机监听地址与端口，默认 `127.0.0.1:3000`。MongoDB 只发布在宿主机回环地址，未启用数据库认证，请限制宿主机访问权限。
 
-如需单独运行已发布的镜像，先准备两个容器都能访问的 MongoDB，并在当前 shell 用 `export` 导出 `MONGODB_URI`。以下示例沿用 README 中的 `config.toml` 和只包含四项 Web 变量的 `.env`。
+如需单独运行已发布的镜像，先准备两个容器都能访问的 MongoDB，并在当前 shell 用 `export` 导出 `MONGODB_URI`。以下示例沿用 README 中的 `config.toml` 和 Web 环境文件 `.env`。仅供内网访问且没有该文件时，省略 `--env-file .env`。
 
 ```sh
 docker run --rm \
@@ -27,29 +39,40 @@ docker run --rm -p 127.0.0.1:3000:3000 \
 
 ## 反向代理与登录
 
-保持后端端口仅对可信入口可见。使用 HTTPS，设置正确的 `X-Forwarded-Proto`，在入口对 `/api/auth/login` 限流。浏览器登录后会收到 `HttpOnly`、`SameSite=Lax` 的签名 Cookie，HTTPS 下还会设置 `Secure`。脚本可以使用 Basic Auth，以下命令会提示输入密码。
+内网客户端与认证通过的非内网客户端对仪表盘、API 和 `/manage/*` 拥有相同的完整读写权限。没有角色分级或多因素认证（MFA）。管理代理支持可路由的 `IPv4[:端口]`，默认端口 `8080`，目标无需在监控清单中。隐藏管理入口不会阻止直接访问管理地址。
 
-```sh
-curl --user operator https://monitor.example.com/api/devices
-```
+| 访问条件 | 受保护的浏览器页面 | 受保护的 API 或写请求 |
+| --- | --- | --- |
+| 已确认来自上述内网 | 直接访问 | 无需凭据 |
+| 非内网，服务端令牌有效，客户端提供有效令牌或会话 | 直接访问 | 与内网权限相同 |
+| 非内网，服务端令牌有效，客户端未提供有效令牌或会话 | 跳转到 `/auth` | `401` |
+| 非内网，服务端令牌缺失或无效 | `503` | `503` |
 
-- 返回 `401` 时检查用户名、密码和会话有效期。
-- 返回 `503` 且提示认证配置错误时，检查三项必填凭据、占位值、会话时长和代理配置。生产环境缺少认证配置会拒绝访问。
-- 登录成功后又回到登录页时，核对浏览器实际使用的协议和代理传入的 `X-Forwarded-Proto`。
+**远程访问必须使用 HTTPS。** 入口保留浏览器使用的 `Host`（含非默认端口），按实际协议设置 `X-Forwarded-Proto`，对 `/api/auth/login` 限流。浏览器写请求须同源。如果登录后反复跳转，或写入返回 `403`，先核对主机名、端口和协议。
 
-### 内网免登录
+- 使用**浏览器**时，在登录页的唯一输入框中填入令牌，即可获得默认有效 12 小时的签名 Cookie（`HttpOnly`、`SameSite=Lax`，HTTPS 下设置 `Secure`）。退出只清除当前浏览器的会话 Cookie，其他会话和令牌仍有效，内网仍可直接访问。
+- **脚本**在每次请求中发送 `Authorization: Bearer <token>`，将 `<token>` 替换为同一个令牌。不要把令牌放入 URL 或日志。
+- **轮换**时更新 `WEB_API_TOKEN` 和脚本使用的令牌。Compose 执行 `docker compose up -d --force-recreate web`，独立容器需重建，Kubernetes 需更新 Secret 并完成 Web Deployment 滚动发布。确认所有实例都加载了新值，旧令牌和旧会话才在所有入口失效。
 
-建议保持 `WEB_AUTH_LAN_BYPASS=off`。确需开启时，只允许可信代理连接入口，并确保代理覆盖或追加真实客户端地址。开放给不可信客户端的直连端口无法保证转发头的真实性。免登录同样开放 `/api/*` 和 `/manage/*`。
+### 真实客户端 IP
 
-[地址判定逻辑](../web/src/lib/trusted-network.ts) 要求 `X-Forwarded-For` 链不超过 16 跳，所有地址都属于允许的内网或可信代理，且至少有一个非代理的内网客户端。其他客户端地址头也必须符合地址限制。出现 `Forwarded`、`Via` 或 Cloudflare 等外部代理标记时仍需登录。
+Web 在 [Node HTTP 入口](../web/src/lib/client-address.ts) 读取实际连接地址。直连且没有 `X-Forwarded-For` 时使用此地址。带有该头时，**直接连接 Web 的代理必须在 `WEB_AUTH_TRUSTED_PROXIES` 内**，否则按外网处理。仅有代理地址无法证明客户端来自内网。
 
-Traefik 会给内网请求也加上 `X-Forwarded-Server`。这个请求头本身不影响免登录判定，仍需满足上述地址和代理检查。
+在最外层入口丢弃客户端自带的转发信息，用核实的真实来源覆盖 `X-Forwarded-For`，清理或重写 `X-Real-IP` 等地址头。后续代理仅接受可信上游传来的地址链，保留真实的外部代理或隧道标记。用监听地址、防火墙或 NetworkPolicy 防止其他来源直连 Web 端口。
 
-自定义 `WEB_AUTH_TRUSTED_PROXIES` 会替换内置列表。如仍需信任回环代理，显式保留 `127.0.0.0/8`。容器只看到网桥网关时，先检查 Docker 的端口转发和代理传递的地址。不要为了免登录把整个网桥网段加入可信列表。
+[地址判定逻辑](../web/src/lib/trusted-network.ts) 要求 `X-Forwarded-For` 链最多 16 跳，所有地址均属于指定内网或可信代理，且至少有一个非代理的内网客户端。其他客户端地址头也必须符合地址限制。出现 `Forwarded`、`Via` 或 Cloudflare 等外部代理标记时按非内网处理。Traefik 添加的 `X-Forwarded-Server` 本身不影响判定。来源未知、无法核实、仅有代理地址或仅有回环地址时都需要令牌。
+
+`WEB_AUTH_TRUSTED_PROXIES` 只标识代理跳点，不能扩展内网范围。自定义列表**替换**默认的 `127.0.0.0/8`，如需保留回环代理请明确列出。不要信任整个容器网桥、Pod 网段或节点网段来弥补真实 IP 丢失。
+
+| 部署方式 | 如何确认来源 |
+| --- | --- |
+| Docker / Compose | 同机反代可连接默认的 `127.0.0.1:3000`。容器内看到的连接地址可能是网桥网关。仅在确认该路径只有可信反代能使用时，将其确切地址列入可信代理 |
+| Kubernetes | 限制 Web Service 和 Pod 的访问来源，并将 Web 实际看到的内网 Ingress 地址列入可信代理。检查负载均衡器到 Ingress 的源地址保留及转发头处理。`kubectl port-forward` 无法证明内网来源 |
+| 内外网分离解析（split DNS） | 同一域名在内网解析到可信内网反代，在外网解析到远程入口。内网路径保留真实 IP 时可直接访问。即使身在内网，经公网或 Tunnel 访问仍须认证 |
 
 ### Cloudflare Tunnel
 
-同机运行 `cloudflared` 时，将 Tunnel 的源服务指向 `http://127.0.0.1:3000`，无需向公网开放 Web 端口。集群内同命名空间的 Tunnel 可指向 `http://ot-mon-web:3000`。
+**所有经 Cloudflare Tunnel 的请求均按非内网处理**，必须为 Web 配置有效令牌。保留 Cloudflare 的外部请求标记，避免将 `cloudflared` 的本地地址当作客户端 IP。同机运行时，将 Tunnel 的源服务指向 `http://127.0.0.1:3000`，无需向公网开放 Web 端口。集群内同命名空间的 Tunnel 可指向 `http://ot-mon-web:3000`。
 
 若采用 [本地管理的 Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/configuration-file/)，先创建 Tunnel 并绑定自己的域名。
 
@@ -95,17 +118,15 @@ cloudflared tunnel run ot-mon
 | `HOMELAB_CA` | File | 可选，内网自签根证书 PEM（使用自签证书的 GitLab 实例时用于信任代理 TLS） |
 | `OT_MON_CONFIG_FILE` | File | 完整的守护进程配置 |
 | `KUBE_NAMESPACE` | Variable | 默认 `ot-mon` |
-| `WEB_AUTH_USERNAME` | Variable | 登录用户名 |
-| `WEB_AUTH_PASSWORD`、`WEB_AUTH_SECRET` | Variable | 分别填写独立的随机值，设为 Masked |
-| `WEB_AUTH_SESSION_TTL_SECONDS` | Variable | 默认 `43200` |
-| `WEB_AUTH_LAN_BYPASS` | Variable | 部署脚本默认 `off` |
-| `WEB_AUTH_TRUSTED_PROXIES` | Variable | 默认 `127.0.0.0/8` |
+| `WEB_API_TOKEN` | Variable | 非内网访问必填，设为 Masked。仅限指定内网时可省略 |
+| `WEB_AUTH_SESSION_TTL_SECONDS` | Variable | 可选，浏览器会话有效期，默认 `43200` 秒，取值为 `300`–`604800` 的整数 |
+| `WEB_AUTH_TRUSTED_PROXIES` | Variable | 可选，默认 `127.0.0.0/8`。自定义值替换默认值，最多 16 个 IPv4 或 CIDR，逗号分隔 |
 
 ### 从 Compose 迁移
 
 1. 首次迁移时可用 `git push -o ci.variable=HOLD_DEPLOY=true` 让本次受保护默认分支的生产部署等待手动启动。迁移前确认没有其他流水线会自动部署。
 2. 执行 `docker compose stop daemon web`，保留旧 MongoDB 和数据卷。用 `mongodump` 备份 `ot_mon`。
 3. 执行 `kubectl -n ot-mon apply --server-side -f k8s/mongodb.yaml`，等待数据库就绪。运行 `kubectl -n ot-mon port-forward pod/ot-mon-mongodb-0 27018:27017`，用 `mongorestore` 将备份恢复到本机 `27018` 端口对应的新实例。核对集合、记录数和最新采样时间。
-4. 启动部署任务。用 `kubectl -n ot-mon port-forward svc/ot-mon-web 3000:3000` 验证登录和历史数据，再将 Ingress 或 Tunnel 切换到 `ot-mon-web:3000`。CI 不会自动复制数据或停止旧服务。
+4. 启动部署任务。已配置令牌时，可用 `kubectl -n ot-mon port-forward svc/ot-mon-web 3000:3000` 在本机登录并验证历史数据。仅限内网时，通过可信内网入口验证。核对访问规则后将 Ingress 或 Tunnel 切换到 `ot-mon-web:3000`。CI 不会自动复制数据或停止旧服务。
 
 [部署脚本](../k8s/deploy.sh) 等待 MongoDB 就绪后更新两个 Deployment 并检查发布状态。守护进程为单副本，采用 Recreate，更新期间会暂停轮询。配置变化会生成带哈希的新 Secret，定期清理超出回滚保留期的旧版本。若发布失败，先检查 Pod 事件，修复后重跑流水线或重新部署已验证的版本。

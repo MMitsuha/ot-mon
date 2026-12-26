@@ -16,7 +16,21 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { responseError } from "@/lib/http";
 
-export default function LoginForm({ nextPath }: { nextPath: string }) {
+interface LoginFormProps {
+  nextPath: string;
+  sessionTtlSeconds: number;
+}
+
+function sessionDuration(seconds: number): string {
+  if (seconds % 3600 === 0) return `${seconds / 3600} 小时`;
+  if (seconds % 60 === 0) return `${seconds / 60} 分钟`;
+  return `${seconds} 秒`;
+}
+
+export default function LoginForm({
+  nextPath,
+  sessionTtlSeconds,
+}: LoginFormProps) {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -30,10 +44,7 @@ export default function LoginForm({ nextPath }: { nextPath: string }) {
       const response = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          username: form.get("username"),
-          password: form.get("password"),
-        }),
+        body: JSON.stringify({ token: form.get("token") }),
       });
       if (!response.ok) {
         const payload: unknown = await response.json().catch(() => null);
@@ -72,40 +83,28 @@ export default function LoginForm({ nextPath }: { nextPath: string }) {
                 </h1>
               </CardTitle>
               <CardDescription>
-                登录后才能访问监控数据与设备管理。
+                输入 API Token 即可查看监控并管理设备。
               </CardDescription>
             </div>
           </CardHeader>
 
           <CardContent>
-            <form onSubmit={submit}>
-              <div className="flex flex-col gap-4">
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="auth-username">用户名</Label>
-                  <Input
-                    id="auth-username"
-                    name="username"
-                    type="text"
-                    autoComplete="username"
-                    autoFocus
-                    required
-                    disabled={submitting}
-                    aria-invalid={error ? true : undefined}
-                  />
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="auth-password">密码</Label>
-                  <Input
-                    id="auth-password"
-                    name="password"
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                    disabled={submitting}
-                    aria-invalid={error ? true : undefined}
-                  />
-                </div>
+            <form method="post" action="/api/auth/login" onSubmit={submit}>
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="auth-token">API Token</Label>
+                <Input
+                  id="auth-token"
+                  name="token"
+                  type="password"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  autoFocus
+                  required
+                  disabled={submitting}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? "auth-error" : undefined}
+                />
               </div>
 
               <div aria-live="polite">
@@ -115,7 +114,7 @@ export default function LoginForm({ nextPath }: { nextPath: string }) {
                     className="mt-4 animate-in fade-in-0 slide-in-from-top-1 duration-200"
                   >
                     <AlertCircle className="size-4" aria-hidden="true" />
-                    <AlertDescription>{error}</AlertDescription>
+                    <AlertDescription id="auth-error">{error}</AlertDescription>
                   </Alert>
                 ) : null}
               </div>
@@ -143,7 +142,9 @@ export default function LoginForm({ nextPath }: { nextPath: string }) {
           <CardFooter className="justify-center border-t">
             <p className="flex items-center gap-1.5 text-center text-xs text-muted-foreground">
               <ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>凭据仅用于建立受保护的浏览器会话</span>
+              <span>
+                此浏览器将保持登录 {sessionDuration(sessionTtlSeconds)}
+              </span>
             </p>
           </CardFooter>
         </Card>

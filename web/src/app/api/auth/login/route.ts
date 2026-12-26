@@ -1,7 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
 import {
+  apiTokenIsValid,
+  browserWriteIsCrossOrigin,
   createSessionToken,
-  credentialsAreValid,
   NO_STORE_HEADERS,
   readWebAuthConfig,
   sessionCookie,
@@ -19,34 +20,28 @@ function jsonError(message: string, status: number): NextResponse {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  if (browserWriteIsCrossOrigin(request)) {
+    return jsonError("不允许跨站登录", 403);
+  }
+
   let config;
   try {
     config = readWebAuthConfig();
   } catch (error) {
     if (error instanceof WebAuthConfigurationError) {
-      return jsonError("Web 认证配置不完整，请联系管理员", 503);
+      return jsonError("暂时无法从外网登录，请检查服务端令牌及会话配置", 503);
     }
     throw error;
   }
 
-  if (!config) {
-    return jsonError("Web 认证尚未启用", 409);
-  }
-
   const body: unknown = await request.json().catch(() => null);
-  if (!body || typeof body !== "object") {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
     return jsonError("请求格式不正确", 400);
   }
 
-  const { username, password } = body as Record<string, unknown>;
-  if (
-    typeof username !== "string" ||
-    typeof password !== "string" ||
-    username.length > 256 ||
-    password.length > 2048 ||
-    !credentialsAreValid(username, password, config)
-  ) {
-    return jsonError("用户名或密码不正确", 401);
+  const { token } = body as Record<string, unknown>;
+  if (typeof token !== "string" || !apiTokenIsValid(token, config)) {
+    return jsonError("API Token 不正确", 401);
   }
 
   const response = NextResponse.json(

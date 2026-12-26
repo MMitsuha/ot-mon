@@ -16,7 +16,8 @@ cargo run -- path/to/config.toml
 
 # Web dashboard (Bun + Next.js)
 cd web && bun install --frozen-lockfile
-bun run dev              # http://localhost:3000
+# Set WEB_API_TOKEN in .env.local before starting. Generate it with openssl rand -hex 32.
+bun run dev --hostname 127.0.0.1   # http://localhost:3000
 bun run lint
 bunx tsc --noEmit
 bun run build
@@ -27,7 +28,7 @@ docker build -t ot-mon-web ./web
 docker compose up -d --build   # self-contained stack: daemon + web + a bundled MongoDB service
 ```
 
-The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram credentials. The web dashboard needs MongoDB read access and, for `/manage/:deviceIp`, network access to each device on port `8080`. The checked-in `docker-compose.yml` is self-contained: it starts the stack's only MongoDB, a `mongo:7` service (named volume `mongo-data`, published on `127.0.0.1:27017` for local development and host tooling), and pins both containers to it with fixed `MONGODB_URI`/`MONGODB_DATABASE` environment variables. There is no external-MongoDB option.
+The daemon needs MongoDB, target device API access, srun-auto-dial, and Telegram credentials. The web dashboard needs MongoDB read access and, for `/manage/:deviceIp`, network access to the target port (default `8080`). The checked-in `docker-compose.yml` is self-contained: it starts the stack's only MongoDB, a `mongo:7` service (named volume `mongo-data`, published on `127.0.0.1:27017` for local development and host tooling), and pins both containers to it with fixed `MONGODB_URI`/`MONGODB_DATABASE` environment variables. There is no external-MongoDB option.
 
 ## Architecture
 
@@ -110,8 +111,8 @@ Motion is a token-driven garnish, never information: `--ease-out` and the `--mot
 - `web/src/app/api/relogin-events/route.ts` - a device's `relogin_events` in the selected range, newest first, capped at 1000 with a `truncated` flag. With `device=all` it first reads the device list and only returns events for those devices, naming each one.
 - `web/src/lib/pipelines.ts` - the MongoDB aggregation pipelines behind those routes, including their fleet-total variants, built from `mongo-aggregation.ts` expression helpers; route handlers only parse the query and run them. The daemon polls devices one after another and a round can outlast a bucket, so a device with no sample in a fleet bucket counts with its latest bucket from the previous `FLEET_LOOKBACK_MS` (five minutes); carried values never make a bucket on their own.
 - `web/src/lib/time-range.ts` - dashboard time ranges, their `?range=` values, and the hours-to-bucket mapping shared by the API and the charts.
-- `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - reverse proxy to any device UI; the target only has to be a routable IPv4 address plus port, not a monitored device.
-- `web/src/proxy.ts` - enforces web authentication, exempts internal-network clients, and rewrites relative assets back into the managed device route.
+- `web/src/app/manage/[deviceIp]/[[...path]]/route.ts` - reverse proxy to a routable IPv4 address with an optional port (default `8080`). The target can be outside the monitored fleet. Neither `dry` nor `disable` blocks direct access to a valid target. The dashboard hides the Manage link for disabled devices.
+- `web/src/proxy.ts` - checks LAN access before requiring a Web token or session and rewrites relative assets back into the managed device route.
 - `web/src/app/layout.tsx` - loads Cormorant Garamond (headings), Lora (text), EB Garamond (figures), and Newsreader (small figures) through `next/font` and runs `web/src/lib/theme.ts`'s inline script, which applies the stored or system light/dark theme before the first paint.
 - `web/src/app/page.tsx` - passes `?device=`, `?range=`, whether a session cookie exists, and the device list to `Dashboard`, which keeps the URL in sync with `history.replaceState`. The list (waited for up to a second, else left to the browser) lets the first render and the page title show the device's name instead of its IP. `?device=all` selects the fleet view and titles it `All devices`.
 - `web/src/hooks/use-dashboard-data.ts` - SWR loading and refresh cadence. Every response is a snapshot of the query it answers and its fetch time, and charts end at the fetch time. While another device or range loads, sections hold the previous snapshot and change together once all of the new one has arrived; they dim only if that takes longer than `--wait-delay` (500 ms), and the header keeps its line status while only the range changes. A 401 sends the browser to `/auth`.
@@ -123,7 +124,19 @@ Motion is a token-driven garnish, never information: `--ease-out` and the `--mot
 - `web/src/lib/device-auth.ts` - server-only device target validation and `site_cookie` generation.
 - `web/src/lib/device-target.ts` - IPv4 and port validation for `/manage/:deviceIp`; the dashboard's `device=all` is handled before this check, so it never reaches the manage proxy.
 - `web/src/lib/ipv4.ts` - IPv4 address and CIDR parsing shared by the target and network checks.
-- `web/src/lib/trusted-network.ts` - fail-closed check for the four LAN networks that may skip login, plus its trusted-proxy configuration.
+- `web/src/lib/trusted-network.ts` - checks the client IP and proxy chain against the four fixed LAN networks and configured proxy hops.
+- `web/src/instrumentation.ts` registers the Node HTTP hook in `web/src/lib/client-address.ts` to check the socket peer before accepting a forwarded client address.
+- `web/src/lib/web-auth.ts` - Web token validation and browser sessions. Keep this separate from device authentication and the Rust daemon's Telegram chat authorization.
+
+### Web access rules
+
+Clients verified as coming from `192.168.0.0/24`, `192.168.1.0/24`, `192.168.5.0/24` or `192.168.201.0/24` have full access without credentials even if the server token is missing or invalid. Authenticated non-LAN clients have the same permissions across the dashboard, APIs and `/manage/*`, including writes. There are no roles or MFA.
+
+All other sources, including localhost, Cloudflare Tunnel and unknown client IPs, require a token or a valid session. With a valid server token, redirect unauthenticated browser page requests to `/auth` and return `401` for unauthenticated protected API requests and writes. A missing or invalid server token returns `503` for protected non-LAN requests. Development follows the same rules.
+
+The browser login form has a single token field. Scripts send `Authorization: Bearer <token>`. Logout clears only the current browser's session cookie. To invalidate the old token and all existing sessions, rotate `WEB_API_TOKEN` and reload it on every Web instance.
+
+Require HTTPS for remote access. Keep the original `Host` and client-facing protocol at the ingress, overwrite `X-Forwarded-For` with the verified client IP, and preserve external tunnel markers. Include the immediate proxy's address as seen by Node in `WEB_AUTH_TRUSTED_PROXIES`. Docker bridge gateways and Kubernetes Ingress hops can obscure the client IP. See [deployment guidance](docs/deployment.md) for both paths.
 
 ## Configuration
 
@@ -146,12 +159,11 @@ Web environment:
 
 - `MONGODB_URI` - MongoDB connection string, default `mongodb://localhost:27017`.
 - `MONGODB_DATABASE` - database name, default `ot_mon`.
-- `WEB_AUTH_USERNAME`, `WEB_AUTH_PASSWORD`, `WEB_AUTH_SECRET` - required together in production; leaving all three unset only disables authentication in local development.
-- `WEB_AUTH_SESSION_TTL_SECONDS` - browser session lifetime, default `43200`.
-- `WEB_AUTH_LAN_BYPASS` - `on` (default) or `off`; `off` makes the four internal networks log in like everyone else.
-- `WEB_AUTH_TRUSTED_PROXIES` - extra reverse-proxy IPv4 addresses or CIDRs allowed to report the client address, on top of `127.0.0.0/8`.
+- `WEB_API_TOKEN` - shared Web credential, optional for LAN-only access. Use `openssl rand -hex 32`. Require 32–4096 ASCII characters in Bearer `b64token` syntax (letters, digits, `-._~+/` and optional trailing `=`). Reject whitespace and placeholders such as `replace-with-*`.
+- `WEB_AUTH_SESSION_TTL_SECONDS` - optional browser session lifetime in whole seconds, `300`–`604800`, default `43200` (12 hours).
+- `WEB_AUTH_TRUSTED_PROXIES` - optional comma-separated list of up to 16 proxy IPv4 addresses or CIDRs. A custom list replaces the default `127.0.0.0/8`. It does not expand the LAN ranges.
 
-Use `web/.env.local.example` for local dashboard configuration.
+Use `web/.env.local.example` for local dashboard configuration and sign in at `http://localhost:3000` with the development token. Compose reads the repository root `.env`. When upgrading, remove the old username, password, signing secret and LAN switch. A previous `off` setting no longer forces LAN clients to sign in.
 
 ## CI/CD
 
@@ -159,12 +171,7 @@ GitHub Actions and GitLab CI run the same gates on the same Rust toolchain. The 
 
 GitHub Actions builds both images on pull requests without pushing them, and on pushes to the default branch publishes `ghcr.io/<owner>/<repo>` (daemon) and `ghcr.io/<owner>/<repo>-web` (dashboard), tagged with the commit SHA and `latest`.
 
-GitLab CI publishes `CI_REGISTRY_IMAGE/daemon` and `CI_REGISTRY_IMAGE/web` from the default branch and tags, then deploys automatically: the production job writes `config.toml` from `OT_MON_CONFIG_FILE` and `.env` from the web variables before running Docker Compose.
-
-Required GitLab deployment variables:
-
-- `OT_MON_CONFIG_FILE` (File): full daemon TOML config.
-- `WEB_PORT`: optional host port, default `3000`.
+GitLab CI publishes `CI_REGISTRY_IMAGE/daemon` and `CI_REGISTRY_IMAGE/web` from the default branch and tags. The production job uses `k8s/deploy.sh` to deploy to Kubernetes. It reads the daemon TOML from the `OT_MON_CONFIG_FILE` file variable and supplies the Web authentication settings through a Kubernetes Secret. For non-LAN access, set `WEB_API_TOKEN` as a protected, masked GitLab variable scoped to production. See [deployment variables and migration](docs/deployment.md).
 
 ## Rust Edition
 

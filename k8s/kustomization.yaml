@@ -13,11 +13,8 @@ secretGenerator:
       - config.toml
   - name: ot-mon-auth
     files:
-      - WEB_AUTH_USERNAME
-      - WEB_AUTH_PASSWORD
-      - WEB_AUTH_SECRET
+      - WEB_API_TOKEN
       - WEB_AUTH_SESSION_TTL_SECONDS
-      - WEB_AUTH_LAN_BYPASS
       - WEB_AUTH_TRUSTED_PROXIES
 images:
   - name: ot-mon-daemon

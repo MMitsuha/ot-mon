@@ -80,7 +80,7 @@ describe("device proxy paths", () => {
         "accept-language": "zh-CN",
         "user-agent": "browser",
         "x-requested-with": "XMLHttpRequest",
-        authorization: "Basic secret",
+        authorization: "Bearer sample-web-api-token",
         cookie: "ot_mon_session=token",
         "x-forwarded-for": "192.168.1.20",
         "accept-encoding": "gzip, br",

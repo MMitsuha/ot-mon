@@ -5,20 +5,19 @@ import {
 } from "@/lib/trusted-network";
 import {
   AUTH_COOKIE_NAME,
-  BASIC_AUTH_CHALLENGE,
-  basicAuthorizationIsValid,
+  BEARER_AUTH_CHALLENGE,
+  bearerAuthorizationIsValid,
+  browserWriteIsCrossOrigin,
+  matchesRequestOrigin,
   NO_STORE_HEADERS,
   readWebAuthConfig,
+  sanitizeNextPath,
   sessionTokenIsValid,
   WebAuthConfigurationError,
 } from "@/lib/web-auth";
 
 const MANAGE_REFERRER_PATTERN = /^\/manage\/([^/]+)(?:\/|$)/;
-const PUBLIC_AUTH_PATHS = new Set([
-  "/auth",
-  "/api/auth/login",
-  "/api/auth/logout",
-]);
+const PUBLIC_AUTH_PATHS = new Set(["/api/auth/login", "/api/auth/logout"]);
 
 function isPublicAsset(pathname: string): boolean {
   return pathname.startsWith("/_next/static/") || pathname === "/icon.svg";
@@ -29,9 +28,13 @@ function authenticationRequired(request: NextRequest): NextResponse {
     ...NO_STORE_HEADERS,
     vary: "Authorization, Cookie",
   };
-  const acceptsHtml = request.headers.get("accept")?.includes("text/html");
-
-  if (!request.nextUrl.pathname.startsWith("/api/") && acceptsHtml) {
+  const mode = request.headers.get("sec-fetch-mode");
+  if (
+    request.method === "GET" &&
+    !request.nextUrl.pathname.startsWith("/api/") &&
+    (mode === null || mode === "navigate") &&
+    request.headers.get("accept")?.includes("text/html")
+  ) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/auth";
     loginUrl.search = "";
@@ -48,7 +51,7 @@ function authenticationRequired(request: NextRequest): NextResponse {
       status: 401,
       headers: {
         ...commonHeaders,
-        "www-authenticate": BASIC_AUTH_CHALLENGE,
+        "www-authenticate": BEARER_AUTH_CHALLENGE,
       },
     },
   );
@@ -72,14 +75,25 @@ function authenticationMisconfigured(request: NextRequest): NextResponse {
 
 function checkAuthentication(request: NextRequest): NextResponse | null {
   try {
+    // No remote token is needed for a LAN-only deployment. This branch
+    // never creates a session that could be carried off the LAN.
+    if (
+      requestIsFromInternalNetwork(request.headers, readInternalAccessConfig())
+    ) {
+      if (request.method === "GET" && request.nextUrl.pathname === "/auth") {
+        const next = sanitizeNextPath(
+          request.nextUrl.searchParams.get("next") ?? undefined,
+        );
+        return NextResponse.redirect(new URL(next, request.url), {
+          headers: NO_STORE_HEADERS,
+        });
+      }
+      return null;
+    }
+    if (request.nextUrl.pathname === "/auth") return null;
     const authConfig = readWebAuthConfig();
-    if (!authConfig) return null;
     const authorized =
-      requestIsFromInternalNetwork(
-        request.headers,
-        readInternalAccessConfig(),
-      ) ||
-      basicAuthorizationIsValid(
+      bearerAuthorizationIsValid(
         request.headers.get("authorization"),
         authConfig,
       ) ||
@@ -102,7 +116,7 @@ function manageRefererDevice(request: NextRequest): string | null {
 
   try {
     const refererUrl = new URL(referer);
-    if (refererUrl.origin !== request.nextUrl.origin) return null;
+    if (!matchesRequestOrigin(request, refererUrl.origin)) return null;
     return refererUrl.pathname.match(MANAGE_REFERRER_PATTERN)?.[1] ?? null;
   } catch {
     return null;
@@ -111,14 +125,21 @@ function manageRefererDevice(request: NextRequest): string | null {
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
-  if (PUBLIC_AUTH_PATHS.has(pathname)) return NextResponse.next();
+  if (PUBLIC_AUTH_PATHS.has(pathname) || isPublicAsset(pathname)) {
+    return NextResponse.next();
+  }
 
-  if (!isPublicAsset(pathname)) {
-    const denied = checkAuthentication(request);
-    if (denied) return denied;
+  const denied = checkAuthentication(request);
+  if (denied) return denied;
+  if (browserWriteIsCrossOrigin(request)) {
+    return NextResponse.json(
+      { error: "cross-origin write is not allowed" },
+      { status: 403, headers: NO_STORE_HEADERS },
+    );
   }
 
   if (
+    pathname === "/auth" ||
     pathname.startsWith("/manage/") ||
     pathname.startsWith("/_next/") ||
     pathname.startsWith("/api/")

@@ -18,7 +18,7 @@
 
 ---
 
-**ot-mon** 由两部分组成：**Rust 守护进程**负责状态轮询、自动/手动重拨、可选 SSH 出网探测与 Telegram 通知；**Next.js 仪表盘**从 MongoDB 聚合展示线路速率、硬件负载、磁盘 IO 与重拨事件，并提供受认证保护的设备管理反向代理。
+**ot-mon** 的 **Rust 守护进程**负责状态轮询、自动/手动重拨、可选 SSH 出网探测与 Telegram 通知。**Next.js 仪表盘**从 MongoDB 聚合展示线路速率、硬件负载、磁盘 IO 与重拨事件，并提供设备管理反向代理。
 
 > [!WARNING]
 > **首次运行建议只监控一台设备。** 配置模板 [`config.example.toml`](config.example.toml) 中有两台设备（`设备2`、`设备3`）允许实际重拨，并启用了每天 `04:00` 的全量重拨。请先按下文设置 `dry = true` 并注释 `daily_relogin_time`，确认设备和线路均正确后再开启重拨。
@@ -45,7 +45,7 @@ flowchart LR
 | **多线监控与自愈** | 连续断线阈值判定、可选低速假连接 SSH 探测、重拨冷却限流；设备不可达时仅告警一次，恢复后汇报中断时长 |
 | **Telegram 运维** | 仅响应指定会话并自动注册命令菜单；支持 `/status`、`/relogin`、`/reloginall`，接口异常时自动退避重试 |
 | **Classical 仪表盘** | `All devices` 聚合视图、`1H`–`30D` 时间范围、`MB/s` 与 `Mbps` 切换、浅色/深色主题、磁盘 IO 多维图表与事件筛选 |
-| **访问控制与部署** | 生产环境强制鉴权（Cookie 会话 + Basic Auth），可选内网免登录；内置 Docker Compose（自带 MongoDB 7）与 Kubernetes 清单 |
+| **访问控制与部署** | 指定内网免登录，其他来源使用同一个 Web 令牌，权限相同。内置 Docker Compose（自带 MongoDB 7）与 Kubernetes 清单 |
 
 ---
 
@@ -78,23 +78,15 @@ cp config.example.toml config.toml
 > [!TIP]
 > 只有在拨号服务需要按设备选择凭据时才填写 `userinfo_path`。路径由 **srun-auto-dial 所在环境**解析，省略时使用其默认凭据。不同运营商的凭据应分开存放。
 
-### 2. 配置网页登录
+### 2. 配置 Web 访问
 
-使用以下两条命令分别生成随机密码和会话签名密钥：
+默认通过 `localhost` 访问，需要设置 `WEB_API_TOKEN`。建议用以下命令生成随机令牌。在仓库根目录创建或编辑 `.env`，写入 `WEB_API_TOKEN=` 并在等号后粘贴完整输出。
 
 ```sh
-openssl rand -base64 24
-openssl rand -base64 32
+openssl rand -hex 32
 ```
 
-在仓库根目录创建 `.env`，填入上述输出（示例 `replace-with-*` 占位值会被拒绝）：
-
-```dotenv
-WEB_AUTH_USERNAME=operator
-WEB_AUTH_PASSWORD=replace-with-first-output
-WEB_AUTH_SECRET=replace-with-second-output
-WEB_AUTH_LAN_BYPASS=off
-```
+仅供[指定内网](#访问控制与管理代理)使用且入口能可靠识别真实客户端 IP 时，可省略令牌。升级前请先核对[迁移步骤](docs/deployment.md#迁移到单一-web-令牌)，旧配置中的 `off` 已无法要求内网用户登录。
 
 > [!CAUTION]
 > 请妥善保管 `config.toml`、`.env` 和 `web/.env.local`。切勿提交真实设备清单、拨号凭据、数据库连接串、令牌或密钥。
@@ -107,11 +99,11 @@ docker compose ps
 docker compose logs -f daemon
 ```
 
-1. **打开仪表盘**：日志出现 `设备列表已同步到 MongoDB` 和 `状态轮询启动` 后，访问 [`http://localhost:3000`](http://localhost:3000) 登录。设备列表在启动时写入，**第一次采样需等待一个轮询间隔**（默认 60 秒）。
+1. 日志出现 `设备列表已同步到 MongoDB` 和 `状态轮询启动` 后，在 [`http://localhost:3000`](http://localhost:3000) 输入令牌**打开仪表盘**。仅限内网且未配令牌时，请通过可信内网入口访问。设备列表在启动时写入，**第一次采样需等待一个轮询间隔**（默认 60 秒）。
 2. **核对机器人**：在配置的 Telegram 会话发送 `/status`，确认设备名和在线线路数。
 3. **开启实际重拨**：确认无误后，对允许重拨的设备设置 `dry = false`：
    - 修改 `config.toml` 后执行 `docker compose up -d --force-recreate daemon` 重新加载
-   - 修改 `.env` 后执行 `docker compose up -d web` 更新 Web 容器
+   - 修改 `.env` 后执行 `docker compose up -d --force-recreate web` 更新 Web 容器
 
 > [!NOTE]
 > Compose 默认将 Web 和 MongoDB 分别绑定到 `127.0.0.1:3000` 和 `127.0.0.1:27017`，两个应用固定使用 `mongodb://mongodb:27017` 的 `ot_mon` 数据库，数据保存在 `mongo-data` 卷中。`docker compose down` 会保留数据，**加 `-v` 会删除数据卷**。
@@ -210,21 +202,25 @@ timeout_secs = 30
 ### 访问控制与管理代理
 
 > [!WARNING]
-> **仅向可信用户开放仪表盘，不要将 Web 端口直接暴露到公网。**
-> `/manage/<IPv4>[:端口]` 会代理到 Web 服务可访问的目标（默认端口 `8080`）。它校验 IPv4 和端口，但不要求目标位于监控清单中；禁用设备仅隐藏界面入口，无法阻止通过地址直接访问。
+> **远程访问使用 HTTPS，并限制 Web 后端的访问来源。** 如果通过反向代理访问，请把 Web 实际看到的代理地址填入 `WEB_AUTH_TRUSTED_PROXIES`，让代理用真实客户端 IP 覆盖 `X-Forwarded-For` 并清理客户端自带的其他转发头。
+> `/manage/<IPv4>[:端口]` 校验可路由的 IPv4 地址和端口（默认 `8080`），目标无需列入监控清单。仪表盘会隐藏已禁用设备的管理入口，但 `dry` 和 `disable` 都不会阻止直接访问管理地址。
 
-网页登录与 HTTP Basic Auth 共用凭据，共同保护仪表盘、数据 API 与管理代理。远程访问请使用 HTTPS；更换密码或签名密钥会使已有会话失效。
+**内网和通过认证的非内网用户拥有相同的完整权限**，包括仪表盘、数据 API 和设备管理代理的读写操作。Web 不区分角色，也不要求多因素认证（MFA）。
+
+| 请求来源 | 访问方式 |
+| --- | --- |
+| 可信入口确认客户端来自 `192.168.0.0/24`、`192.168.1.0/24`、`192.168.5.0/24` 或 `192.168.201.0/24` | 无需凭据，直接访问。即使服务端令牌缺失或无效也不受影响 |
+| 其他来源，包括 `localhost`、Cloudflare Tunnel 和无法确认真实 IP 的请求 | 需要有效令牌或登录会话。未认证时，浏览器打开受保护页面会跳转到 `/auth`，受保护的 API 请求和写请求返回 `401`。服务端令牌缺失或无效时，受保护的请求返回 `503` |
+
+内网免登录不签发会话，切到外网后需要令牌。浏览器输入一次令牌即可建立默认 **12 小时**的会话。脚本通过请求头 `Authorization: Bearer <token>` 发送同一令牌。退出登录只清除当前浏览器的会话 Cookie。要使旧令牌和所有旧会话失效，请轮换令牌并让**全部 Web 实例**加载新值。
 
 | Web 环境变量 | 约束与默认值 |
 | --- | --- |
-| `WEB_AUTH_USERNAME` | 生产必填；1–128 字节，不能包含冒号、控制字符或首尾空白 |
-| `WEB_AUTH_PASSWORD` | 生产必填；12–1024 字节，拒绝 `replace-with-*` 占位值 |
-| `WEB_AUTH_SECRET` | 生产必填；32–4096 字节，必须与密码不同，拒绝 `replace-with-*` 占位值 |
-| `WEB_AUTH_SESSION_TTL_SECONDS` | 默认 `43200`，允许 `300`–`604800` 秒 |
-| `WEB_AUTH_LAN_BYPASS` | `on` 或 `off`；应用默认 `on`，本文示例与 `k8s/deploy.sh` 设为 `off` |
-| `WEB_AUTH_TRUSTED_PROXIES` | 默认 `127.0.0.0/8`；自定义列表会替换默认值，最多 16 个 IPv4 或 CIDR，逗号分隔 |
+| `WEB_API_TOKEN` | 仅限上述内网访问时可省略。长度为 32–4096 个 ASCII 字符，符合 Bearer `b64token` 语法，允许英文字母、数字和 `-._~+/`，`=` 只能出现在末尾。空白和 `replace-with-*` 等占位值无效 |
+| `WEB_AUTH_SESSION_TTL_SECONDS` | 可选，浏览器会话有效期，默认 `43200` 秒，取值为 `300`–`604800` 的整数 |
+| `WEB_AUTH_TRUSTED_PROXIES` | 可选，默认 `127.0.0.0/8`。自定义列表**替换**默认值，最多 16 个 IPv4 或 CIDR，逗号分隔。这里只填可信代理，不会增加免登录网段 |
 
-启用内网免登录后，`192.168.0.0/24`、`192.168.1.0/24`、`192.168.5.0/24` 和 `192.168.201.0/24` 中通过代理校验的客户端也能直接使用管理代理。反向代理必须覆盖或可靠追加 `X-Forwarded-For`，无法保证时请保持 `WEB_AUTH_LAN_BYPASS=off`。完整反向代理、Cloudflare Tunnel 与 Kubernetes 配置见 [`docs/deployment.md`](docs/deployment.md)。
+Docker 网桥、Kubernetes Ingress 和 Cloudflare Tunnel 可能改变后端看到的来源。有关真实 IP 传递、内外网分离解析和令牌轮换，见[部署与迁移指南](docs/deployment.md)。
 
 ---
 
@@ -237,11 +233,10 @@ docker compose up -d mongodb
 cargo run -- config.toml
 ```
 
-在另一个终端启动 Web 仪表盘。仅在本机开发时，可让三项 Web 凭据与会话有效期全部留空以关闭认证：
+首次开发可将 [`web/.env.local.example`](web/.env.local.example) 复制为 `web/.env.local`，取消 `WEB_API_TOKEN=` 所在行的注释，填入用 `openssl rand -hex 32` 生成的开发令牌。在另一个终端启动 Web 仪表盘后，访问 [`http://localhost:3000`](http://localhost:3000) 并输入该令牌。开发环境沿用相同的访问规则。
 
 ```sh
 cd web
-cp .env.local.example .env.local
 bun install --frozen-lockfile
 bun run dev --hostname 127.0.0.1
 ```

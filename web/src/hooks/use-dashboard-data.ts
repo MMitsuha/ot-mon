@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo } from "react";
 import useSWR from "swr";
 import { getYesterdayRange, sortDevices } from "@/lib/dashboard";
@@ -167,10 +168,11 @@ export function useDeviceData(device: string, hours: DashboardHours) {
 
 /** Sends the browser to the login page once the session has expired. */
 export function useLoginRedirect(errors: readonly unknown[]) {
+  const router = useRouter();
   const expired = errors.some(isUnauthorized);
   useEffect(() => {
     if (!expired) return;
     const next = `${window.location.pathname}${window.location.search}`;
-    window.location.assign(`/auth?next=${encodeURIComponent(next)}`);
-  }, [expired]);
+    router.replace(`/auth?next=${encodeURIComponent(next)}`);
+  }, [expired, router]);
 }

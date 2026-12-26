@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { NextRequest } from "next/server";
 import {
+  apiTokenIsValid,
   AUTH_COOKIE_NAME,
-  basicAuthorizationIsValid,
+  BEARER_AUTH_CHALLENGE,
+  bearerAuthorizationIsValid,
   connectionUsesHttps,
   createSessionToken,
-  credentialsAreValid,
-  parseBasicAuthorization,
   readWebAuthConfig,
   sanitizeNextPath,
   sessionCookie,
@@ -15,109 +15,157 @@ import {
   type WebAuthConfig,
 } from "@/lib/web-auth";
 
-const CONFIG: WebAuthConfig = {
-  username: "operator",
-  password: "correct horse battery staple",
-  secret: "a-secret-with-at-least-thirty-two-bytes",
-  sessionTtlSeconds: 3600,
-};
+const API_TOKEN = "0123456789abcdefABCDEF._~+/-xyz1";
+const CONFIG: WebAuthConfig = { apiToken: API_TOKEN, sessionTtlSeconds: 3600 };
 
 describe("web auth configuration", () => {
-  test("keeps authentication disabled when every setting is absent", () => {
-    expect(readWebAuthConfig({})).toBeNull();
+  test("requires a token in every environment", () => {
+    for (const env of [
+      {},
+      { NODE_ENV: "development" },
+      { NODE_ENV: "production" },
+      { WEB_AUTH_SESSION_TTL_SECONDS: "3600" },
+      { WEB_API_TOKEN: "" },
+    ]) {
+      expect(() => readWebAuthConfig(env)).toThrow(WebAuthConfigurationError);
+    }
   });
 
-  test("requires authentication credentials in production", () => {
-    expect(() => readWebAuthConfig({ NODE_ENV: "production" })).toThrow(
-      "required in production",
-    );
-  });
-
-  test("loads a complete configuration and its default session TTL", () => {
-    expect(
-      readWebAuthConfig({
-        WEB_AUTH_USERNAME: CONFIG.username,
-        WEB_AUTH_PASSWORD: CONFIG.password,
-        WEB_AUTH_SECRET: CONFIG.secret,
-      }),
-    ).toEqual({ ...CONFIG, sessionTtlSeconds: 43_200 });
-  });
-
-  test("rejects partial or weak configurations", () => {
-    expect(() =>
-      readWebAuthConfig({ WEB_AUTH_USERNAME: "operator" }),
-    ).toThrow(WebAuthConfigurationError);
-    expect(() =>
-      readWebAuthConfig({
-        WEB_AUTH_USERNAME: "operator",
-        WEB_AUTH_PASSWORD: "too-short",
-        WEB_AUTH_SECRET: CONFIG.secret,
-      }),
-    ).toThrow("at least 12 bytes");
-    expect(() =>
-      readWebAuthConfig({
-        WEB_AUTH_USERNAME: "operator",
-        WEB_AUTH_PASSWORD: CONFIG.password,
-        WEB_AUTH_SECRET: "too-short",
-      }),
-    ).toThrow("at least 32 bytes");
-    expect(() =>
-      readWebAuthConfig({
-        WEB_AUTH_USERNAME: "operator",
-        WEB_AUTH_PASSWORD: "same-value-with-at-least-thirty-two-bytes",
-        WEB_AUTH_SECRET: "same-value-with-at-least-thirty-two-bytes",
-      }),
-    ).toThrow("must be different");
-    expect(() =>
-      readWebAuthConfig({
-        WEB_AUTH_USERNAME: "operator",
-        WEB_AUTH_PASSWORD: "replace-with-a-random-password",
-        WEB_AUTH_SECRET: CONFIG.secret,
-      }),
-    ).toThrow("must be replaced");
-  });
-});
-
-describe("Basic authentication", () => {
-  test("parses UTF-8 credentials and keeps colons in the password", () => {
-    const header = `Basic ${Buffer.from("操作员:pass:word").toString("base64")}`;
-    expect(parseBasicAuthorization(header)).toEqual({
-      username: "操作员",
-      password: "pass:word",
+  test("accepts a 32-byte token and defaults to a 12-hour session", () => {
+    expect(readWebAuthConfig({ WEB_API_TOKEN: API_TOKEN })).toEqual({
+      apiToken: API_TOKEN,
+      sessionTtlSeconds: 43_200,
     });
   });
 
-  test("accepts only the configured credentials", () => {
-    const validHeader = `Basic ${Buffer.from(
-      `${CONFIG.username}:${CONFIG.password}`,
-    ).toString("base64")}`;
+  test("rejects placeholders, invalid lengths and malformed Bearer tokens", () => {
+    for (const token of [
+      "replace-with-output-of-openssl-rand-base64-32",
+      "a".repeat(31),
+      "a".repeat(4097),
+      "=".repeat(32),
+      ` ${API_TOKEN}`,
+      `${API_TOKEN} `,
+      `${API_TOKEN} x`,
+      `${API_TOKEN}\n`,
+      `${API_TOKEN}\t`,
+      `${API_TOKEN}é`,
+      `${API_TOKEN}:`,
+      `${API_TOKEN}=x`,
+    ]) {
+      expect(() => readWebAuthConfig({ WEB_API_TOKEN: token })).toThrow(
+        WebAuthConfigurationError,
+      );
+    }
+  });
 
-    expect(basicAuthorizationIsValid(validHeader, CONFIG)).toBe(true);
-    expect(
-      credentialsAreValid(CONFIG.username, "incorrect password", CONFIG),
-    ).toBe(false);
-    expect(parseBasicAuthorization("Bearer token")).toBeNull();
-    expect(parseBasicAuthorization("Basic !!!")).toBeNull();
+  test("accepts only integer TTLs from 5 minutes through 7 days", () => {
+    const withTtl = (ttl: string) =>
+      readWebAuthConfig({
+        WEB_API_TOKEN: API_TOKEN,
+        WEB_AUTH_SESSION_TTL_SECONDS: ttl,
+      });
+    expect(withTtl("300").sessionTtlSeconds).toBe(300);
+    expect(withTtl("604800").sessionTtlSeconds).toBe(604_800);
+    for (const ttl of ["299", "604801", "300.5", "3e2", " 300", "abc"]) {
+      expect(() => withTtl(ttl)).toThrow(WebAuthConfigurationError);
+    }
+  });
+});
+
+describe("shared token authentication", () => {
+  test("requires an exact, case-sensitive token without trimming", () => {
+    expect(apiTokenIsValid(API_TOKEN, CONFIG)).toBe(true);
+    expect(apiTokenIsValid(API_TOKEN.toLowerCase(), CONFIG)).toBe(false);
+    expect(apiTokenIsValid(`${API_TOKEN} `, CONFIG)).toBe(false);
+    expect(apiTokenIsValid(`${API_TOKEN}x`, CONFIG)).toBe(false);
+    expect(apiTokenIsValid("", CONFIG)).toBe(false);
+  });
+
+  test("accepts a case-insensitive Bearer scheme with ASCII spaces", () => {
+    expect(BEARER_AUTH_CHALLENGE).toBe('Bearer realm="ot-mon"');
+    expect(bearerAuthorizationIsValid(`Bearer ${API_TOKEN}`, CONFIG)).toBe(
+      true,
+    );
+    expect(bearerAuthorizationIsValid(`bEaReR  ${API_TOKEN}`, CONFIG)).toBe(
+      true,
+    );
+  });
+
+  test("accepts 4096 bytes including literal trailing padding", () => {
+    const token = "a".repeat(4094) + "==";
+    const config = readWebAuthConfig({ WEB_API_TOKEN: token });
+    expect(apiTokenIsValid(token, config)).toBe(true);
+    expect(apiTokenIsValid(token.slice(0, -1), config)).toBe(false);
+    expect(bearerAuthorizationIsValid(`Bearer ${token}`, config)).toBe(true);
+    const session = createSessionToken(config, 1000);
+    expect(sessionTokenIsValid(session, config, 1001)).toBe(true);
+  });
+
+  test("rejects missing, incorrect, malformed or combined credentials", () => {
+    for (const header of [
+      null,
+      "",
+      "Bearer ",
+      API_TOKEN,
+      `Basic ${API_TOKEN}`,
+      `Bearer${API_TOKEN}`,
+      `Bearer\t${API_TOKEN}`,
+      ` Bearer ${API_TOKEN}`,
+      `Bearer ${API_TOKEN.toLowerCase()}`,
+      `Bearer ${API_TOKEN} `,
+      `Bearer ${API_TOKEN}\n`,
+      `Bearer ${API_TOKEN} extra`,
+      `Bearer ${API_TOKEN}, Bearer ${API_TOKEN}`,
+    ]) {
+      expect(bearerAuthorizationIsValid(header, CONFIG)).toBe(false);
+    }
   });
 });
 
 describe("signed auth sessions", () => {
-  test("accepts an unexpired token", () => {
-    const token = createSessionToken(CONFIG, 1000);
-    expect(sessionTokenIsValid(token, CONFIG, 1001)).toBe(true);
+  test("uses the application-specific v2 signing key", () => {
+    // HMAC-SHA256 over "v2.4600" with the 32-byte HKDF-SHA256 key
+    // derived from API_TOKEN, empty salt and info "ot-mon/web/session-signing/v2".
+    expect(createSessionToken(CONFIG, 1000)).toBe(
+      "v2.4600.ZkGKVP7wrutbr3tJD6PFN0MOZNVGOr6sZgUdCKlu2-w",
+    );
   });
 
-  test("rejects expired, tampered, and credential-invalidated tokens", () => {
+  test("issues a v2 session without the API token and expires it on time", () => {
     const token = createSessionToken(CONFIG, 1000);
+    expect(token).toMatch(/^v2\.4600\.[A-Za-z0-9_-]{43}$/);
+    expect(token).not.toContain(API_TOKEN);
+    expect(sessionTokenIsValid(token, CONFIG, 4599)).toBe(true);
     expect(sessionTokenIsValid(token, CONFIG, 4600)).toBe(false);
-    expect(sessionTokenIsValid(`${token}x`, CONFIG, 1001)).toBe(false);
-    expect(
-      sessionTokenIsValid(
-        token,
-        { ...CONFIG, password: "a different valid password" },
-        1001,
-      ),
-    ).toBe(false);
+  });
+
+  test("rejects prior versions, altered payloads and invalid signatures", () => {
+    const token = createSessionToken(CONFIG, 1000);
+    for (const invalid of [
+      undefined,
+      API_TOKEN,
+      token.replace("v2.", "v1."),
+      token.replace(".4600.", ".4601."),
+      token.replace(".4600.", ".04600."),
+      "v2.4600." + "A".repeat(43),
+      token.slice(0, -1) + "x",
+      `${token}x`,
+    ]) {
+      expect(sessionTokenIsValid(invalid, CONFIG, 1001)).toBe(false);
+    }
+  });
+
+  test("rotating the API token invalidates existing sessions", () => {
+    const token = createSessionToken(CONFIG, 1000);
+    const rotated = { ...CONFIG, apiToken: API_TOKEN.toLowerCase() };
+    expect(sessionTokenIsValid(token, rotated, 1001)).toBe(false);
+  });
+
+  test("allows at most 60 seconds of forward clock skew", () => {
+    const token = createSessionToken(CONFIG, 1060);
+    expect(sessionTokenIsValid(token, CONFIG, 1000)).toBe(true);
+    expect(sessionTokenIsValid(token, CONFIG, 999)).toBe(false);
   });
 });
 
@@ -154,7 +202,7 @@ describe("session cookie transport", () => {
   });
 
   test("marks the session cookie Secure only when TLS reached the client", () => {
-    const plain = new NextRequest("http://192.168.1.17:3001/api/auth/logout");
+    const plain = new NextRequest("http://localhost:3000/api/auth/logout");
     const proxied = new NextRequest("http://localhost:3000/api/auth/logout", {
       headers: { "x-forwarded-proto": "https" },
     });
@@ -172,6 +220,7 @@ describe("post-login destinations", () => {
 
   test("rejects external, malformed, and recursive login destinations", () => {
     expect(sanitizeNextPath("//evil.example/path")).toBe("/");
+    expect(sanitizeNextPath("/some/..//other.example/path")).toBe("/");
     expect(sanitizeNextPath("/\\evil.example/path")).toBe("/");
     expect(sanitizeNextPath("https://evil.example/path")).toBe("/");
     expect(sanitizeNextPath("/auth")).toBe("/");

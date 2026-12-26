@@ -6,6 +6,8 @@ k8s/
 .github/
 .claude/
 config.toml
+.env
+.env.*
 *.md
 .dockerignore
 .gitignore

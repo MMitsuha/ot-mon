@@ -1,11 +1,15 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { NO_STORE_HEADERS, sessionCookie } from "@/lib/web-auth";
+import {
+  browserWriteIsCrossOrigin,
+  NO_STORE_HEADERS,
+  sessionCookie,
+} from "@/lib/web-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export function POST(request: NextRequest): NextResponse {
-  if (request.headers.get("sec-fetch-site") === "cross-site") {
+  if (browserWriteIsCrossOrigin(request)) {
     return NextResponse.json(
       { error: "cross-site logout is not allowed" },
       { status: 403, headers: NO_STORE_HEADERS },
