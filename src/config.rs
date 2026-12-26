@@ -346,6 +346,7 @@ mod tests {
         Config, DeviceConfig, MongoConfig, MonitorConfig, ProbeConfig, SrunConfig,
         daily_relogin_cron,
     };
+    use crate::test_support::test_device;
 
     fn assert_invalid(mutate: impl FnOnce(&mut Config), expected_err: &str) {
         let mut config = valid_config();
@@ -355,16 +356,6 @@ mod tests {
             err.contains(expected_err),
             "expected error containing {expected_err:?}, got {err:?}"
         );
-    }
-
-    fn device(name: &str, ip: &str, dry: bool, disable: bool) -> DeviceConfig {
-        DeviceConfig {
-            name: name.to_string(),
-            ip: ip.to_string(),
-            dry,
-            disable,
-            userinfo_path: None,
-        }
     }
 
     fn valid_config() -> Config {
@@ -628,14 +619,14 @@ mod tests {
         assert_invalid(
             |c| {
                 let name = c.devices[0].name.clone();
-                c.devices.push(device(&name, "192.0.2.2", false, false));
+                c.devices.push(test_device(&name, "192.0.2.2"));
             },
             "name",
         );
         assert_invalid(
             |c| {
                 let ip = c.devices[0].ip.clone();
-                c.devices.push(device("second-device", &ip, false, false));
+                c.devices.push(test_device("second-device", &ip));
             },
             "ip",
         );
@@ -652,10 +643,20 @@ mod tests {
     fn relogin_devices_exclude_dry_and_disabled_devices() {
         let mut config = valid_config();
         config.devices = vec![
-            device("dry-device", "192.0.2.1", true, false),
-            device("relogin-device", "192.0.2.2", false, false),
-            device("disabled-device", "192.0.2.3", false, true),
-            device("disabled-dry-device", "192.0.2.4", true, true),
+            DeviceConfig {
+                dry: true,
+                ..test_device("dry-device", "192.0.2.1")
+            },
+            test_device("relogin-device", "192.0.2.2"),
+            DeviceConfig {
+                disable: true,
+                ..test_device("disabled-device", "192.0.2.3")
+            },
+            DeviceConfig {
+                dry: true,
+                disable: true,
+                ..test_device("disabled-dry-device", "192.0.2.4")
+            },
         ];
         config.validate().unwrap();
 

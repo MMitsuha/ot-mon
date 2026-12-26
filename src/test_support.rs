@@ -227,6 +227,18 @@ pub async fn failing_srun() -> TestServer {
     .await
 }
 
+/// A test device configuration with `dry = false`, `disable = false`, and no
+/// `userinfo_path`. Override fields with struct update syntax when needed.
+pub fn test_device(name: &str, ip: &str) -> DeviceConfig {
+    DeviceConfig {
+        name: name.to_string(),
+        ip: ip.to_string(),
+        dry: false,
+        disable: false,
+        userinfo_path: None,
+    }
+}
+
 /// A context whose clients talk to the given fakes. Its MongoDB is unreachable
 /// and fails fast, like an outage: workflows only log persistence errors, so
 /// they must still complete.

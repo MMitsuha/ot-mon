@@ -220,7 +220,7 @@ mod tests {
     use crate::notify::events::{Notifier, NotifyMessage};
     use crate::test_support::{
         LOGIN_INFO_PATH, PPPOE_STATUS_PATH, TestServer, app_context, fake_device, fake_srun,
-        hourly_cooldown, ok,
+        hourly_cooldown, ok, test_device,
     };
     use serde_json::json;
     use std::sync::Arc;
@@ -230,16 +230,6 @@ mod tests {
     use tokio::time::timeout;
 
     const ACCEPTED: &str = r#"{"ok":true,"result":true}"#;
-
-    fn device(name: &str, ip: &str, disable: bool) -> DeviceConfig {
-        DeviceConfig {
-            name: name.to_string(),
-            ip: ip.to_string(),
-            dry: false,
-            disable,
-            userinfo_path: None,
-        }
-    }
 
     /// The texts of the messages the bot sent, in order.
     fn sent_texts(telegram_api: &TestServer) -> Vec<String> {
@@ -312,8 +302,8 @@ mod tests {
         let device_api = status_device_api().await;
         let srun_api = fake_srun().await;
         let devices = vec![
-            device("设备1", "localhost", false),
-            device("设备2", "127.0.0.1", false),
+            test_device("设备1", "localhost"),
+            test_device("设备2", "127.0.0.1"),
         ];
         let app = app_context(&device_api, &srun_api, devices).await;
         let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
@@ -343,8 +333,11 @@ mod tests {
         let device_api = status_device_api().await;
         let srun_api = fake_srun().await;
         let devices = vec![
-            device("设备1", "localhost", true),
-            device("设备2", "127.0.0.1", false),
+            DeviceConfig {
+                disable: true,
+                ..test_device("设备1", "localhost")
+            },
+            test_device("设备2", "127.0.0.1"),
         ];
         let app = app_context(&device_api, &srun_api, devices).await;
         let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
@@ -373,7 +366,7 @@ mod tests {
         )
         .await;
         let srun_api = fake_srun().await;
-        let devices = vec![device("设备1", "127.0.0.1", false)];
+        let devices = vec![test_device("设备1", "127.0.0.1")];
         let mut app = app_context(&device_api, &srun_api, devices).await;
         app.relogin_cooldown = hourly_cooldown(1);
         app.relogin_cooldown.record("127.0.0.1");
@@ -401,7 +394,10 @@ mod tests {
         )
         .await;
         let srun_api = fake_srun().await;
-        let devices = vec![device("设备1", "127.0.0.1", true)];
+        let devices = vec![DeviceConfig {
+            disable: true,
+            ..test_device("设备1", "127.0.0.1")
+        }];
         let app = app_context(&device_api, &srun_api, devices).await;
         let telegram_api = TestServer::start(|_| ok(sent_message_json(1))).await;
         let (notifier, mut notify_rx) = Notifier::channel(16);

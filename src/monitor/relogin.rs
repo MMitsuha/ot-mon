@@ -7,7 +7,7 @@ use crate::db::models::ReloginEventDoc;
 use crate::error::{OtMonError, Result};
 use crate::monitor::cooldown::CooldownPolicy;
 use crate::notify::messages::format_duration;
-use bson::DateTime;
+use mongodb::bson::DateTime;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -499,20 +499,10 @@ mod tests {
         build_relogin_event, build_relogin_events,
     };
     use crate::api::types::{DialStatus, NetworkLineEntry};
-    use crate::config::DeviceConfig;
     use crate::error::OtMonError;
+    use crate::test_support::test_device;
     use std::collections::HashSet;
     use std::time::Duration;
-
-    fn test_device() -> DeviceConfig {
-        DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "192.0.2.1".to_string(),
-            dry: false,
-            disable: false,
-            userinfo_path: None,
-        }
-    }
 
     fn upload_rejected() -> OtMonError {
         OtMonError::DeviceRejected {
@@ -626,7 +616,7 @@ mod tests {
         assert_eq!(ReloginTrigger::DailySchedule.as_str(), "daily_schedule");
         assert_eq!(ReloginTrigger::Manual.as_str(), "manual");
 
-        let device = test_device();
+        let device = test_device("test-device", "192.0.2.1");
         let mut line = line("disconnected", "00:00:00:00:00:01", "eth0");
         line.lineid = 7;
         line.tag = "wan7".to_string();
@@ -656,7 +646,7 @@ mod tests {
 
     #[test]
     fn every_attempt_gets_an_event_even_if_login_is_short_or_fails() {
-        let device = test_device();
+        let device = test_device("test-device", "192.0.2.1");
         let lines = [
             DialStatus {
                 lineid: 2,
@@ -721,7 +711,7 @@ mod tests {
 
     #[test]
     fn status_icons_follow_the_relogin_outcome() {
-        let device = test_device();
+        let device = test_device("test-device", "192.0.2.1");
         let noop = ReloginSummary::without_upload(&device, 2, 0, None);
         let success = ReloginSummary::after_upload(&device, 2, vec!["m".into()], 0, None);
         let partial = ReloginSummary::after_upload(&device, 2, vec!["m".into()], 1, None);
@@ -743,7 +733,7 @@ mod tests {
 
     #[test]
     fn failed_upload_does_not_report_lines_as_replaced() {
-        let device = test_device();
+        let device = test_device("test-device", "192.0.2.1");
         let summary = ReloginSummary::after_upload(
             &device,
             2,
@@ -771,6 +761,7 @@ mod workflow_tests {
     use crate::test_support::{
         FakeProbe, PPPOE_STATUS_PATH, RANDOM_LOGIN_PATH, Response, SET_CONFIG_PATH, TestServer,
         app_context, failing_srun, fake_device, fake_mac, fake_srun, hourly_cooldown, ok,
+        test_device,
     };
     use serde_json::json;
     use std::collections::HashSet;
@@ -780,11 +771,9 @@ mod workflow_tests {
 
     fn device(dry: bool) -> DeviceConfig {
         DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "127.0.0.1".to_string(),
             dry,
-            disable: false,
             userinfo_path: Some("/etc/srun/line.json".to_string()),
+            ..test_device("test-device", "127.0.0.1")
         }
     }
 

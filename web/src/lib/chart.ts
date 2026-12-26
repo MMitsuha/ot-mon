@@ -8,7 +8,7 @@ import { getBucketMinutes } from "@/lib/time-range";
 export const VIEW_WIDTH = 1000;
 export const VIEW_HEIGHT = 300;
 
-/** A series' color: the gold accent, the quieter ink, or blue for a third. */
+/** A series' color: the emerald accent, the quieter ink, or blue for a third. */
 export type SeriesTone = "accent" | "ink" | "blue";
 
 export interface SeriesSpec<T> {
@@ -107,7 +107,7 @@ const NICE_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
 const Y_TICK_FRACTIONS = [0.25, 0.5, 0.75, 1];
 const X_TICK_FRACTIONS = [0, 0.25, 0.5, 0.75, 1];
 /**
- * Where each tone's average label sits, the same in every chart: gold at the
+ * Where each tone's average label sits, the same in every chart: accent at the
  * left, ink at the right, blue in the middle. A chart gives each series its
  * own tone, so close averages never cover each other's labels.
  */

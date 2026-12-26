@@ -1,4 +1,4 @@
-use bson::DateTime;
+use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::api::types::{
@@ -140,18 +140,17 @@ mod tests {
     use super::{DeviceDoc, PppoeStatusDoc};
     use crate::api::types::PppoeStatusResponse;
     use crate::config::DeviceConfig;
+    use crate::test_support::test_device;
 
     #[test]
     fn device_docs_use_the_field_names_the_dashboard_reads() {
         let device = DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "192.0.2.1".to_string(),
-            dry: false,
             disable: true,
             userinfo_path: Some("/etc/srun/line.json".to_string()),
+            ..test_device("test-device", "192.0.2.1")
         };
 
-        let doc = bson::to_document(&DeviceDoc::new(&device)).unwrap();
+        let doc = mongodb::bson::to_document(&DeviceDoc::new(&device)).unwrap();
 
         let fields: Vec<_> = doc.keys().map(String::as_str).collect();
         assert_eq!(
@@ -168,11 +167,8 @@ mod tests {
     #[test]
     fn status_docs_store_a_stable_key_for_every_line() {
         let device = DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "192.0.2.1".to_string(),
             dry: true,
-            disable: false,
-            userinfo_path: None,
+            ..test_device("test-device", "192.0.2.1")
         };
         let status: PppoeStatusResponse = serde_json::from_str(
             r#"{"totalline":2,"connectedline":1,"multidial":[

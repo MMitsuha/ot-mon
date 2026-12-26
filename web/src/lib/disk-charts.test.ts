@@ -60,7 +60,7 @@ describe("buildDiskCharts", () => {
     ]);
   });
 
-  test("orders every chart's series gold, ink, blue", () => {
+  test("orders every chart's series accent, ink, blue", () => {
     expect(
       DISK_CHARTS.map((chart) => chart.series.map((series) => series.tone)),
     ).toEqual([

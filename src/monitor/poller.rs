@@ -550,23 +550,13 @@ mod workflow_tests {
     use crate::notify::messages;
     use crate::test_support::{
         FakeProbe, LOGIN_INFO_PATH, RANDOM_LOGIN_PATH, TestServer, app_context, fake_device,
-        fake_srun, hourly_cooldown, ok,
+        fake_srun, hourly_cooldown, ok, test_device,
     };
     use serde_json::json;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc;
-
-    fn device(dry: bool) -> DeviceConfig {
-        DeviceConfig {
-            name: "test-device".to_string(),
-            ip: "127.0.0.1".to_string(),
-            dry,
-            disable: false,
-            userinfo_path: None,
-        }
-    }
 
     struct Harness {
         _device_api: TestServer,
@@ -595,7 +585,12 @@ mod workflow_tests {
 
         async fn with_lines(lines: serde_json::Value, threshold: u32) -> Self {
             let device_api = fake_device(lines, ok(r#"{"code":0}"#)).await;
-            Self::new(device_api, device(false), threshold).await
+            Self::new(
+                device_api,
+                test_device("test-device", "127.0.0.1"),
+                threshold,
+            )
+            .await
         }
 
         fn set_probe(
@@ -766,7 +761,8 @@ mod workflow_tests {
             })
             .await
         };
-        let mut harness = Harness::new(device_api, device(false), 1).await;
+        let mut harness =
+            Harness::new(device_api, test_device("test-device", "127.0.0.1"), 1).await;
 
         assert_eq!(
             harness.poll().await,
@@ -840,7 +836,11 @@ mod workflow_tests {
             ok(r#"{"code":0}"#),
         )
         .await;
-        let mut harness = Harness::new(device_api, device(true), 1).await;
+        let dry_device = DeviceConfig {
+            dry: true,
+            ..test_device("test-device", "127.0.0.1")
+        };
+        let mut harness = Harness::new(device_api, dry_device, 1).await;
 
         assert!(harness.poll().await.is_empty());
         assert!(harness.poll().await.is_empty());

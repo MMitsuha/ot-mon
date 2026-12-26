@@ -68,7 +68,7 @@ function formatLatencyTick(ms: number): string {
   return ms >= 1000 ? `${trim(ms / 1000)}s` : `${trim(ms)}ms`;
 }
 
-/** Each chart lists gold, then ink, then blue, so the toggles line up. */
+/** Each chart lists accent, then ink, then blue, so the toggles line up. */
 export const DISK_CHARTS: readonly DiskChartSpec[] = [
   {
     key: "throughput",
@@ -125,7 +125,7 @@ export const DISK_CHARTS: readonly DiskChartSpec[] = [
     title: "Utilization",
     series: [
       {
-        // Washed in gold, like memory usage: the share of capacity in use.
+        // Washed in accent, like memory usage: the share of capacity in use.
         key: "space",
         label: "Space",
         tone: "accent",
