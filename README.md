@@ -71,12 +71,17 @@ cp config.example.toml config.toml
 | 配置段 | 首次运行要改的内容 |
 | --- | --- |
 | `[monitor]` | 注释掉 `daily_relogin_time`，保留模板中的 `disconnect_threshold = 3` |
-| `[srun]` | 填写 HTTP(S) 根地址 `url` 和 Linux 父接口 `parent_interface`；上游启用认证时填写 `api_key`（请求携带 `X-API-Key`） |
+| `[srun]` | 填写拨号后端根地址 `url`、Linux 父接口 `parent_interface` 和与上游 `server.api_key` 一致的 `api_key`。私有 HTTPS 证书见下文 |
 | `[telegram]` | 填写 `bot_token` 和**用引号包裹的非零整数** `chat_id`，该会话用于接收通知并执行命令 |
 | `[[devices]]` | 只保留一个设备段，填入真实的 `name` 和 IPv4 地址 `ip`，设置 `dry = true`；每台设备的名称和地址须唯一 |
 
-> [!TIP]
-> 只有在拨号服务需要按设备选择凭据时才填写 `userinfo_path`。路径由 **srun-auto-dial 所在环境**解析，省略时使用其默认凭据。不同运营商的凭据应分开存放。
+#### 对接新版 srun-auto-dial
+
+- **地址和证书**　`url` 填后端根地址，守护进程会追加 `/api/login/random`，不会跟随重定向。若后端已改为本机监听 HTTP `8080`，跨主机访问请填 HTTPS 代理地址，例如 `https://srun-api.example.com:8443`。主机名或 IP 必须与证书匹配。使用私有 CA 或自签名证书时，按[模板](config.example.toml)将受信任的公开 PEM 证书完整写入 `srun.ca_pem`。支持同时放入新旧证书以便轮换，仅对拨号客户端生效。公有 CA 签发时通常可省略。切勿填写私钥。
+- **认证**　新版后端要求每个请求携带密钥。`srun.api_key` 仅允许无空格的可见 ASCII 字符，守护进程通过 `X-API-Key` 发送。旧配置缺少密钥时仍能监控，启用重拨时会记录警告。出现 `unauthorized` 时核对服务密钥。
+- **凭据池**　`devices[].userinfo_path` 沿用原字段名，值为区分大小写的已登记池 ID，例如 `userinfo-ltdb.json`。旧配置中的 `/etc/srun/userinfo-ltdb.json` 等文件路径需改为对应 ID。省略时使用默认池 `userinfo.json`，不同运营商请分别选择对应的池。
+
+上线前可从守护进程所在网络，使用同一证书和密钥请求 `GET /api/health` 和 `GET /api/credential-pools`，确认健康状态和可用池 ID。这两个请求不会触发拨号。GitLab 部署时更新受保护的 `OT_MON_CONFIG_FILE` 并重新部署守护进程，详见[部署说明](docs/deployment.md#拨号服务升级)。
 
 ### 2. 配置 Web 访问
 

@@ -26,9 +26,15 @@ password = "replace-with-the-device-ssh-password"
 timeout_secs = 30               # 单台设备探测超时（秒）
 
 [srun]
-url = "http://192.168.1.100:3000"   # srun-auto-dial 地址
-parent_interface = "eth0"            # PPPoE 父接口名（所有设备共用）
-# api_key = "replace-with-a-long-random-secret"  # 上游启用 server.api_key 时填写
+url = "https://srun-api.example.com:8443"  # srun-auto-dial 后端根地址，主机名或 IP 须匹配证书
+parent_interface = "eth0"                   # PPPoE 父接口名（所有设备共用）
+api_key = "replace-with-the-server-api-key" # 和上游 server.api_key 一致
+# 私有 CA 或自签名 HTTPS 服务才需填写。粘贴完整的公开 PEM 证书，可连续放多张，勿填私钥。
+# ca_pem = """
+# -----BEGIN CERTIFICATE-----
+# ...
+# -----END CERTIFICATE-----
+# """
 
 # MongoDB 连接不在本文件中配置: Compose 栈通过 MONGODB_URI / MONGODB_DATABASE
 # 环境变量把 daemon 和 Web 固定到栈内自带的 MongoDB (ot_mon)，本机直接运行时
@@ -46,14 +52,14 @@ dry = true   # 该设备仅用于测试，不执行实际的 relogin 操作
 [[devices]]
 name = "设备2"
 ip = "192.168.1.102"
-# 该设备拨号时让 srun-auto-dial 读取的凭据 JSON 文件。
-# 不同线路 (电信 / 联通) 各自一份，禁止混用；省略时由 srun-auto-dial 用自身默认。
-userinfo_path = "/etc/srun/userinfo-dxdb.json"
+# 填写 srun-auto-dial 已登记的凭据池 ID，省略时使用默认池 userinfo.json。
+# 不同运营商请分别指定对应的池。
+userinfo_path = "userinfo-dxdb.json"
 
 [[devices]]
 name = "设备3"
 ip = "192.168.1.103"
-userinfo_path = "/etc/srun/userinfo-ltdb.json"
+userinfo_path = "userinfo-ltdb.json"
 
 [[devices]]
 name = "设备4"

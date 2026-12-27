@@ -2,6 +2,18 @@
 
 首次部署请按 [README](../README.md) 配置设备和 Web 访问。以下命令均从仓库根目录执行。
 
+## 拨号服务升级
+
+如果 srun-auto-dial 的 Web 已能正常访问后端，可按下表将相同的后端连接设置写入守护进程的 `[srun]` 段。Compose 使用 `config.toml`，GitLab 部署使用受保护的文件变量 `OT_MON_CONFIG_FILE`。保留现有 `parent_interface` 和其他配置。
+
+| 守护进程字段 | 取值来源 |
+| --- | --- |
+| `url` | srun-auto-dial Web 的 `API_URL`，例如 `https://srun-api.example.com:8443`。无需附加 `/api` 或 `/api/backend` |
+| `api_key` | 拨号后端的 `server.api_key`，与 srun-auto-dial Web 的 `API_KEY` 一致。请勿使用 ot-mon 的 `WEB_API_TOKEN` |
+| `ca_pem` | 如已配置 `API_CA_PEM`，将该文件中的公开证书按[配置模板](../config.example.toml)写成 TOML 多行字符串。文件路径无法代替证书内容 |
+
+使用默认池的设备可以继续省略 `userinfo_path`。使用独立凭据的设备须填 `GET /api/credential-pools` 返回的对应 ID。升级时同步更新守护进程镜像和配置，旧镜像不会加载 `ca_pem`。如果连接被重置或未收到 HTTP 响应，先核对协议、外部监听端口和来源访问规则。未收到响应时，上游操作结果可能未知，手动重试前请先核对线路状态。
+
 ## 迁移到单一 Web 令牌
 
 > [!WARNING]

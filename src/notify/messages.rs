@@ -1,9 +1,8 @@
 use crate::api::probe::NoPublicIp;
 use crate::api::types::{DialStatus, PppoeStatusResponse, SrunApiError};
-use crate::error::OtMonError;
+use crate::error::{OtMonError, http_failure};
 use crate::monitor::relogin::{ReloginError, ReloginSummary};
 use crate::notify::events::{DisconnectedLine, NotifyMessage};
-use std::io::ErrorKind;
 use std::time::Duration;
 
 fn escape_html(value: &str) -> String {
@@ -113,7 +112,7 @@ fn describe_relogin_error(error: &ReloginError) -> String {
 /// set in `<code>`. Returns HTML; the full technical text stays in the logs.
 fn describe_error(error: &OtMonError) -> String {
     match error {
-        OtMonError::DeviceApi { source, .. } => describe_http_failure("设备", source),
+        OtMonError::DeviceApi { source, .. } => format!("设备{}", http_failure(source)),
         OtMonError::DeviceRejected { code, message, .. } => {
             with_detail(format!("设备返回错误 <code>{code}</code>"), message)
         }
@@ -124,7 +123,7 @@ fn describe_error(error: &OtMonError) -> String {
             escape_html(endpoint),
             escape_html(message)
         ),
-        OtMonError::SrunRequest(source) => describe_http_failure("srun-auto-dial ", source),
+        OtMonError::SrunRequest(source) => format!("srun-auto-dial {}", http_failure(source)),
         OtMonError::SrunProtocol(message) => {
             format!("srun-auto-dial 响应异常: {}", escape_html(message))
         }
@@ -147,6 +146,16 @@ fn with_detail(summary: String, detail: &str) -> String {
 
 fn describe_srun_rejection(error: &SrunApiError) -> String {
     let code = escape_html(&error.code);
+    if error.code == "unauthorized" {
+        return format!(
+            "srun-auto-dial 认证失败，请检查 <code>srun.api_key</code> (<code>{code}</code>)"
+        );
+    }
+    if error.code == "validation_failed" && error.field.as_deref() == Some("userinfo_path") {
+        return format!(
+            "srun-auto-dial 拒绝了 <code>userinfo_path</code>，请填写已登记的凭据池 ID (<code>{code}</code>)"
+        );
+    }
     if error.requires_manual_intervention() {
         // srun-auto-dial could not clean up a temporary interface and asks
         // not to be retried automatically.
@@ -163,50 +172,6 @@ fn describe_srun_rejection(error: &SrunApiError) -> String {
         text.push_str(&format!(" (字段 <code>{}</code>)", escape_html(field)));
     }
     text
-}
-
-/// `subject` names the peer so it reads naturally before Chinese text:
-/// "设备" or "srun-auto-dial ".
-fn describe_http_failure(subject: &str, error: &reqwest::Error) -> String {
-    if error.is_connect() {
-        return match connect_failure_cause(error) {
-            Some(cause) => format!("{subject}连接失败 ({cause})"),
-            None => format!("{subject}连接失败"),
-        };
-    }
-    if error.is_timeout() {
-        return format!("{subject}请求超时");
-    }
-    if let Some(status) = error.status() {
-        return format!("{subject}返回 HTTP {}", status.as_u16());
-    }
-    if error.is_decode() {
-        return format!("{subject}响应格式无法解析");
-    }
-    format!("{subject}请求失败")
-}
-
-/// The OS-level reason a connection attempt failed, when one was reported.
-fn connect_failure_cause(error: &reqwest::Error) -> Option<&'static str> {
-    if error.is_timeout() {
-        return Some("连接超时");
-    }
-
-    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(current) = source {
-        if let Some(io_error) = current.downcast_ref::<std::io::Error>() {
-            return match io_error.kind() {
-                ErrorKind::ConnectionRefused => Some("连接被拒绝"),
-                ErrorKind::TimedOut => Some("连接超时"),
-                ErrorKind::HostUnreachable => Some("主机不可达"),
-                ErrorKind::NetworkUnreachable => Some("网络不可达"),
-                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => Some("连接被重置"),
-                _ => None,
-            };
-        }
-        source = current.source();
-    }
-    None
 }
 
 /// Render a duration as `5s` / `2m30s` / `1h5m` / `1d2h` etc.
@@ -903,6 +868,58 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(describe_error(&device_api(decode)), "设备响应格式无法解析");
+    }
+
+    #[test]
+    fn srun_rejections_identify_the_setting_to_fix() {
+        let auth = describe_error(&srun_rejected(
+            "unauthorized",
+            "A valid API key is required.",
+            None,
+        ));
+        assert!(
+            auth.contains("srun.api_key") && auth.contains("unauthorized"),
+            "{auth}"
+        );
+        let pool = describe_error(&srun_rejected(
+            "validation_failed",
+            "userinfo_path must be a registered pool ID.",
+            Some("userinfo_path"),
+        ));
+        assert!(
+            pool.contains("userinfo_path")
+                && pool.contains("凭据池")
+                && pool.contains("validation_failed"),
+            "{pool}"
+        );
+    }
+
+    #[tokio::test]
+    async fn srun_disconnect_before_response_is_identifiable_in_logs_and_telegram() {
+        use tokio::io::AsyncReadExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/login/random", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+        });
+        let source = reqwest::Client::new()
+            .post(url)
+            .header("X-API-Key", "test-secret")
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .unwrap_err();
+        peer.await.unwrap();
+        let error = OtMonError::SrunRequest(source);
+        for text in [describe_error(&error), error.to_string()] {
+            assert!(
+                text.contains("未收到 HTTP 响应") || text.contains("连接被重置"),
+                "{text}"
+            );
+            assert!(!text.contains("test-secret"));
+        }
     }
 
     #[test]

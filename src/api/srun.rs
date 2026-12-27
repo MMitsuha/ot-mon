@@ -3,7 +3,8 @@ use crate::api::types::{
 };
 use crate::config::SrunConfig;
 use crate::error::{OtMonError, Result};
-use reqwest::Client;
+use anyhow::{Context, ensure};
+use reqwest::{Certificate, Client, redirect};
 use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -23,18 +24,33 @@ pub struct SrunClient {
 }
 
 impl SrunClient {
-    pub fn new(config: &SrunConfig) -> Self {
-        Self {
-            client: Client::builder()
-                .connect_timeout(Duration::from_secs(10))
+    pub fn new(config: &SrunConfig) -> anyhow::Result<Self> {
+        // Never forward the API key or replay a login at a redirect target.
+        let mut builder = Client::builder()
+            .redirect(redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10));
+        if let Some(pem) = &config.ca_pem {
+            ensure!(
+                !pem.contains("PRIVATE KEY-----"),
+                "srun.ca_pem 只能包含公开证书"
+            );
+            let certs =
+                Certificate::from_pem_bundle(pem.as_bytes()).context("srun.ca_pem 证书格式无效")?;
+            ensure!(!certs.is_empty(), "srun.ca_pem 未包含 PEM 证书");
+            for cert in certs {
+                builder = builder.add_root_certificate(cert);
+            }
+        }
+        Ok(Self {
+            client: builder
                 .build()
-                .expect("创建 HTTP 客户端失败"),
+                .context("创建 srun-auto-dial 客户端失败，请检查 srun.ca_pem")?,
             login_url: format!("{}{RANDOM_LOGIN_PATH}", config.url.trim_end_matches('/')),
             parent_interface: config.parent_interface.clone(),
             api_key: config.api_key.clone(),
             operation_lock: Mutex::new(()),
             relogin_workflow_lock: Mutex::new(()),
-        }
+        })
     }
 
     /// Serialize the complete read/login/upload workflow. The upstream lock
@@ -113,8 +129,21 @@ impl SrunClient {
         }
         let response = request.send().await.map_err(OtMonError::SrunRequest)?;
         let status = response.status();
+        if status.is_redirection() {
+            return Err(OtMonError::SrunProtocol(format!(
+                "{RANDOM_LOGIN_PATH} 返回 HTTP {status} 重定向，请将 srun.url 指向后端根地址"
+            )));
+        }
         let envelope: SrunApiResponse<SrunRandomLoginBatchResult> =
-            response.json().await.map_err(OtMonError::SrunRequest)?;
+            response.json().await.map_err(|error| {
+                if !status.is_success() && error.is_decode() {
+                    OtMonError::SrunProtocol(format!(
+                        "{RANDOM_LOGIN_PATH} 返回 HTTP {status}，错误响应格式无法解析"
+                    ))
+                } else {
+                    OtMonError::SrunRequest(error)
+                }
+            })?;
 
         if status.is_success() != envelope.success {
             return Err(OtMonError::SrunProtocol(format!(
@@ -250,7 +279,9 @@ mod tests {
             url: url.to_string(),
             parent_interface: "eth0".to_string(),
             api_key: api_key.map(str::to_string),
+            ca_pem: None,
         })
+        .unwrap()
     }
 
     fn successful_batch(macs: &[String]) -> String {
@@ -328,7 +359,7 @@ mod tests {
         let client = client(&server.url, Some("test-secret"));
 
         let macs = client
-            .login_random_until_success(1, 0, Some("/etc/srun/line-a.json"))
+            .login_random_until_success(1, 0, Some("line-a.json"))
             .await
             .unwrap();
         assert_eq!(macs, ["02:11:22:33:44:55"]);
@@ -340,7 +371,7 @@ mod tests {
         let body = request.json();
         assert_eq!(body["parent_interface"], "eth0");
         assert_eq!(body["count"], 1);
-        assert_eq!(body["userinfo_path"], "/etc/srun/line-a.json");
+        assert_eq!(body["userinfo_path"], "line-a.json");
     }
 
     #[tokio::test]
@@ -358,6 +389,34 @@ mod tests {
         let request = server.requests().remove(0);
         assert_eq!(request.header("x-api-key"), None);
         assert!(request.json().get("userinfo_path").is_none());
+    }
+
+    #[tokio::test]
+    async fn refuses_to_redirect_authenticated_login() {
+        let server = TestServer::sequence(vec![
+            ("307 Temporary Redirect\r\nLocation: /other", String::new()),
+            ok(successful_batch(&["02:11:22:33:44:55".to_string()])),
+        ])
+        .await;
+        let error = client(&server.url, Some("test-secret"))
+            .login_random_until_success(1, 3, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("307"));
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn preserves_http_status_when_proxy_returns_non_json() {
+        let server =
+            TestServer::sequence(vec![("502 Bad Gateway", "<html>bad gateway</html>".into())])
+                .await;
+        let error = client(&server.url, Some("test-secret"))
+            .login_random_until_success(1, 3, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("502"), "{error}");
+        assert_eq!(server.requests().len(), 1);
     }
 
     #[tokio::test]
@@ -501,6 +560,28 @@ mod tests {
             .map(|request| request.json()["count"].as_u64().unwrap())
             .collect();
         assert_eq!(counts, [100, 1]);
+    }
+
+    #[test]
+    fn refuses_invalid_or_empty_trust_material_before_login() {
+        for pem in [
+            "",
+            "not a certificate",
+            "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----",
+            "-----BEGIN PRIVATE KEY-----\ninvalid\n-----END PRIVATE KEY-----",
+        ] {
+            let config = SrunConfig {
+                url: "https://example.test:8443".into(),
+                parent_interface: "eth0".into(),
+                api_key: Some("test-secret".into()),
+                ca_pem: Some(pem.into()),
+            };
+            let Err(error) = SrunClient::new(&config) else {
+                panic!("invalid srun.ca_pem was accepted");
+            };
+            assert!(error.to_string().contains("srun.ca_pem"));
+            assert!(!format!("{error:#}").contains("test-secret"));
+        }
     }
 
     #[test]

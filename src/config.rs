@@ -92,9 +92,12 @@ impl Default for ProbeConfig {
 pub struct SrunConfig {
     pub url: String,
     pub parent_interface: String,
-    /// srun-auto-dial 启用 `server.api_key` 时使用；省略则不发送认证头。
+    /// 对应 srun-auto-dial 的 server.api_key。保留旧版无认证服务的兼容性。
     #[serde(default)]
     pub api_key: Option<String>,
+    /// 仅供拨号服务 HTTPS 客户端信任的额外 PEM 证书。
+    #[serde(default)]
+    pub ca_pem: Option<String>,
 }
 
 /// The daemon's MongoDB connection. Not part of `config.toml`: the Compose
@@ -163,9 +166,7 @@ pub struct DeviceConfig {
     /// Web 和 Telegram 只把它显示为已禁用。优先于 `dry`。
     #[serde(default)]
     pub disable: bool,
-    /// 该设备拨号时让 srun-auto-dial 读取的用户凭据 JSON 文件路径
-    /// (例如电信线路用 `userinfo-dxdb.json`、联通用 `userinfo-ltdb.json`)。
-    /// 省略时 srun-auto-dial 回落到自身配置或 `userinfo.json`。
+    /// srun-auto-dial 已登记的凭据池 ID。省略时选择默认池 userinfo.json。
     #[serde(default)]
     pub userinfo_path: Option<String>,
 }
@@ -292,6 +293,10 @@ impl SrunConfig {
             url.path() == "/" && url.query().is_none() && url.fragment().is_none(),
             "srun.url 只能包含服务根地址，不能包含路径、查询参数或片段"
         );
+        ensure!(
+            self.ca_pem.is_none() || url.scheme() == "https",
+            "配置 srun.ca_pem 时 srun.url 必须使用 https"
+        );
 
         let interface = &self.parent_interface;
         ensure!(
@@ -299,9 +304,10 @@ impl SrunConfig {
             "srun.parent_interface 不是有效的 Linux 接口名"
         );
         if let Some(api_key) = self.api_key.as_deref() {
-            ensure!(!api_key.trim().is_empty(), "srun.api_key 配置后不能为空");
-            reqwest::header::HeaderValue::from_str(api_key)
-                .context("srun.api_key 包含不能用于 HTTP 请求头的字符")?;
+            ensure!(
+                !api_key.is_empty() && api_key.bytes().all(|b| b.is_ascii_graphic()),
+                "srun.api_key 必须是非空、无空格的可见 ASCII 字符串"
+            );
         }
         Ok(())
     }
@@ -311,13 +317,15 @@ fn validate_devices(devices: &[DeviceConfig]) -> Result<()> {
     let mut device_names = HashSet::with_capacity(devices.len());
     let mut device_ips = HashSet::with_capacity(devices.len());
     for (index, device) in devices.iter().enumerate() {
-        ensure!(
-            device
-                .userinfo_path
-                .as_deref()
-                .is_none_or(|path| !path.trim().is_empty()),
-            "devices[].userinfo_path 配置后不能为空"
-        );
+        if let Some(id) = device.userinfo_path.as_deref() {
+            ensure!(
+                !matches!(id, "" | "." | "..")
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+                "devices[{index}].userinfo_path 请填写已登记的凭据池 ID，只允许英文字母、数字、点、下划线和短横线，不能是 . 或 .."
+            );
+        }
         ensure!(
             !is_blank_or_padded(&device.name),
             "devices[{index}].name 不能为空或包含首尾空白"
@@ -598,19 +606,55 @@ mod tests {
             |c| c.srun.parent_interface = " eth0".to_string(),
             "parent_interface",
         );
-        assert_invalid(|c| c.srun.api_key = Some("   ".to_string()), "api_key");
-        assert_invalid(
-            |c| c.srun.api_key = Some("invalid\nkey".to_string()),
-            "api_key",
-        );
+        for key in [
+            "",
+            "   ",
+            "invalid\nkey",
+            "two words",
+            " key",
+            "key ",
+            "密钥",
+        ] {
+            assert_invalid(|c| c.srun.api_key = Some(key.to_string()), "api_key");
+        }
     }
 
     #[test]
-    fn config_rejects_blank_device_userinfo_path() {
-        assert_invalid(
-            |c| c.devices[0].userinfo_path = Some(" ".to_string()),
-            "userinfo_path",
-        );
+    fn srun_rejects_private_trust_over_plain_http() {
+        let config: SrunConfig = toml::from_str(
+            r#"
+                url = "http://example.test:8080"
+                parent_interface = "eth0"
+                ca_pem = "certificate"
+            "#,
+        )
+        .unwrap();
+        assert!(config.validate().unwrap_err().to_string().contains("https"));
+    }
+
+    #[test]
+    fn userinfo_path_selects_a_pool_id_without_directory_components() {
+        for id in [
+            "",
+            " ",
+            ".",
+            "..",
+            "dir/pool",
+            "/etc/srun/line.json",
+            "a\\b",
+            "a b",
+            "中文",
+        ] {
+            assert_invalid(
+                |c| c.devices[0].userinfo_path = Some(id.to_string()),
+                "userinfo_path",
+            );
+        }
+        for id in ["userinfo.json", "userinfo-ltdb.json", "Line_A.2"] {
+            let mut config = valid_config();
+            config.devices[0].userinfo_path = Some(id.to_string());
+            config.validate().unwrap();
+        }
     }
 
     #[test]

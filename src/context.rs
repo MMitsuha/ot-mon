@@ -19,15 +19,15 @@ pub struct AppContext {
 }
 
 impl AppContext {
-    pub fn new(config: Config, mongo: MongoStore) -> Self {
+    pub fn new(config: Config, mongo: MongoStore) -> anyhow::Result<Self> {
         let outbound_probe = Arc::new(OutboundProbe::new(config.monitor.probe.clone()));
-        Self {
+        Ok(Self {
             device_client: DeviceClient::new(),
-            srun: SrunClient::new(&config.srun),
+            srun: SrunClient::new(&config.srun)?,
             mongo,
             relogin_cooldown: ReloginCooldown::new(CooldownPolicy::from_config(&config.monitor)),
             outbound_probe,
             config,
-        }
+        })
     }
 }

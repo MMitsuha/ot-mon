@@ -772,7 +772,7 @@ mod workflow_tests {
     fn device(dry: bool) -> DeviceConfig {
         DeviceConfig {
             dry,
-            userinfo_path: Some("/etc/srun/line.json".to_string()),
+            userinfo_path: Some("line.json".to_string()),
             ..test_device("test-device", "127.0.0.1")
         }
     }
@@ -888,7 +888,8 @@ mod workflow_tests {
         let logins = srun_api.requests_to(RANDOM_LOGIN_PATH);
         assert_eq!(logins.len(), 1);
         assert_eq!(logins[0].json()["count"], 1);
-        assert_eq!(logins[0].json()["userinfo_path"], "/etc/srun/line.json");
+        assert_eq!(logins[0].header("x-api-key"), Some("test-secret"));
+        assert_eq!(logins[0].json()["userinfo_path"], "line.json");
         assert_eq!(device_api.requests_to(SET_CONFIG_PATH).len(), 1);
     }
 

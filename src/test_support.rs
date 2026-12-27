@@ -252,7 +252,8 @@ pub async fn app_context(
         srun: SrunConfig {
             url: srun_api.url.clone(),
             parent_interface: "eth0".to_string(),
-            api_key: None,
+            api_key: Some("test-secret".to_string()),
+            ca_pem: None,
         },
         telegram: TelegramConfig {
             bot_token: "test-token".to_string(),
@@ -267,7 +268,7 @@ pub async fn app_context(
     let mongo = MongoStore::connect(&mongo_config).await.unwrap();
     AppContext {
         device_client: DeviceClient::with_port(device_api.port),
-        ..AppContext::new(config, mongo)
+        ..AppContext::new(config, mongo).unwrap()
     }
 }
 
