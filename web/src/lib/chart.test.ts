@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { buildChart, locate, niceMax, type SeriesSpec } from "@/lib/chart";
+import {
+  buildChart,
+  cursorAtTime,
+  cursorTime,
+  locate,
+  niceMax,
+  type SeriesSpec,
+} from "@/lib/chart";
+import { DASHBOARD_TIME_RANGES } from "@/lib/time-range";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -156,6 +164,34 @@ describe("buildChart", () => {
     expect(silent.averages).toEqual([]);
   });
 
+  test("uses range averages for both the reference and the scale", () => {
+    const model = chart(
+      series(1, 1, () => 5),
+      1,
+      {
+        series: [
+          { ...SERIES[0], average: 10 },
+          { ...SERIES[1], average: 0 },
+        ],
+      },
+    );
+    expect(model.series.map((series) => series.average)).toEqual([10, 0]);
+    expect(model.averages).toHaveLength(1);
+    expect(model.averages[0].label).toBe("Avg ↓ 10.0");
+    expect(model.averages[0].position).toBeCloseTo(100 - (10 / 12) * 100);
+  });
+
+  test("falls back to the sampled mean for an invalid average", () => {
+    const model = chart(
+      series(1, 1, () => 5),
+      1,
+      {
+        series: [{ ...SERIES[0], average: Number.NaN }],
+      },
+    );
+    expect(model.series[0].average).toBe(5);
+  });
+
   test("keeps each color's label on its own side whatever the series order", () => {
     const reversed = chart(
       series(1, 1, () => 5),
@@ -253,6 +289,26 @@ describe("buildChart", () => {
     expect(model.samples[1].values).toEqual([4, null]);
     expect(model.samples[1].y[1]).toBeNull();
   });
+
+  for (const { hours, intervalMinutes, label } of DASHBOARD_TIME_RANGES) {
+    test(`breaks the line and fill at a single missing bucket in ${label}`, () => {
+      const bucket = intervalMinutes * MINUTE;
+      const points = series(hours, intervalMinutes, () => 5).filter(
+        (point) => point.ts !== NOW - 3 * bucket,
+      );
+      const model = chart(points, hours);
+      expect(model.gaps).toHaveLength(1);
+      expect(model.gaps[0]).toMatchObject({
+        start: NOW - 3 * bucket,
+        end: NOW - 2 * bucket,
+      });
+      expect(model.series[0].line.match(/M/g)).toHaveLength(2);
+      expect(model.series[0].area.match(/Z/g)).toHaveLength(2);
+      const { left, width } = model.gaps[0];
+      expect(locate(model, left)).toEqual({ kind: "gap", index: 0 });
+      expect(locate(model, left + width)).toMatchObject({ kind: "sample" });
+    });
+  }
 });
 
 describe("locate", () => {
@@ -278,5 +334,39 @@ describe("locate", () => {
 
   test("finds nothing on an empty chart", () => {
     expect(locate(chart([]), 50)).toBeNull();
+  });
+});
+
+describe("shared chart cursor", () => {
+  test("projects real times across fetch offsets without borrowing another value", () => {
+    const points = series(1, 1, (index) => index);
+    const first = chart(points);
+    const second = chart(points, 1, { now: NOW + MINUTE / 2 });
+    const time = cursorTime(first, 50);
+    expect(time).toBe(NOW - 30 * MINUTE);
+    const other = cursorAtTime(second, time!);
+    expect(other?.x).toBeCloseTo(50 - 50 / 60);
+    expect(other?.sample?.values[0]).toBe(29);
+    expect(cursorAtTime(second, time! + 1)?.sample).toBeNull();
+  });
+
+  test("keeps gap buckets selectable without inventing readings", () => {
+    const points = series(1, 1, () => 7);
+    const sparse = chart(points.filter((p) => p.ts !== NOW - 30 * MINUTE));
+    const time = cursorTime(sparse, 50.7);
+    expect(time).toBe(NOW - 30 * MINUTE);
+    expect(cursorAtTime(sparse, time!)).toMatchObject({ x: 50, sample: null });
+    expect(cursorAtTime(chart(points), time!)?.sample?.values[0]).toBe(7);
+  });
+
+  test("includes both edges of missing history and rejects out-of-range times", () => {
+    const model = chart([{ ts: NOW - 30 * MINUTE, down: 1 }]);
+    expect(locate(model, 0)).toEqual({ kind: "gap", index: 0 });
+    expect(locate(model, 100)).toEqual({ kind: "gap", index: 1 });
+    expect(cursorAtTime(model, NOW - HOUR - 1)).toBeNull();
+    expect(cursorAtTime(model, NOW + 1)).toBeNull();
+    expect(cursorAtTime(model, Number.NaN)).toBeNull();
+    expect(cursorAtTime(chart([]), NOW)).toBeNull();
+    expect(cursorTime(chart([]), 50)).toBeNull();
   });
 });

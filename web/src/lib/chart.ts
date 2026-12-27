@@ -17,6 +17,8 @@ export interface SeriesSpec<T> {
   /** Washes the area under the line. */
   fill?: boolean;
   value: (point: T) => number | null | undefined;
+  /** Range average in series units, if known independently of the buckets. */
+  average?: number;
   /** Precedes the value in the average label, e.g. "↓ ". */
   averagePrefix?: string;
 }
@@ -89,8 +91,17 @@ export interface ChartSample {
   y: (number | null)[];
 }
 
+export interface ChartMarker {
+  time: number;
+  x: number;
+  warning: boolean;
+}
+
 export interface ChartModel {
   empty: boolean;
+  start: number;
+  end: number;
+  bucketMs: number;
   series: ChartSeries[];
   yTicks: ChartTick[];
   xTicks: ChartTick[];
@@ -100,8 +111,6 @@ export interface ChartModel {
   format: (value: number) => string;
 }
 
-/** Consecutive samples further apart than this many buckets leave a gap. */
-const GAP_BUCKETS = 2.5;
 const SCALE_HEADROOM = 1.08;
 const NICE_STEPS = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
 const Y_TICK_FRACTIONS = [0.25, 0.5, 0.75, 1];
@@ -151,6 +160,14 @@ function finiteOrNull(value: number | null | undefined): number | null {
 
 const round = (value: number) => Math.round(value * 10) / 10;
 
+/** Plot position of a Unix timestamp in milliseconds. */
+export function chartX(
+  { start, end }: Pick<ChartModel, "start" | "end">,
+  time: number,
+): number {
+  return ((time - start) / (end - start)) * 100;
+}
+
 export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
   const samples = spec.points
     .map((point) => ({
@@ -160,9 +177,14 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
     .filter((sample) => Number.isFinite(sample.time))
     .sort((a, b) => a.time - b.time);
 
+  const bucketMs = getBucketMinutes(spec.hours) * 60_000;
+  const rangeStart = spec.now - spec.hours * 3_600_000;
   if (samples.length === 0) {
     return {
       empty: true,
+      start: rangeStart,
+      end: spec.now,
+      bucketMs,
       series: [],
       yTicks: [],
       xTicks: [],
@@ -173,15 +195,16 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
     };
   }
 
-  const bucketMs = getBucketMinutes(spec.hours) * 60_000;
-  const gapMs = bucketMs * GAP_BUCKETS;
   const first = samples[0].time;
   const last = samples[samples.length - 1].time;
-  const start = Math.min(spec.now - spec.hours * 3_600_000, first);
+  const start = Math.min(rangeStart, first);
   const end = Math.max(spec.now, last);
-  const x = (time: number) => ((time - start) / (end - start)) * 100;
+  const x = (time: number) => chartX({ start, end }, time);
 
-  let peak = 0;
+  let peak = Math.max(
+    0,
+    ...spec.series.map((series) => finiteOrNull(series.average) ?? 0),
+  );
   for (const sample of samples) {
     for (const value of sample.values) {
       if (value !== null && value > peak) peak = value;
@@ -226,7 +249,10 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
     samples.forEach((sample, sampleIndex) => {
       const value = sample.values[index];
       const previous = samples[sampleIndex - 1];
-      if (value === null || (previous && sample.time - previous.time > gapMs)) {
+      if (
+        value === null ||
+        (previous && sample.time - previous.time > bucketMs)
+      ) {
         flush();
       }
       if (value !== null) {
@@ -243,28 +269,33 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
       fill: seriesSpec.fill ?? false,
       line,
       area,
-      average: count > 0 ? total / count : null,
+      average:
+        count > 0 ? (finiteOrNull(seriesSpec.average) ?? total / count) : null,
     };
   });
 
   const gaps: ChartGap[] = [];
   function addGap(start: number, end: number) {
-    if (end - start > gapMs) {
+    if (end > start) {
       const left = x(start);
       gaps.push({ start, end, left, width: x(end) - left });
     }
   }
-  let previous = start;
-  for (const sample of samples) {
-    addGap(previous, sample.time);
-    previous = sample.time;
+  // The first sample can be up to a bucket from the range boundary. Each
+  // reported bucket then covers only its own interval, including lone points.
+  if (first - start > bucketMs) addGap(start, first);
+  for (let index = 1; index < samples.length; index++) {
+    addGap(samples[index - 1].time + bucketMs, samples[index].time);
   }
-  addGap(previous, end);
+  addGap(last + bucketMs, end);
 
   const formatTick = spec.formatTick ?? spec.format;
 
   return {
     empty: false,
+    start,
+    end,
+    bucketMs,
     series,
     yTicks: Y_TICK_FRACTIONS.map((fraction) => ({
       position: 100 - fraction * 100,
@@ -307,21 +338,75 @@ export type ChartFocus =
   | { kind: "sample"; index: number }
   | { kind: "gap"; index: number };
 
-/** Resolves a horizontal position, in percent of the plot, to a focus. */
-export function locate(model: ChartModel, x: number): ChartFocus | null {
-  const { samples, gaps } = model;
-  if (samples.length === 0) return null;
-
-  const gap = gaps.findIndex(({ left, width }) => x > left && x < left + width);
-  if (gap >= 0) return { kind: "gap", index: gap };
-
+function nearestSample(samples: readonly ChartSample[], time: number): number {
   let low = 0;
   let high = samples.length - 1;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (samples[middle].x < x) low = middle + 1;
+    if (samples[middle].time < time) low = middle + 1;
     else high = middle;
   }
-  if (low > 0 && x - samples[low - 1].x < samples[low].x - x) low -= 1;
-  return { kind: "sample", index: low };
+  if (low > 0 && time - samples[low - 1].time < samples[low].time - time) {
+    low -= 1;
+  }
+  return low;
+}
+
+function timeAtX({ start, end }: ChartModel, x: number): number {
+  const fraction = Math.max(0, Math.min(x, 100)) / 100;
+  return start + Math.round(fraction * (end - start));
+}
+
+/** Resolves a horizontal position, in percent of the plot, to a focus. */
+export function locate(model: ChartModel, x: number): ChartFocus | null {
+  if (model.empty || !Number.isFinite(x)) return null;
+  const time = timeAtX(model, x);
+  const index = nearestSample(model.samples, time);
+  if (model.samples[index].time !== time) {
+    const gap = model.gaps.findIndex(
+      ({ start, end }) => time >= start && time <= end,
+    );
+    if (gap >= 0) return { kind: "gap", index: gap };
+  }
+  return { kind: "sample", index };
+}
+
+/** A gap still has a real bucket time that other charts may have sampled. */
+export function cursorTime(model: ChartModel, x: number): number | null {
+  const focus = locate(model, x);
+  if (!focus) return null;
+  if (focus.kind === "sample") return model.samples[focus.index].time;
+  const time = timeAtX(model, x);
+  const bucket = Math.floor(time / model.bucketMs) * model.bucketMs;
+  return Math.max(model.gaps[focus.index].start, bucket);
+}
+
+/** Only an exact timestamp match can supply a reading on a different plot. */
+export function cursorAtTime(model: ChartModel, time: number) {
+  if (
+    model.empty ||
+    !Number.isFinite(time) ||
+    time < model.start ||
+    time > model.end
+  ) {
+    return null;
+  }
+  const sample = model.samples[nearestSample(model.samples, time)];
+  return {
+    time,
+    x: chartX(model, time),
+    sample: sample.time === time ? sample : null,
+  };
+}
+
+/** Markers inside a gap get a keyboard stop without adding a chart sample. */
+export function cursorStops(
+  model: ChartModel,
+  markers?: readonly ChartMarker[],
+) {
+  const times = model.samples.map((sample) => sample.time);
+  if (!markers?.length) return times;
+  const stops = new Set(times);
+  for (const marker of markers) stops.add(marker.time);
+  return [...stops].sort((a, b) => a - b);
 }

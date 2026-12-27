@@ -28,6 +28,8 @@ const HISTORY: HistoryQuery = {
   startDate: new Date("2026-07-14T06:00:00.000Z"),
 };
 
+const END = new Date("2026-07-14T12:00:00.000Z");
+
 const YESTERDAY: YesterdayQuery = {
   deviceIp: "10.0.0.1",
   start: new Date("2026-07-13T00:00:00.000Z"),
@@ -71,7 +73,7 @@ const DISK_POINT_FIELDS: Record<keyof DiskDataPoint, true> = {
   svctm: true,
   util: true,
 };
-const DISK_SERIES_FIELDS: Record<keyof PerDiskSeries, true> = {
+const DISK_SERIES_FIELDS: Record<keyof Omit<PerDiskSeries, "stats">, true> = {
   sn: true,
   diskType: true,
   total: true,
@@ -82,6 +84,7 @@ const DEVICE_FIELDS: Record<keyof DeviceInfo, true> = {
   device_name: true,
   dry: true,
   disable: true,
+  lastSample: true,
 };
 const RELOGIN_EVENT_FIELDS: Record<keyof ReloginEvent, true> = {
   id: true,
@@ -123,7 +126,7 @@ describe("history pipelines", () => {
     expect(build(HISTORY)[0]).toEqual({
       $match: {
         device_ip: HISTORY.deviceIp,
-        timestamp: { $gte: HISTORY.startDate },
+        timestamp: { $gte: HISTORY.startDate, $lt: END },
       },
     });
   });
@@ -190,6 +193,7 @@ describe("fleet pipelines", () => {
     ...YESTERDAY,
     deviceIp: ALL_DEVICES,
   };
+  const seed = { $lt: ["$timestamp", HISTORY.startDate] };
   const bucket = {
     $dateTrunc: { date: "$timestamp", unit: "minute", binSize: 2 },
   };
@@ -203,6 +207,7 @@ describe("fleet pipelines", () => {
         $match: {
           timestamp: {
             $gte: new Date(HISTORY.startDate.getTime() - FLEET_LOOKBACK_MS),
+            $lt: END,
           },
         },
       });
@@ -221,7 +226,7 @@ describe("fleet pipelines", () => {
     expect(reloginEventsPipeline(FLEET_HISTORY)[0]).toEqual({
       $match: {
         device_ip: { $gt: "" },
-        timestamp: { $gte: FLEET_HISTORY.startDate },
+        timestamp: { $gte: FLEET_HISTORY.startDate, $lt: END },
       },
     });
   });
@@ -229,7 +234,7 @@ describe("fleet pipelines", () => {
   test("sums speed and line counts over each device's own bucket value", () => {
     const pipeline = speedPipeline(FLEET_HISTORY);
     const [perDevice, , fleetGroup] = stages(pipeline, "$group");
-    expect(perDevice._id).toEqual({ bucket, device: "$device_ip" });
+    expect(perDevice._id).toEqual({ bucket, device: "$device_ip", seed });
     expect(perDevice.down).toEqual({ $avg: "$totalDown" });
     expect(fleetGroup).toEqual({
       _id: "$_id.bucket",
@@ -246,7 +251,7 @@ describe("fleet pipelines", () => {
   test("sums every hardware field across devices", () => {
     const pipeline = hardwarePipeline(FLEET_HISTORY);
     const [perDevice, , fleetGroup] = stages(pipeline, "$group");
-    expect(perDevice._id).toEqual({ bucket, device: "$device_ip" });
+    expect(perDevice._id).toEqual({ bucket, device: "$device_ip", seed });
     expect(fleetGroup).toEqual({
       _id: "$_id.bucket",
       reported: { $max: "$reported" },
@@ -271,6 +276,7 @@ describe("fleet pipelines", () => {
     const [perDisk, , fleetGroup] = stages(pipeline, "$group");
     expect(perDisk._id).toEqual({
       bucket,
+      seed,
       device: "$device_ip",
       sn: "$_diskSn",
     });
@@ -336,13 +342,19 @@ describe("fleet pipelines", () => {
       expect(pipeline[unwindAt]).toEqual({
         $unwind: { path: "$_covers", includeArrayIndex: "_stepsBack" },
       });
-      expect(pipeline[unwindAt + 1]).toEqual({ $sort: { _stepsBack: 1 } });
+      expect(pipeline[unwindAt + 1]).toEqual({
+        $sort: { _stepsBack: 1, "_id.seed": 1 },
+      });
       expect(pipeline[unwindAt + 2]).toEqual({
         $group: {
-          _id: { $mergeObjects: ["$_id", { bucket: "$_covers" }] },
-          reported: { $max: { $eq: ["$_stepsBack", 0] } },
-          down: { $first: "$down" },
-          up: { $first: "$up" },
+          _id: { $mergeObjects: ["$_id", { bucket: "$_covers", seed: false }] },
+          reported: {
+            $max: {
+              $and: [{ $eq: ["$_stepsBack", 0] }, { $not: ["$_id.seed"] }],
+            },
+          },
+          down: { $first: { $cond: ["$_id.seed", "$latest.down", "$down"] } },
+          up: { $first: { $cond: ["$_id.seed", "$latest.up", "$up"] } },
           connectedLine: { $first: "$connectedLine" },
           totalLine: { $first: "$totalLine" },
         },
@@ -384,7 +396,7 @@ describe("fleet pipelines", () => {
     );
     expect(match).toEqual({
       device_ip: { $in: ["10.0.0.1"] },
-      timestamp: { $gte: FLEET_HISTORY.startDate },
+      timestamp: { $gte: FLEET_HISTORY.startDate, $lt: END },
     });
   });
 });
@@ -435,6 +447,7 @@ describe("devicesPipeline", () => {
     expect(pipeline[unionAt + 2]).toEqual({
       $group: {
         _id: "$_id",
+        lastSample: { $max: "$lastSample" },
         device_name: { $first: "$device_name" },
         dry: { $first: "$dry" },
         disable: { $first: "$disable" },

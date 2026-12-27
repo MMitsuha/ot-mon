@@ -1,3 +1,6 @@
+/** Maximum age for including an earlier reading in a fleet sample. */
+export const FLEET_LOOKBACK_MS = 5 * 60_000;
+
 /** Convert device-provided telemetry without letting one malformed value fail an aggregation. */
 export function toDoubleOrZero(input: unknown) {
   return {
@@ -7,6 +10,13 @@ export function toDoubleOrZero(input: unknown) {
       onError: 0,
       onNull: 0,
     },
+  } as const;
+}
+
+/** A missing sensor reading must not count as a real zero in statistics. */
+export function toDoubleOrNull(input: unknown) {
+  return {
+    $convert: { input, to: "double", onError: null, onNull: null },
   } as const;
 }
 

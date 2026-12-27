@@ -4,22 +4,28 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
+  useMemo,
   useState,
 } from "react";
 import {
   type ChartAverage,
+  type ChartMarker,
   type ChartModel,
-  locate,
+  cursorAtTime,
+  cursorStops,
+  cursorTime,
   type SeriesTone,
   VIEW_HEIGHT,
   VIEW_WIDTH,
 } from "@/lib/chart";
 import { formatClock, formatDateTime, formatMonthDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useChartCursor } from "./ChartCursor";
 import { SERIES_SWATCH_CLASS } from "./Legend";
 
 /** About the tooltip's width; it flips sides to stay inside the plot. */
-const TOOLTIP_WIDTH = 190;
+const TOOLTIP_WIDTH = 208;
 const TOOLTIP_OFFSET = 12;
 
 const TONE_STYLE = {
@@ -62,61 +68,44 @@ interface TimeChartProps {
   loading?: boolean;
   /** The model still shows the previous selection while this one loads. */
   dimmed?: boolean;
+  showAverages?: boolean;
+  markers?: readonly ChartMarker[];
+  details?: (time: number) => readonly { label: string; value: string }[];
 }
 
-/** Where the reader is looking: under the pointer, or a sample picked by key. */
-type Hover =
-  | { by: "pointer"; x: number; width: number }
-  | { by: "keyboard"; time: number; width: number };
-
-interface Readout {
-  x: number;
-  /** Plot width in pixels, for placing the tooltip. */
+interface Hover {
+  by: "pointer" | "keyboard";
   width: number;
-  time: string;
-  rows: { label: string; tone: SeriesTone; value: string; y: number | null }[];
 }
 
-function readout(model: ChartModel, hover: Hover | null): Readout | null {
-  if (!hover || model.empty) return null;
-
-  const focus =
-    hover.by === "pointer"
-      ? locate(model, hover.x)
-      : {
-          kind: "sample" as const,
-          index: model.samples.findIndex(
-            (sample) => sample.time === hover.time,
-          ),
-        };
-  if (!focus || focus.index < 0) return null;
-
-  const pointerX =
-    hover.by === "pointer" ? Math.min(Math.max(hover.x, 0), 100) : 0;
-  const sample = focus.kind === "sample" ? model.samples[focus.index] : null;
-  let time: string;
-  if (sample) {
-    time = formatDateTime(sample.time);
-  } else {
-    const { start, end } = model.gaps[focus.index];
+function readout(
+  model: ChartModel,
+  { time, sample }: NonNullable<ReturnType<typeof cursorAtTime>>,
+  details: TimeChartProps["details"],
+) {
+  let heading = formatDateTime(time);
+  // Speed details, including relogins during an outage, refer to one bucket.
+  const gap =
+    !sample &&
+    !details &&
+    model.gaps.find(({ start, end }) => time >= start && time <= end);
+  if (gap) {
+    const { start, end } = gap;
     const sameDay = formatMonthDay(start) === formatMonthDay(end);
-    time = `${formatDateTime(start)} – ${sameDay ? formatClock(end) : formatDateTime(end)}`;
+    heading = `${formatDateTime(start)} – ${sameDay ? formatClock(end) : formatDateTime(end)}`;
   }
 
-  return {
-    x: sample?.x ?? pointerX,
-    width: hover.width,
-    time,
-    rows: model.series.map(({ label, tone }, index) => {
+  const rows: { label: string; tone?: SeriesTone; value: string }[] =
+    model.series.map(({ label, tone }, index) => {
       const value = sample?.values[index];
       return {
         label,
         tone,
         value: value == null ? "No sample" : model.format(value),
-        y: sample?.y[index] ?? null,
       };
-    }),
-  };
+    });
+  if (details) rows.push(...details(time));
+  return { heading, rows };
 }
 
 function tooltipPlacement(x: number, width: number): CSSProperties {
@@ -131,51 +120,71 @@ function tooltipPlacement(x: number, width: number): CSSProperties {
   return pointer < width / 2 ? { right: 0 } : { left: 0 };
 }
 
-function describe(title: string, model: ChartModel): string {
+function describe(
+  title: string,
+  model: ChartModel,
+  hasMarkers: boolean,
+): string {
   if (model.empty) return `${title}: no samples in this range`;
   const averages = model.series.flatMap(({ average, label }) =>
     average === null ? [] : [`${label} ${model.format(average)}`],
   );
   return `${title}: ${model.samples.length} samples${
     averages.length ? `, averaging ${averages.join(", ")}` : ""
-  }. Use the arrow keys to read individual samples.`;
+  }. Use the arrow keys to read individual samples${hasMarkers ? " and markers" : ""}.`;
 }
 
-export default function TimeChart({
+/** Only this layer consumes cursor updates. The SVG and axes stay static. */
+function InteractivePlot({
   model,
-  title,
   height,
-  loading = false,
-  dimmed = false,
-}: TimeChartProps) {
-  const [hover, setHover] = useState<Hover | null>(null);
-  const active = readout(model, hover);
-  const fill = height === undefined;
+  dimmed,
+  markers,
+  details,
+  label,
+  children,
+}: Pick<
+  TimeChartProps,
+  "model" | "height" | "dimmed" | "markers" | "details"
+> & {
+  label: string;
+  children: ReactNode;
+}) {
+  const { time, setTime, local } = useChartCursor();
+  const [hover, setHover] = useState<Hover>({ by: "pointer", width: 0 });
+  const stops = useMemo(() => cursorStops(model, markers), [model, markers]);
+  const active = !dimmed && time !== null ? cursorAtTime(model, time) : null;
+  const reading = active
+    ? readout(model, active, local ? details : undefined)
+    : null;
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (model.empty) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width === 0) return;
-    setHover({
-      by: "pointer",
-      x: ((event.clientX - rect.left) / rect.width) * 100,
-      width: rect.width,
-    });
+    if (model.empty || dimmed) return;
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    if (width === 0) return;
+    // A marker can be wider than its bucket on longer ranges.
+    const marker =
+      event.target instanceof HTMLElement && event.target.dataset.chartTime;
+    const next = marker
+      ? Number(marker)
+      : cursorTime(model, ((event.clientX - left) / width) * 100);
+    if (hover.by !== "pointer" || hover.width !== width) {
+      setHover({ by: "pointer", width });
+    }
+    if (!local || next !== time) setTime(next);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const { samples } = model;
-    if (samples.length === 0) return;
-
-    const last = samples.length - 1;
+    if (dimmed || stops.length === 0) return;
+    const last = stops.length - 1;
     const current =
-      hover?.by === "keyboard"
-        ? samples.findIndex((sample) => sample.time === hover.time)
+      local && hover.by === "keyboard" && time !== null
+        ? stops.indexOf(time)
         : -1;
     let index: number;
     switch (event.key) {
       case "Escape":
-        setHover(null);
+        setTime(null);
         return;
       case "Home":
         index = 0;
@@ -183,7 +192,7 @@ export default function TimeChart({
       case "End":
         index = last;
         break;
-      // The first arrow press starts from the newest sample.
+      // The first arrow press starts from the newest sample or marker.
       case "ArrowLeft":
         index = current < 0 ? last : Math.max(0, current - 1);
         break;
@@ -194,12 +203,124 @@ export default function TimeChart({
         return;
     }
     event.preventDefault();
-    setHover({
-      by: "keyboard",
-      time: samples[index].time,
-      width: event.currentTarget.clientWidth,
-    });
+    setHover({ by: "keyboard", width: event.currentTarget.clientWidth });
+    setTime(stops[index]);
   };
+
+  return (
+    <>
+      <div
+        className={cn(
+          "relative touch-pan-y border-b border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card",
+          model.empty && "border-t border-border/70",
+          model.empty || dimmed ? "cursor-default" : "cursor-crosshair",
+        )}
+        style={{ height }}
+        role="img"
+        aria-label={label}
+        tabIndex={model.empty || dimmed ? undefined : 0}
+        onPointerMove={onPointerMove}
+        onPointerDown={onPointerMove}
+        onPointerCancel={() => setTime(null)}
+        onPointerLeave={(event) => {
+          if (hover.by === "pointer" && event.pointerType !== "touch") {
+            setTime(null);
+          }
+        }}
+        onKeyDown={onKeyDown}
+        onBlur={() => setTime(null)}
+      >
+        {children}
+        {active ? (
+          <>
+            <div
+              className="pointer-events-none absolute inset-y-0 border-l border-foreground/45 animate-in fade-in-0 duration-100"
+              style={{ left: `${active.x}%` }}
+            />
+            {active.sample?.y.map((y, index) =>
+              y === null ? null : (
+                <div
+                  key={model.series[index].label}
+                  className={cn(
+                    "pointer-events-none absolute -ml-1 -mt-1 size-2 rounded-full border-2 bg-card animate-in fade-in-0 zoom-in-50 duration-150",
+                    TONE_STYLE[model.series[index].tone].border,
+                  )}
+                  style={{ left: `${active.x}%`, top: `${y}%` }}
+                />
+              ),
+            )}
+          </>
+        ) : null}
+        {reading && active && !local && (
+          <div
+            aria-hidden="true"
+            className={cn(
+              "pointer-events-none absolute top-1 flex max-w-full flex-wrap gap-x-3 rounded-sm bg-card/95 px-1.5 py-1 font-mono text-[11px] tabular-nums",
+              active.x > 50 ? "left-1" : "right-1",
+            )}
+          >
+            {reading.rows.map((row) => (
+              <span
+                key={row.label}
+                className={row.tone && TONE_STYLE[row.tone].label}
+              >
+                {row.label} {row.value}
+              </span>
+            ))}
+          </div>
+        )}
+        {reading && active && local ? (
+          <div
+            className="pointer-events-none absolute top-2 z-10 w-52 max-w-full rounded-md border border-border bg-popover px-2.5 py-2 font-mono text-xs tabular-nums text-popover-foreground shadow-md animate-in fade-in-0 duration-150"
+            style={tooltipPlacement(active.x, hover.width)}
+            aria-hidden="true"
+          >
+            <div className="mb-1.5 text-[10.5px] uppercase tracking-wider text-muted-foreground">
+              {reading.heading}
+            </div>
+            <div className="flex flex-col gap-1">
+              {reading.rows.map((row) => (
+                <div key={row.label} className="flex items-baseline gap-1.5">
+                  {row.tone ? (
+                    <span
+                      className={cn(
+                        "inline-block w-3.5 shrink-0 self-center",
+                        SERIES_SWATCH_CLASS[row.tone],
+                      )}
+                    />
+                  ) : null}
+                  <span className="flex-1 font-sans text-muted-foreground">
+                    {row.label}
+                  </span>
+                  <span className="text-right font-medium">{row.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </div>
+      {/* Outside the role="img" plot, whose contents are not announced. */}
+      <span className="sr-only" aria-live="polite">
+        {reading && local && hover.by === "keyboard"
+          ? `${reading.heading}: ${reading.rows.map((row) => `${row.label} ${row.value}`).join(", ")}`
+          : ""}
+      </span>
+    </>
+  );
+}
+
+export default function TimeChart({
+  model,
+  title,
+  height,
+  loading = false,
+  dimmed = false,
+  showAverages = true,
+  markers,
+  details,
+}: TimeChartProps) {
+  const fill = height === undefined;
+  const averages = showAverages ? model.averages : [];
 
   return (
     <figure
@@ -227,24 +348,13 @@ export default function TimeChart({
           ))}
         </div>
 
-        <div
-          className={cn(
-            "relative touch-pan-y border-b border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card",
-            model.empty
-              ? "cursor-default border-t border-border/70"
-              : "cursor-crosshair",
-          )}
-          style={fill ? undefined : { height }}
-          role="img"
-          aria-label={describe(title, model)}
-          tabIndex={model.empty ? undefined : 0}
-          onPointerMove={onPointerMove}
-          onPointerDown={onPointerMove}
-          onPointerLeave={() => {
-            if (hover?.by === "pointer") setHover(null);
-          }}
-          onKeyDown={onKeyDown}
-          onBlur={() => setHover(null)}
+        <InteractivePlot
+          model={model}
+          label={describe(title, model, Boolean(markers?.length))}
+          height={height}
+          dimmed={dimmed}
+          markers={markers}
+          details={details}
         >
           {model.yTicks.map((tick) => (
             <div
@@ -257,8 +367,7 @@ export default function TimeChart({
           {model.gaps.map((gap) => (
             <div
               key={gap.start}
-              className="chart-gap-pattern absolute inset-y-0 border-x border-dashed border-border"
-              title="No samples"
+              className="chart-gap-pattern pointer-events-none absolute inset-y-0 border-x border-dashed border-border"
               style={{ left: `${gap.left}%`, width: `${gap.width}%` }}
             />
           ))}
@@ -305,7 +414,7 @@ export default function TimeChart({
               )}
           </svg>
 
-          {model.averages.map((average, index) => (
+          {averages.map((average, index) => (
             <div
               key={index}
               className={cn(
@@ -327,56 +436,26 @@ export default function TimeChart({
             </div>
           ))}
 
-          {active ? (
-            <>
-              <div
-                className="pointer-events-none absolute inset-y-0 border-l border-foreground/45 animate-in fade-in-0 duration-100"
-                style={{ left: `${active.x}%` }}
+          {markers?.map((marker, index) => {
+            // Adjacent event buckets would otherwise stack their diamonds.
+            const dense =
+              marker.x - (markers[index - 1]?.x ?? -Infinity) < 1.5 ||
+              (markers[index + 1]?.x ?? Infinity) - marker.x < 1.5;
+            return (
+              <span
+                key={marker.time}
+                data-chart-time={marker.time}
+                className={cn(
+                  "absolute top-0 -translate-x-1/2 -translate-y-1/2",
+                  dense
+                    ? "h-1.5 w-px sm:w-0.5"
+                    : "size-1.5 rotate-45 ring-1 ring-card sm:size-2",
+                  marker.warning ? "bg-destructive" : "bg-series-blue",
+                )}
+                style={{ left: `${marker.x}%` }}
               />
-              {active.rows.map((row) =>
-                row.y === null ? null : (
-                  <div
-                    key={row.label}
-                    className={cn(
-                      "pointer-events-none absolute -ml-1 -mt-1 size-2 rounded-full border-2 bg-card animate-in fade-in-0 zoom-in-50 duration-150",
-                      TONE_STYLE[row.tone].border,
-                    )}
-                    style={{ left: `${active.x}%`, top: `${row.y}%` }}
-                  />
-                ),
-              )}
-              <div
-                className="pointer-events-none absolute top-2 z-10 min-w-[176px] rounded-md border border-border bg-popover px-3 py-2 font-mono text-xs tabular-nums text-popover-foreground shadow-md animate-in fade-in-0 duration-150"
-                style={tooltipPlacement(active.x, active.width)}
-                aria-hidden="true"
-              >
-                <div className="mb-1.5 whitespace-nowrap text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                  {active.time}
-                </div>
-                <div className="flex flex-col gap-1">
-                  {active.rows.map((row) => (
-                    <div
-                      key={row.label}
-                      className="flex items-center gap-2 whitespace-nowrap"
-                    >
-                      <span
-                        className={cn(
-                          "inline-block w-3.5 shrink-0",
-                          SERIES_SWATCH_CLASS[row.tone],
-                        )}
-                      />
-                      <span className="flex-1 font-sans text-muted-foreground">
-                        {row.label}
-                      </span>
-                      <span className="pl-3 font-medium text-popover-foreground">
-                        {row.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </>
-          ) : null}
+            );
+          })}
 
           {model.empty ? (
             <div
@@ -399,21 +478,14 @@ export default function TimeChart({
               )}
             </div>
           ) : null}
-        </div>
+        </InteractivePlot>
       </div>
-
-      {/* Outside the role="img" plot, whose contents are not announced. */}
-      <span className="sr-only" aria-live="polite">
-        {active && hover?.by === "keyboard"
-          ? `${active.time}: ${active.rows.map((row) => `${row.label} ${row.value}`).join(", ")}`
-          : ""}
-      </span>
 
       <div className="relative ml-[72px] h-4" aria-hidden="true">
         {model.xTicks.map((tick) => (
           <span
             key={tick.position}
-            className="absolute top-0 -translate-x-1/2 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground first:translate-x-0 last:-translate-x-full"
+            className="absolute top-0 -translate-x-1/2 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground first:translate-x-0 last:-translate-x-full max-[400px]:even:hidden"
             style={{ left: `${tick.position}%` }}
           >
             {tick.label}

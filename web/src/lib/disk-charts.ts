@@ -7,7 +7,7 @@ import {
   formatWholePercent,
 } from "@/lib/format";
 import { averageBy, usagePercent } from "@/lib/metrics";
-import type { DiskDataPoint, PerDiskSeries } from "@/lib/types";
+import type { DiskDataPoint, DiskSummary, PerDiskSeries } from "@/lib/types";
 
 export type DiskSeriesKey =
   | "read"
@@ -51,7 +51,12 @@ export interface DiskView {
   capacity: string;
   percent: number;
   /** Range averages: read/write throughput, waits, service time, utilization. */
-  metrics: readonly { label: string; value: string }[];
+  metrics: readonly {
+    label: string;
+    value: string;
+    peak?: string;
+    p95?: string;
+  }[];
   /** One chart per unit that has a shown series, in `DISK_CHARTS` order. */
   charts: readonly DiskChart[];
 }
@@ -152,6 +157,11 @@ export const DEFAULT_DISK_SERIES: ReadonlySet<DiskSeriesKey> = new Set([
   "write",
 ]);
 
+function seriesStats(key: DiskSeriesKey, stats?: DiskSummary) {
+  if (!stats || key === "space") return undefined;
+  return stats[key === "read" ? "rkbs" : key === "write" ? "wkbs" : key];
+}
+
 /**
  * One disk's charts: each unit with a shown series, plotting only the shown
  * series so that hiding one rescales the rest.
@@ -160,6 +170,7 @@ export function buildDiskCharts(
   points: readonly DiskDataPoint[],
   shown: ReadonlySet<DiskSeriesKey>,
   range: DiskRange,
+  stats?: DiskSummary,
 ): DiskChart[] {
   const { allDevices = false, ...timeRange } = range;
   return DISK_CHARTS.flatMap(({ key, title, series, ...scale }) => {
@@ -173,7 +184,10 @@ export function buildDiskCharts(
       ...timeRange,
       points,
       time: (point) => Date.parse(point.timestamp),
-      series: visible,
+      series: visible.map((item) => ({
+        ...item,
+        average: seriesStats(item.key, stats)?.average,
+      })),
     });
     return [{ key, title, model }];
   });
@@ -191,10 +205,18 @@ export function buildDiskView(
   const metrics = DISK_CHARTS.flatMap(({ key, series, format }) =>
     series
       .filter((item) => item.key !== "space")
-      .map(({ label, value }) => ({
-        label: key === "throughput" ? `${label} avg` : label,
-        value: format(averageBy(disk.data, value)),
-      })),
+      .map((item) => {
+        const stats = seriesStats(item.key, disk.stats);
+        return {
+          label: key === "throughput" ? `${item.label} avg` : item.label,
+          value:
+            stats === null
+              ? "—"
+              : format(stats?.average ?? averageBy(disk.data, item.value)),
+          ...(stats && { peak: format(stats.peak) }),
+          ...(stats && item.key === "util" && { p95: format(stats.p95) }),
+        };
+      }),
   );
   return {
     sn: disk.sn,
@@ -202,6 +224,6 @@ export function buildDiskView(
     capacity: `${formatBytes(used)} of ${formatBytes(total)}`,
     percent: usagePercent(used, total),
     metrics,
-    charts: buildDiskCharts(disk.data, shown, range),
+    charts: buildDiskCharts(disk.data, shown, range, disk.stats),
   };
 }

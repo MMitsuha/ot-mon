@@ -1,14 +1,16 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { ChartModel } from "@/lib/chart";
+import { formatBytes, formatPercent } from "@/lib/format";
+import type { HardwareSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import TimeChart from "./TimeChart";
 
 interface UsageSectionsProps {
   cpuModel: ChartModel;
   memoryModel: ChartModel;
-  /** "Now 23.1% · Avg 18.7%"; omitted before data loads. */
-  cpuNote?: string;
+  stats?: HardwareSummary | null;
+  allDevices: boolean;
   /** The newest memory reading; omitted before data loads. */
   memory?: { used: string; total: string; percent: number };
   loading: boolean;
@@ -19,7 +21,8 @@ interface UsageSectionsProps {
 export default function UsageSections({
   cpuModel,
   memoryModel,
-  cpuNote,
+  stats,
+  allDevices,
   memory,
   loading,
   dimmed,
@@ -31,9 +34,12 @@ export default function UsageSections({
       heading: "CPU Usage",
       chartTitle: "CPU usage",
       model: cpuModel,
-      summary: cpuNote ? (
+      summary: stats?.cpuUsage ? (
         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-          {cpuNote}
+          {allDevices && "Combined · "}
+          Avg {formatPercent(stats.cpuUsage.average)} · Peak{" "}
+          {formatPercent(stats.cpuUsage.peak)} · P95{" "}
+          {formatPercent(stats.cpuUsage.p95)}
         </span>
       ) : null,
     },
@@ -42,29 +48,37 @@ export default function UsageSections({
       heading: "Memory Usage",
       chartTitle: "Memory usage",
       model: memoryModel,
-      summary: memory ? (
-        <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs tabular-nums text-muted-foreground">
-          <span>
-            {memory.used} / {memory.total}
-          </span>
-          <Progress
-            className="h-1.5 w-24"
-            value={memory.percent}
-            indicatorClassName={
-              memoryHigh ? "bg-warning" : "bg-series-accent"
-            }
-            aria-label="Memory in use"
-          />
-          <span
-            className={cn(
-              "font-medium",
-              memoryHigh ? "text-warning" : "text-foreground",
+      summary:
+        memory || stats?.memUsed ? (
+          <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs tabular-nums text-muted-foreground">
+            {stats?.memUsed && (
+              <span>
+                Avg {formatBytes(stats.memUsed.average)} · Peak{" "}
+                {formatBytes(stats.memUsed.peak)}
+              </span>
             )}
-          >
-            {memory.percent.toFixed(1)}%
-          </span>
-        </div>
-      ) : null,
+            {memory && (
+              <>
+                <Progress
+                  className="h-1.5 w-16"
+                  value={memory.percent}
+                  indicatorClassName={
+                    memoryHigh ? "bg-warning" : "bg-series-accent"
+                  }
+                  aria-label={`Memory in use, ${memory.used} of ${memory.total}`}
+                />
+                <span
+                  className={cn(
+                    "font-medium",
+                    memoryHigh ? "text-warning" : "text-foreground",
+                  )}
+                >
+                  {memory.percent.toFixed(1)}%
+                </span>
+              </>
+            )}
+          </div>
+        ) : null,
     },
   ];
 

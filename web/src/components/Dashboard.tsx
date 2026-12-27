@@ -26,29 +26,30 @@ import {
 import {
   formatBytes,
   formatClock,
+  formatDateTime,
   formatPercent,
   formatSpeed,
   formatWholePercent,
 } from "@/lib/format";
 import { describeRequestError } from "@/lib/http";
-import { averageBy, usagePercent } from "@/lib/metrics";
+import { usagePercent } from "@/lib/metrics";
+import { overviewFigures, samplingStatus } from "@/lib/overview";
 import { SPEED_UNIT_SIZES } from "@/lib/speed-unit";
-import {
-  type DashboardHours,
-  getBucketMinutes,
-  rangeLabel,
-} from "@/lib/time-range";
+import { type DashboardHours, rangeLabel } from "@/lib/time-range";
 import type {
   DeviceInfo,
   HardwareDataPoint,
   SpeedDataPoint,
 } from "@/lib/types";
+import { ChartCursorProvider } from "./ChartCursor";
 import DeviceHeader from "./DeviceHeader";
 import DisksSection from "./DisksSection";
 import ErrorBanner from "./ErrorBanner";
 import EventsSection from "./EventsSection";
+import LinesSection from "./LinesSection";
+import TrafficSection from "./TrafficSection";
 import SpeedSection from "./SpeedSection";
-import StatFigures, { type StatFigure } from "./StatFigures";
+import StatFigures from "./StatFigures";
 import TopNav from "./TopNav";
 import UsageSections from "./UsageSections";
 
@@ -83,9 +84,6 @@ const MEMORY_SERIES: SeriesSpec<HardwareDataPoint>[] = [
     value: (point) => point.memUsed,
   },
 ];
-
-/** How long past its bucket the newest line status may be before it is old news. */
-const STATUS_GRACE_MS = 5 * 60_000;
 
 const timeOf = (point: { timestamp: string }) => Date.parse(point.timestamp);
 
@@ -151,37 +149,50 @@ export default function Dashboard({
   const hardware = data.hardware.snapshot;
   const disks = data.disks.snapshot;
   const events = data.events.snapshot;
-  const daily = data.yesterday.snapshot?.payload;
-  const yesterday =
-    !data.yesterday.stale && daily && daily.sampleCount > 0 ? daily : undefined;
+  const summary = speed?.payload.summary ?? undefined;
+  const hardwareStats = hardware?.payload.summary;
+  const latestHardware = hardware?.payload.current;
+  const speedPoints = speed?.payload.points ?? [];
+  const latest = summary?.latest;
+  const download = latest
+    ? formatSpeed(latest.totalDownSpeed, speedUnit)
+    : undefined;
+  const upload = latest
+    ? formatSpeed(latest.totalUpSpeed, speedUnit)
+    : undefined;
+  const figures = overviewFigures(summary, hardware?.payload, speedUnit);
 
   const speedModel = useMemo(
     () =>
       buildChart({
-        points: speed?.payload ?? [],
+        points: speed?.payload.points ?? [],
         time: timeOf,
-        series: SPEED_SERIES,
+        series: [
+          { ...SPEED_SERIES[0], average: summary?.down.average },
+          { ...SPEED_SERIES[1], average: summary?.up.average },
+        ],
         hours: speed?.query.hours ?? hours,
-        now: speed?.fetchedAt ?? 0,
+        now: speed ? Date.parse(speed.payload.asOf) : 0,
         // The samples stay in bytes/s; only the scale and the labels change.
         units: SPEED_UNIT_SIZES[speedUnit],
         format: (value) => formatSpeed(value, speedUnit),
       }),
-    [speed, hours, speedUnit],
+    [speed, hours, speedUnit, summary],
   );
 
-  const latestHardware = hardware?.payload.at(-1);
   const [cpuModel, memoryModel] = useMemo(() => {
     const common = {
-      points: hardware?.payload ?? [],
+      points: hardware?.payload.points ?? [],
       time: timeOf,
       hours: hardware?.query.hours ?? hours,
-      now: hardware?.fetchedAt ?? 0,
+      now: hardware ? Date.parse(hardware.payload.asOf) : 0,
     };
     return [
       buildChart({
         ...common,
-        series: CPU_SERIES,
+        series: [
+          { ...CPU_SERIES[0], average: hardwareStats?.cpuUsage?.average },
+        ],
         // The fleet total can exceed 100%; let the scale follow the data.
         max: allDevices ? undefined : 100,
         format: formatPercent,
@@ -189,13 +200,15 @@ export default function Dashboard({
       }),
       buildChart({
         ...common,
-        series: MEMORY_SERIES,
-        max: common.points.at(-1)?.memTotal ?? 0,
+        series: [
+          { ...MEMORY_SERIES[0], average: hardwareStats?.memUsed?.average },
+        ],
+        max: Math.max(0, ...common.points.map((point) => point.memTotal)),
         units: [1024 ** 2, 1024 ** 3],
         format: formatBytes,
       }),
     ];
-  }, [hardware, hours, allDevices]);
+  }, [hardware, hours, allDevices, hardwareStats]);
 
   const diskViews = useMemo(
     () =>
@@ -209,85 +222,44 @@ export default function Dashboard({
     [disks, diskSeries, allDevices],
   );
 
-  const speedPoints = speed?.payload ?? [];
-  const latestSpeed = speedPoints.at(-1);
-  const hardwarePoints = hardware?.payload ?? [];
-  const speedText = (bytesPerSec: number) =>
-    formatSpeed(bytesPerSec, speedUnit);
+  const memory =
+    latestHardware?.memUsed != null && latestHardware.memTotal > 0
+      ? {
+          used: formatBytes(latestHardware.memUsed),
+          total: formatBytes(latestHardware.memTotal),
+          percent: usagePercent(
+            latestHardware.memUsed,
+            latestHardware.memTotal,
+          ),
+        }
+      : undefined;
 
-  const download = latestSpeed && speedText(latestSpeed.totalDownSpeed);
-  const upload = latestSpeed && speedText(latestSpeed.totalUpSpeed);
-  const cpu = latestHardware && {
-    current: formatPercent(latestHardware.cpuUsage),
-    average: formatPercent(averageBy(hardwarePoints, (p) => p.cpuUsage)),
-  };
-  const memory = latestHardware && {
-    used: formatBytes(latestHardware.memUsed),
-    total: formatBytes(latestHardware.memTotal),
-    percent: usagePercent(latestHardware.memUsed, latestHardware.memTotal),
-  };
-
-  const figures: StatFigure[] = [
-    {
-      label: "Download",
-      value: download,
-      sub:
-        latestSpeed &&
-        `Avg ${speedText(averageBy(speedPoints, (p) => p.totalDownSpeed))}`,
-      note: yesterday && `Yesterday ${formatBytes(yesterday.downBytes)}`,
-    },
-    {
-      label: "Upload",
-      value: upload,
-      sub:
-        latestSpeed &&
-        `Avg ${speedText(averageBy(speedPoints, (p) => p.totalUpSpeed))}`,
-      note: yesterday && `Yesterday ${formatBytes(yesterday.upBytes)}`,
-    },
-    {
-      label: "Lines",
-      value: latestSpeed && String(latestSpeed.connectedLine),
-      unit: latestSpeed && `/ ${latestSpeed.totalLine}`,
-      sub: "Connected / Total",
-    },
-    {
-      label: "CPU",
-      value: cpu?.current,
-      sub: cpu && `Avg ${cpu.average}`,
-      // The fleet adds the per-device percentages; say so instead of
-      // presenting the total as a normalized fleet percentage.
-      note: allDevices ? "Total across devices" : undefined,
-    },
-    {
-      label: "Memory",
-      value: memory?.used,
-      sub:
-        latestHardware &&
-        `Avg ${formatBytes(averageBy(hardwarePoints, (p) => p.memUsed))}`,
-    },
-  ];
-
-  // Only the current device's own data may describe it; a held snapshot of
-  // the previous device stays dimmed below until this one loads. A snapshot
-  // of the previous range still does: line status does not depend on it.
   const details: string[] = [];
-  if (allDevices && devices) {
-    details.push(`${devices.length} devices`);
-  }
-  if (speed?.device === deviceIp) {
-    if (latestSpeed) {
-      const bucketMs = getBucketMinutes(speed.query.hours) * 60_000;
-      const bucketEnd = Math.min(
-        timeOf(latestSpeed) + bucketMs,
-        speed.fetchedAt,
-      );
+  if (speed && !data.speed.stale) {
+    const sampling = samplingStatus(
+      summary ?? null,
+      allDevices ? (devices ?? []) : [],
+    );
+    if (allDevices && devices) {
       details.push(
-        speed.fetchedAt - bucketEnd > STATUS_GRACE_MS
-          ? `No line status since ${formatClock(bucketEnd)}`
-          : `${latestSpeed.connectedLine} of ${latestSpeed.totalLine} lines connected`,
+        sampling.monitored
+          ? `${sampling.reporting}/${sampling.monitored} reporting`
+          : "No monitored devices",
       );
-    } else {
-      details.push("No line status in range");
+      if (sampling.missing.length) {
+        details.push(
+          `No recent sample · ${sampling.missing.map((d) => d.device_name).join(", ")}`,
+        );
+      }
+    }
+    const last = summary?.lastSample ?? device?.lastSample;
+    if (last) details.push(`Last sample ${formatDateTime(Date.parse(last))}`);
+    const coverage = allDevices ? sampling.coverage : summary?.coverage;
+    if (!summary) details.push("No samples in range");
+    else if (coverage != null)
+      details.push(`${formatPercent(coverage)} coverage`);
+    if (!allDevices && summary && !latest && !device?.disable) {
+      details.push("No samples in the last 5 min");
     }
   }
   if (data.updatedAt !== undefined) {
@@ -371,13 +343,22 @@ export default function Dashboard({
             />
 
             {deviceIp ? (
-              <>
+              <ChartCursorProvider key={deviceIp}>
                 <StatFigures
                   figures={figures}
                   dimmed={held(data.speed) || held(data.hardware)}
                 />
                 <SpeedSection
                   model={speedModel}
+                  points={speedPoints}
+                  summary={summary}
+                  markers={
+                    !data.events.error &&
+                    events?.device === speed?.device &&
+                    events?.query.hours === speed?.query.hours
+                      ? events?.payload.markers
+                      : undefined
+                  }
                   loading={data.speed.loading}
                   dimmed={held(data.speed)}
                   context={[
@@ -394,18 +375,18 @@ export default function Dashboard({
                   hours={hours}
                   onHoursChange={setHours}
                 />
+                <TrafficSection device={deviceIp} />
+                <LinesSection
+                  device={deviceIp}
+                  hours={hours}
+                  unit={speedUnit}
+                />
                 <UsageSections
                   cpuModel={cpuModel}
                   memoryModel={memoryModel}
-                  cpuNote={
-                    cpu &&
-                    `${allDevices ? "Total across devices · " : ""}Now ${cpu.current} · Avg ${cpu.average}`
-                  }
-                  memory={
-                    latestHardware && latestHardware.memTotal > 0
-                      ? memory
-                      : undefined
-                  }
+                  stats={hardwareStats}
+                  allDevices={allDevices}
+                  memory={memory}
                   loading={data.hardware.loading}
                   dimmed={held(data.hardware)}
                 />
@@ -417,6 +398,8 @@ export default function Dashboard({
                   dimmed={held(data.disks)}
                 />
                 <EventsSection
+                  device={deviceIp}
+                  hours={hours}
                   response={events?.payload}
                   view={events ? `${events.device}|${events.query.hours}` : ""}
                   rangeLabel={rangeLabel(events?.query.hours ?? hours)}
@@ -425,7 +408,7 @@ export default function Dashboard({
                   disable={disable}
                   dimmed={held(data.events)}
                 />
-              </>
+              </ChartCursorProvider>
             ) : null}
           </>
         )}

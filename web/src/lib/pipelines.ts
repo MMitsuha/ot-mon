@@ -2,6 +2,7 @@ import type { Document } from "mongodb";
 import { ALL_DEVICES } from "@/lib/all-devices";
 import type { HistoryQuery, YesterdayQuery } from "@/lib/api";
 import {
+  FLEET_LOOKBACK_MS,
   isoTimestamp,
   maxOfEntries,
   minuteBucket,
@@ -9,8 +10,10 @@ import {
   roundedPercent,
   roundOrZero,
   sumOfEntries,
+  toDoubleOrNull,
   toDoubleOrZero,
 } from "@/lib/mongo-aggregation";
+import { distributionStages, rangeEnd } from "@/lib/range-statistics";
 
 // Each sample's speed counts until the next sample, but never for longer than
 // this, so a polling gap isn't attributed to whatever speed preceded it.
@@ -26,7 +29,7 @@ const FINAL_SAMPLE_SECONDS = 60;
  * would read as a drop in the total. Five minutes is also how old the
  * dashboard lets line status get before it calls it stale.
  */
-export const FLEET_LOOKBACK_MS = 5 * 60_000;
+export { FLEET_LOOKBACK_MS };
 
 /**
  * Non-empty string IPs: `$gt` matches only its own type while staying an index
@@ -40,7 +43,7 @@ const ANY_DEVICE = { $gt: "" } as const;
  */
 function sampleMatches(
   deviceIp: string,
-  timestamp: { $gte: Date; $lt?: Date },
+  timestamp: { $gte: Date; $lt: Date },
 ): Document[] {
   if (deviceIp === ALL_DEVICES) {
     return [{ $match: { timestamp } }, { $match: { device_ip: ANY_DEVICE } }];
@@ -49,13 +52,14 @@ function sampleMatches(
 }
 
 /** Include recent fleet samples before the range to seed the first bucket. */
-function historyStages({ deviceIp, startDate }: HistoryQuery): Document[] {
+function historyStages(query: HistoryQuery): Document[] {
+  const { deviceIp, startDate } = query;
   const since =
     deviceIp === ALL_DEVICES
       ? new Date(startDate.getTime() - FLEET_LOOKBACK_MS)
       : startDate;
   return [
-    ...sampleMatches(deviceIp, { $gte: since }),
+    ...sampleMatches(deviceIp, { $gte: since, $lt: rangeEnd(query) }),
     { $sort: { timestamp: 1 } },
   ];
 }
@@ -74,19 +78,35 @@ function fleetBucketStages(
   query: HistoryQuery,
   member: Document,
   perMember: Record<string, Document>,
+  nullable: string[] = [],
 ): Document[] {
   const fields = Object.keys(perMember);
-  const each = (operator: "$first" | "$sum") =>
-    Object.fromEntries(
-      fields.map((field) => [field, { [operator]: `$${field}` }]),
-    );
   const bucketMs = query.intervalMinutes * 60_000;
+  // Keep pre-range seeds apart even when the cutoff splits a bucket. A seed
+  // may fill another device's gap, but never produces a point on its own.
+  const latest: Document = {};
+  const preferred: Document = {};
+  for (const [field, accumulator] of Object.entries(perMember)) {
+    if ("$avg" in accumulator) {
+      latest[field] = accumulator.$avg;
+      preferred[field] = {
+        $first: { $cond: ["$_id.seed", "$latest." + field, "$" + field] },
+      };
+    } else {
+      preferred[field] = { $first: "$" + field };
+    }
+  }
 
   return [
     {
       $group: {
-        _id: { bucket: minuteBucket(query.intervalMinutes), ...member },
+        _id: {
+          bucket: minuteBucket(query.intervalMinutes),
+          ...member,
+          seed: { $lt: ["$timestamp", query.startDate] },
+        },
         ...perMember,
+        latest: { $last: latest },
         lastTs: { $max: "$timestamp" },
       },
     },
@@ -117,19 +137,26 @@ function fleetBucketStages(
     },
     { $unwind: { path: "$_covers", includeArrayIndex: "_stepsBack" } },
     // A member's own bucket sorts first, then its most recent earlier one.
-    { $sort: { _stepsBack: 1 } },
+    { $sort: { _stepsBack: 1, "_id.seed": 1 } },
     {
       $group: {
-        _id: { $mergeObjects: ["$_id", { bucket: "$_covers" }] },
-        reported: { $max: { $eq: ["$_stepsBack", 0] } },
-        ...each("$first"),
+        _id: { $mergeObjects: ["$_id", { bucket: "$_covers", seed: false }] },
+        reported: {
+          $max: {
+            $and: [{ $eq: ["$_stepsBack", 0] }, { $not: ["$_id.seed"] }],
+          },
+        },
+        ...preferred,
       },
     },
     {
       $group: {
         _id: "$_id.bucket",
         reported: { $max: "$reported" },
-        ...each("$sum"),
+        ...Object.fromEntries(
+          fields.map((field) => [field, { $sum: "$" + field }]),
+        ),
+        ...presenceFlags(nullable),
       },
     },
     {
@@ -140,17 +167,44 @@ function fleetBucketStages(
         },
       },
     },
+    ...restoreNulls(nullable),
     { $sort: { _id: 1 } },
   ];
+}
+
+/** MongoDB $sum returns zero even if every reading is missing. */
+function presenceFlags(fields: string[]) {
+  return Object.fromEntries(
+    fields.map((field) => [
+      field + "Seen",
+      { $max: { $isNumber: "$" + field } },
+    ]),
+  );
+}
+
+function restoreNulls(fields: string[]): Document[] {
+  return fields.length
+    ? [
+        {
+          $set: Object.fromEntries(
+            fields.map((field) => [
+              field,
+              { $cond: ["$" + field + "Seen", "$" + field, null] },
+            ]),
+          ),
+        },
+      ]
+    : [];
 }
 
 /** Speed and hardware use the same per-device fields in both views. */
 function deviceBucketStages(
   query: HistoryQuery,
   fields: Record<string, Document>,
+  nullable: string[] = [],
 ): Document[] {
   if (query.deviceIp === ALL_DEVICES) {
-    return fleetBucketStages(query, { device: "$device_ip" }, fields);
+    return fleetBucketStages(query, { device: "$device_ip" }, fields, nullable);
   }
   return [
     { $group: { _id: minuteBucket(query.intervalMinutes), ...fields } },
@@ -194,6 +248,7 @@ export function devicesPipeline(devicesCollection: string): Document[] {
     {
       $group: {
         _id: "$device_ip",
+        lastSample: { $first: "$timestamp" },
         device_name: { $first: "$device_name" },
         dry: { $first: "$dry" },
       },
@@ -221,6 +276,7 @@ export function devicesPipeline(devicesCollection: string): Document[] {
     {
       $group: {
         _id: "$_id",
+        lastSample: { $max: "$lastSample" },
         device_name: { $first: "$device_name" },
         dry: { $first: "$dry" },
         disable: { $first: "$disable" },
@@ -230,6 +286,7 @@ export function devicesPipeline(devicesCollection: string): Document[] {
       $project: {
         _id: 0,
         device_ip: "$_id",
+        lastSample: isoTimestamp("$lastSample"),
         device_name: {
           $cond: [
             {
@@ -264,6 +321,12 @@ export function speedPipeline(query: HistoryQuery): Document[] {
   return [
     ...historyStages(query),
     ADD_LINE_SPEED_TOTALS,
+    ...speedPoints(query),
+  ];
+}
+
+function speedPoints(query: HistoryQuery): Document[] {
+  return [
     ...deviceBucketStages(query, SPEED_BUCKET_FIELDS),
     {
       $project: {
@@ -278,12 +341,69 @@ export function speedPipeline(query: HistoryQuery): Document[] {
   ];
 }
 
+/** Share the indexed scan between chart points, raw statistics and byte totals. */
+export function speedDetailsPipeline(query: HistoryQuery): Document[] {
+  const { deviceIp, startDate: start } = query;
+  const end = rangeEnd(query);
+  return [
+    ...historyStages(query),
+    {
+      $project: {
+        _id: 0,
+        timestamp: 1,
+        device_ip: 1,
+        connectedline: 1,
+        totalline: 1,
+        down: { $sum: "$multidial.downspeed" },
+        up: { $sum: "$multidial.upspeed" },
+      },
+    },
+    {
+      $facet: {
+        points: [
+          { $set: { totalDown: "$down", totalUp: "$up" } },
+          ...speedPoints(query),
+        ],
+        stats: distributionStages(query, ["down", "up"]),
+        members: [
+          { $match: { timestamp: { $gte: start, $lt: end } } },
+          ...trafficDurationStages({ deviceIp, start, end }),
+          {
+            $group: {
+              _id: "$device_ip",
+              seconds: { $sum: "$deltaSec" },
+              downBytes: { $sum: { $multiply: ["$down", "$deltaSec"] } },
+              upBytes: { $sum: { $multiply: ["$up", "$deltaSec"] } },
+              connected: { $sum: "$connectedline" },
+              total: { $sum: "$totalline" },
+              last: { $max: "$timestamp" },
+              current: {
+                $top: {
+                  sortBy: { timestamp: -1 },
+                  output: {
+                    down: "$down",
+                    up: "$up",
+                    connected: { $ifNull: ["$connectedline", 0] },
+                    total: { $ifNull: ["$totalline", 0] },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  ];
+}
+
 /** How long each sample's speed counts, for one device or every device. */
-function trafficDurationStages(query: YesterdayQuery): Document[] {
+export function trafficDurationStages(query: YesterdayQuery): Document[] {
   return [
     {
       $setWindowFields: {
-        ...(query.deviceIp === ALL_DEVICES ? { partitionBy: "$device_ip" } : {}),
+        ...(query.deviceIp === ALL_DEVICES
+          ? { partitionBy: "$device_ip" }
+          : {}),
         sortBy: { timestamp: 1 },
         output: {
           nextTs: { $shift: { output: "$timestamp", by: 1, default: null } },
@@ -366,18 +486,17 @@ export function yesterdayTotalPipeline(query: YesterdayQuery): Document[] {
 }
 
 /** Per-sample CPU, memory, disk, and IO expressions. */
-function hardwareSampleStages(): Document[] {
+function hardwareSampleStages(nullable = false): Document[] {
+  const read = nullable ? toDoubleOrNull : toDoubleOrZero;
   return [
     {
       $addFields: {
         // use current usage
-        cpuUsage: toDoubleOrZero({ $arrayElemAt: ["$cpu.usage", 0] }),
+        cpuUsage: read({ $arrayElemAt: ["$cpu.usage", 0] }),
         memTotal: {
           $ifNull: [{ $arrayElemAt: ["$mem.total", 0] }, 0],
         },
-        memFree: {
-          $ifNull: [{ $arrayElemAt: ["$mem.available", 0] }, 0],
-        },
+        memFree: read({ $arrayElemAt: ["$mem.available", 0] }),
         diskTotal: sumDiskInfo("total"),
         diskUsed: sumDiskInfo("used"),
         // io[0] = current, io[1] = peak hour
@@ -415,13 +534,15 @@ const HARDWARE_BUCKET_FIELDS = {
   ioPeakTotalWrite: { $last: "$ioPeakTotalWrite" },
 };
 
-function hardwareProjection(): Document {
-  const memUsed = { $subtract: ["$memTotal", "$memFree"] };
+function hardwareProjection(nullable: boolean): Document {
+  const memUsed = nullable
+    ? "$memUsed"
+    : { $subtract: ["$memTotal", "$memFree"] };
   return {
     _id: 0,
     timestamp: isoTimestamp("$_id"),
     cpuUsage: { $round: ["$cpuUsage", 1] },
-    memTotal: 1,
+    memTotal: nullable ? { $ifNull: ["$memTotal", 0] } : 1,
     memUsed: { $round: [memUsed, 0] },
     memUsedPercent: roundedPercent(memUsed, "$memTotal"),
     diskTotal: 1,
@@ -440,34 +561,117 @@ export function hardwarePipeline(query: HistoryQuery): Document[] {
   return [
     ...historyStages(query),
     ...hardwareSampleStages(),
-    ...deviceBucketStages(query, HARDWARE_BUCKET_FIELDS),
-    { $project: hardwareProjection() },
+    ...hardwarePoints(query),
+  ];
+}
+
+function hardwarePoints(query: HistoryQuery, nullable = false): Document[] {
+  const fields = nullable
+    ? {
+        ...HARDWARE_BUCKET_FIELDS,
+        memTotal: { $avg: "$memTotal" },
+        memUsed: { $avg: "$memUsed" },
+      }
+    : HARDWARE_BUCKET_FIELDS;
+  return [
+    ...deviceBucketStages(
+      query,
+      fields,
+      nullable ? ["cpuUsage", "memUsed"] : [],
+    ),
+    { $project: hardwareProjection(nullable) },
+  ];
+}
+
+export function hardwareDetailsPipeline(query: HistoryQuery): Document[] {
+  const hasMemory = {
+    $and: [
+      { $gt: ["$memTotal", 0] },
+      { $isNumber: "$memFree" },
+      { $gte: ["$memFree", 0] },
+      { $lte: ["$memFree", "$memTotal"] },
+    ],
+  };
+  const nullable = ["cpuUsage", "memUsed"];
+  return [
+    ...historyStages(query),
+    ...hardwareSampleStages(true),
+    {
+      $project: {
+        _id: 0,
+        timestamp: 1,
+        device_ip: 1,
+        memTotal: { $cond: [hasMemory, "$memTotal", null] },
+        memUsed: {
+          $cond: [hasMemory, { $subtract: ["$memTotal", "$memFree"] }, null],
+        },
+        cpuUsage: 1,
+        diskTotal: 1,
+        diskUsed: 1,
+        ioMaxUtil: 1,
+        ioTotalRead: 1,
+        ioTotalWrite: 1,
+        ioPeakMaxUtil: 1,
+        ioPeakTotalRead: 1,
+        ioPeakTotalWrite: 1,
+      },
+    },
+    {
+      $facet: {
+        points: hardwarePoints(query, true),
+        stats: distributionStages(query, nullable, { nullable: true }),
+        current: [
+          {
+            $match: {
+              timestamp: {
+                $gt: new Date(rangeEnd(query).getTime() - FLEET_LOOKBACK_MS),
+              },
+            },
+          },
+          {
+            $group: {
+              _id: "$device_ip",
+              cpuUsage: { $last: "$cpuUsage" },
+              memUsed: { $last: "$memUsed" },
+              memTotal: { $last: "$memTotal" },
+            },
+          },
+          {
+            $group: {
+              _id: null,
+              cpuUsage: { $sum: "$cpuUsage" },
+              memUsed: { $sum: "$memUsed" },
+              memTotal: { $sum: "$memTotal" },
+              ...presenceFlags(nullable),
+            },
+          },
+          ...restoreNulls(nullable),
+          { $project: { _id: 0, memTotal: 1, cpuUsage: 1, memUsed: 1 } },
+        ],
+      },
+    },
   ];
 }
 
 /** One series per disk serial number, or one summed series for the fleet. */
 export function disksPipeline(query: HistoryQuery): Document[] {
-  // The current IO entry (io[0]) whose serial matches the unwound disk.
-  const io = (field: string) => ({
-    $avg: toDoubleOrZero(`$_ioMatch.v.${field}`),
-  });
-  // One bucket of a disk's samples.
-  const bucketFields = {
-    total: { $last: "$disk.disk_info.total" },
-    used: { $last: "$disk.disk_info.used" },
-    rkbs: io("rkbs"),
-    wkbs: io("wkbs"),
-    rAwait: io("r_await"),
-    wAwait: io("w_await"),
-    svctm: io("svctm"),
-    util: io("util"),
-  };
+  return [...diskSamples(query), ...diskPoints(query)];
+}
+
+const DISK_IO_FIELDS = {
+  rkbs: "rkbs",
+  wkbs: "wkbs",
+  rAwait: "r_await",
+  wAwait: "w_await",
+  svctm: "svctm",
+  util: "util",
+} as const;
+
+function diskSamples(query: HistoryQuery): Document[] {
   const ioDevices = objectToArrayOrEmpty({ $arrayElemAt: ["$io", 0] });
-  const base = [
+  return [
     ...historyStages(query),
-    // Expand per-disk
     { $unwind: "$disk.disk_info" },
-    // Match io[0] entry by SN
     {
       $addFields: {
         _diskSn: "$disk.disk_info.sn",
@@ -486,6 +690,57 @@ export function disksPipeline(query: HistoryQuery): Document[] {
       },
     },
   ];
+}
+
+export function disksDetailsPipeline(query: HistoryQuery): Document[] {
+  const fields = Object.entries(DISK_IO_FIELDS);
+  return [
+    ...diskSamples(query),
+    {
+      $facet: {
+        points: diskPoints(query, true),
+        stats: [
+          {
+            $project: {
+              _id: 0,
+              timestamp: 1,
+              device_ip: 1,
+              sn: "$_diskSn",
+              ...Object.fromEntries(
+                fields.map(([key, field]) => [
+                  key,
+                  toDoubleOrNull(`$_ioMatch.v.${field}`),
+                ]),
+              ),
+            },
+          },
+          ...distributionStages(query, Object.keys(DISK_IO_FIELDS), {
+            disks: true,
+            nullable: true,
+          }),
+        ],
+      },
+    },
+  ];
+}
+
+function diskPoints(query: HistoryQuery, nullable = false): Document[] {
+  // The current IO entry (io[0]) whose serial matches the unwound disk.
+  const read = nullable ? toDoubleOrNull : toDoubleOrZero;
+  const io = (field: string) => ({
+    $avg: read(`$_ioMatch.v.${field}`),
+  });
+  // One bucket of a disk's samples.
+  const bucketFields = {
+    total: { $last: "$disk.disk_info.total" },
+    used: { $last: "$disk.disk_info.used" },
+    rkbs: io("rkbs"),
+    wkbs: io("wkbs"),
+    rAwait: io("r_await"),
+    wAwait: io("w_await"),
+    svctm: io("svctm"),
+    util: io("util"),
+  };
 
   const metrics = {
     total: 1,
@@ -506,11 +761,11 @@ export function disksPipeline(query: HistoryQuery): Document[] {
   if (query.deviceIp === ALL_DEVICES) {
     const sn = { $literal: "All disks" };
     return [
-      ...base,
       ...fleetBucketStages(
         query,
         { device: "$device_ip", sn: "$_diskSn" },
         bucketFields,
+        nullable ? Object.keys(DISK_IO_FIELDS) : [],
       ),
       {
         $project: { _id: 0, timestamp: isoTimestamp("$_id"), sn, ...metrics },
@@ -523,7 +778,6 @@ export function disksPipeline(query: HistoryQuery): Document[] {
   }
 
   return [
-    ...base,
     {
       $group: {
         _id: { bucket: minuteBucket(query.intervalMinutes), sn: "$_diskSn" },
@@ -571,7 +825,7 @@ export function reloginEventsPipeline(
           : query.deviceIp === ALL_DEVICES
             ? ANY_DEVICE
             : query.deviceIp,
-        timestamp: { $gte: query.startDate },
+        timestamp: { $gte: query.startDate, $lt: rangeEnd(query) },
       },
     },
     { $sort: { timestamp: -1 } },

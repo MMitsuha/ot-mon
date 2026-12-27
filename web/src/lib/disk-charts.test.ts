@@ -91,15 +91,14 @@ describe("buildDiskCharts", () => {
   });
 
   test("lets summed fleet utilization exceed a fixed 100% scale", () => {
-    const [chart] = buildDiskCharts(
-      samples({ util: 250 }),
-      new Set(["util"]),
-      { ...RANGE, allDevices: true },
-    );
+    const [chart] = buildDiskCharts(samples({ util: 250 }), new Set(["util"]), {
+      ...RANGE,
+      allDevices: true,
+    });
     expect(chart.model.samples[0].values).toEqual([250]);
-    expect(Number(chart.model.yTicks.at(-1)?.label.replace("%", ""))).toBeGreaterThan(
-      100,
-    );
+    expect(
+      Number(chart.model.yTicks.at(-1)?.label.replace("%", "")),
+    ).toBeGreaterThan(100);
   });
 
   test("labels latency ticks as precisely as they need", () => {
@@ -125,6 +124,64 @@ describe("buildDiskCharts", () => {
 });
 
 describe("buildDiskView", () => {
+  test("missing IO is unavailable while measured idle disks still show zero", () => {
+    const idle = { average: 0, peak: 0, p95: 0 };
+    const disk = buildDiskView(
+      {
+        sn: "A",
+        diskType: "",
+        total: 100,
+        data: samples({ rkbs: null, wkbs: 0 }),
+        stats: {
+          rkbs: null,
+          wkbs: idle,
+          rAwait: null,
+          wAwait: null,
+          svctm: null,
+          util: null,
+        },
+      },
+      DEFAULT_DISK_SERIES,
+      RANGE,
+    );
+    expect(disk.metrics[0].value).toBe("—");
+    expect(disk.metrics[1].value).toBe("0 KB/s");
+    expect(disk.charts[0].model.series[0].average).toBeNull();
+  });
+
+  test("uses original readings for summaries even when a bucket hides the peak", () => {
+    const measurement = { average: 25, peak: 70, p95: 51 };
+    const disk = buildDiskView(
+      {
+        sn: "A",
+        diskType: "",
+        total: 100,
+        data: samples(),
+        stats: {
+          rkbs: measurement,
+          wkbs: measurement,
+          rAwait: measurement,
+          wAwait: measurement,
+          svctm: measurement,
+          util: measurement,
+        },
+      },
+      DEFAULT_DISK_SERIES,
+      RANGE,
+    );
+    expect(disk.metrics[0]).toEqual({
+      label: "Read avg",
+      value: "25 KB/s",
+      peak: "70 KB/s",
+    });
+    expect(disk.metrics.at(-1)).toMatchObject({
+      value: "25.0%",
+      peak: "70.0%",
+      p95: "51.0%",
+    });
+    expect(disk.charts[0].model.series[0].average).toBe(25);
+  });
+
   test("summarizes all IO even when hidden and uses the latest capacity", () => {
     const data = [
       samples({ rkbs: 0, used: 512 })[0],

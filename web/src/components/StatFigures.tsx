@@ -30,7 +30,10 @@ export default function StatFigures({
         const unit = metric ? (figure.unit ?? metric.unit) : "";
 
         return (
-          <Card key={figure.label} className="min-w-0 gap-1.5 px-4 py-4">
+          <Card
+            key={figure.label}
+            className="min-w-0 gap-1.5 px-3 py-4 last:col-span-2 sm:px-4 lg:last:col-span-1"
+          >
             <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
               {figure.label}
             </span>
@@ -39,11 +42,11 @@ export default function StatFigures({
               key={figure.value ?? ""}
               className="flex items-baseline gap-1 whitespace-nowrap animate-in fade-in slide-in-from-bottom-1 duration-200 fill-mode-backwards"
             >
-              <span className="font-mono text-2xl font-semibold leading-none tracking-tight tabular-nums text-foreground sm:text-3xl">
+              <span className="font-mono text-xl font-semibold leading-none tracking-tight tabular-nums text-foreground sm:text-2xl xl:text-3xl">
                 {metric?.value ?? "–"}
               </span>
               {unit ? (
-                <span className="font-mono text-sm font-normal text-muted-foreground tabular-nums">
+                <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums sm:text-sm">
                   {unit}
                 </span>
               ) : null}

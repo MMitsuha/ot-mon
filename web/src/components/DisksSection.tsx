@@ -198,6 +198,16 @@ export default function DisksSection({
                               <dd className="font-mono text-base font-medium tabular-nums text-foreground">
                                 {metric.value}
                               </dd>
+                              {metric.peak && (
+                                <dd className="text-xs tabular-nums text-muted-foreground">
+                                  Peak {metric.peak}
+                                  {metric.p95 && (
+                                    <span className="block">
+                                      P95 {metric.p95}
+                                    </span>
+                                  )}
+                                </dd>
+                              )}
                             </div>
                           ))}
                         </dl>
@@ -222,7 +232,9 @@ export default function DisksSection({
                                   ? `All devices ${chart.title.toLowerCase()}`
                                   : `Disk ${disk.sn} ${chart.title.toLowerCase()}`
                               }
-                              height={disk.charts.length > 1 ? "150px" : "200px"}
+                              height={
+                                disk.charts.length > 1 ? "150px" : "200px"
+                              }
                               dimmed={dimmed}
                             />
                           </div>

@@ -3,20 +3,18 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo } from "react";
 import useSWR from "swr";
-import { getYesterdayRange, sortDevices } from "@/lib/dashboard";
+import { sortDevices } from "@/lib/dashboard";
 import { buildApiUrl, fetchJson, isUnauthorized } from "@/lib/http";
 import type { DashboardHours } from "@/lib/time-range";
 import type {
   DeviceInfo,
-  HardwareDataPoint,
+  HardwareHistory,
   PerDiskSeries,
   ReloginEventsResponse,
-  SpeedDataPoint,
-  YesterdayTotal,
+  SpeedHistory,
 } from "@/lib/types";
 
 export const REFRESH_INTERVAL_MS = 60_000;
-const YESTERDAY_REFRESH_INTERVAL_MS = 5 * 60_000;
 
 type Query = Record<string, string | number>;
 type RangeQuery = { hours: DashboardHours };
@@ -112,9 +110,9 @@ export function useDevices(initial?: DeviceInfo[]) {
 }
 
 export function useDeviceData(device: string, hours: DashboardHours) {
-  const history = { hours };
-  const speed = useResource<SpeedDataPoint[]>("/api/speed", device, history);
-  const hardware = useResource<HardwareDataPoint[]>(
+  const history = { hours, stats: 1 };
+  const speed = useResource<SpeedHistory>("/api/speed", device, history);
+  const hardware = useResource<HardwareHistory>(
     "/api/hardware",
     device,
     history,
@@ -123,20 +121,10 @@ export function useDeviceData(device: string, hours: DashboardHours) {
   const events = useResource<ReloginEventsResponse>(
     "/api/relogin-events",
     device,
-    history,
-  );
-  // Yesterday's [start, end) in browser-local time, so the boundary matches
-  // the user's wall clock. The strings stay the same until the next local
-  // midnight, so the request only changes then.
-  const yesterday = useResource<YesterdayTotal, { start: string; end: string }>(
-    "/api/yesterday-total",
-    device,
-    getYesterdayRange(),
-    YESTERDAY_REFRESH_INTERVAL_MS,
+    { hours },
   );
 
   const ranged = [speed, hardware, disks, events];
-  const all = [...ranged, yesterday];
   // The daily total refreshes on its own slower cadence, so it does not
   // count towards how fresh the page is. A snapshot held from another range
   // still shows this device, so it still dates the page.
@@ -149,20 +137,19 @@ export function useDeviceData(device: string, hours: DashboardHours) {
     hardware,
     disks,
     events,
-    yesterday,
-    loading: all.some((resource) => resource.loading),
+    loading: ranged.some((resource) => resource.loading),
     stale: ranged.some((resource) => resource.stale),
     /**
      * Another device or range is still loading. Sections hold their previous
      * figures until all of it arrives, so the page changes once, not in steps.
      */
     switching: ranged.some((resource) => resource.stale && resource.loading),
-    error: all.find((resource) => resource.error)?.error,
+    error: ranged.find((resource) => resource.error)?.error,
     /** When the oldest figure on the page was fetched. */
     updatedAt: fetchedAt.every((time) => time !== null)
       ? Math.min(...fetchedAt)
       : undefined,
-    retry: () => Promise.allSettled(all.map((resource) => resource.retry())),
+    retry: () => Promise.allSettled(ranged.map((resource) => resource.retry())),
   };
 }
 

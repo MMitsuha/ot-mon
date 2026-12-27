@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
+import useSWR from "swr";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,6 +13,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   Table,
   TableBody,
   TableCell,
@@ -20,6 +28,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { REFRESH_INTERVAL_MS } from "@/hooks/use-dashboard-data";
 import {
   describeTrigger,
   EVENT_FILTERS,
@@ -28,7 +37,9 @@ import {
   filterEvents,
 } from "@/lib/events";
 import { formatDateTime } from "@/lib/format";
-import type { ReloginEventsResponse } from "@/lib/types";
+import { buildApiUrl, fetchJson } from "@/lib/http";
+import type { DashboardHours } from "@/lib/time-range";
+import type { ReloginEventSummary, ReloginEventsResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const TRIGGER_BADGE_VARIANT = {
@@ -42,6 +53,8 @@ interface EventsSectionProps {
   response: ReloginEventsResponse | undefined;
   /** Identifies the device and range the response answers. */
   view: string;
+  device: string;
+  hours: DashboardHours;
   rangeLabel: string;
   /** The response interleaves every device. */
   allDevices: boolean;
@@ -50,9 +63,59 @@ interface EventsSectionProps {
   dimmed: boolean;
 }
 
+function EventSummary({
+  summary,
+  allDevices,
+}: {
+  summary: ReloginEventSummary;
+  allDevices: boolean;
+}) {
+  const { busiest } = summary;
+  const metrics = [
+    {
+      label: "Uploaded",
+      count: summary.succeeded,
+      tone: "text-series-accent-label",
+    },
+    { label: "Failed", count: summary.failed, tone: "text-destructive" },
+    { label: "Disconnect", count: summary.automatic },
+    { label: "Daily", count: summary.daily },
+    { label: "Manual", count: summary.manual },
+  ];
+
+  return (
+    <dl className="flex flex-wrap gap-x-5 gap-y-2 border-b border-border px-6 py-3 text-xs text-muted-foreground">
+      {metrics.map(({ label, count, tone }) => (
+        <div key={label} className="flex items-baseline gap-1.5">
+          <dt>{label}</dt>
+          <dd
+            className={cn(
+              "font-mono font-medium text-foreground tabular-nums",
+              count > 0 && tone,
+            )}
+          >
+            {count}
+          </dd>
+        </div>
+      ))}
+      {busiest ? (
+        <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 sm:ml-auto">
+          <dt>Busiest line</dt>
+          <dd className="wrap-anywhere font-medium text-foreground tabular-nums">
+            {allDevices && busiest.device ? `${busiest.device} / ` : ""}
+            {busiest.tag} ({busiest.count})
+          </dd>
+        </div>
+      ) : null}
+    </dl>
+  );
+}
+
 export default function EventsSection({
   response,
   view,
+  device,
+  hours,
   rangeLabel,
   allDevices,
   dry,
@@ -60,40 +123,51 @@ export default function EventsSection({
   dimmed,
 }: EventsSectionProps) {
   const [filter, setFilter] = useState<EventFilter>("all");
+  const [selection, setSelection] = useState({ view: "", value: "all" });
+  const lineTrigger = useRef<HTMLButtonElement>(null);
+  // Keep the options from the full range even when the table shows one tag.
+  const lines = response?.summary.lines ?? [];
+  const line =
+    selection.view === view && !dimmed
+      ? lines.find((tag) => `line:${tag}` === selection.value)
+      : undefined;
+  const filtered = useSWR<ReloginEventsResponse>(
+    line ? buildApiUrl("/api/relogin-events", { device, hours, line }) : null,
+    fetchJson,
+    { refreshInterval: REFRESH_INTERVAL_MS },
+  );
+  const current = line ? filtered.data : response;
+  const summary = current?.summary.total ? current.summary : null;
+
   // "Show all" applies to the view it was chosen for; a new device, range
   // or filter collapses the table again.
   const [expandedView, setExpandedView] = useState<string | null>(null);
-  const expandedKey = `${view}|${filter}`;
+  const expandedKey = `${view}|${filter}|${line ?? ""}`;
   const expanded = expandedView === expandedKey;
 
-  const events = response?.events ?? [];
-  const failed = events.filter((event) => !event.success).length;
+  const events = current?.events ?? [];
   const shown = filterEvents(events, filter);
   const rows = expanded ? shown : shown.slice(0, EVENT_PREVIEW_LIMIT);
 
-  const summary =
-    response && events.length > 0
-      ? `${response.truncated ? "Latest " : ""}${events.length} in the last ${rangeLabel}${
-          failed ? ` · ${failed} failed` : ""
-        }`
-      : "";
   let emptyText = "";
-  if (response && shown.length === 0) {
-    if (events.length > 0) {
+  if (line && filtered.isLoading) {
+    emptyText = "Loading events…";
+  } else if (current && shown.length === 0) {
+    if (current.truncated) {
+      emptyText = `No matches among the latest ${events.length} events.`;
+    } else if (line || events.length > 0) {
       emptyText = `No events match this filter in the last ${rangeLabel}.`;
     } else if (disable) {
-      emptyText =
-        "This device is disabled in the daemon's config: it is neither monitored nor relogged.";
+      emptyText = "Monitoring and relogins are disabled for this device.";
     } else if (dry) {
       emptyText =
-        "This device runs in dry mode: it is monitored only and never relogged.";
+        "This device runs in dry mode. Monitoring continues without relogins.";
     } else {
       emptyText = allDevices
         ? `No relogins recorded on any device in the last ${rangeLabel}.`
         : `No relogins recorded in the last ${rangeLabel}.`;
     }
   }
-  const hasBody = Boolean(emptyText) || rows.length > 0;
 
   return (
     <section
@@ -105,7 +179,7 @@ export default function EventsSection({
         <CardHeader
           className={cn(
             "flex flex-col gap-4 py-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between",
-            hasBody && "border-b border-border [.border-b]:pb-5",
+            response && "border-b border-border [.border-b]:pb-5",
           )}
         >
           <div className="flex flex-col gap-1">
@@ -119,17 +193,67 @@ export default function EventsSection({
               </h2>
             </CardTitle>
             {summary ? (
-              <CardDescription className="tabular-nums">
-                {summary}
+              <CardDescription className="tabular-nums" aria-live="polite">
+                {summary.total} in the last {rangeLabel}
+                {summary.latest ? (
+                  <>
+                    {" · Latest "}
+                    <time dateTime={summary.latest}>
+                      {formatDateTime(Date.parse(summary.latest))}
+                    </time>
+                  </>
+                ) : null}
+                {current?.truncated
+                  ? ` · Table limited to the latest ${events.length}`
+                  : ""}
               </CardDescription>
             ) : null}
           </div>
 
-          <div className="max-w-full overflow-x-auto">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
+            {lines.length ? (
+              <Select
+                value={line ? selection.value : "all"}
+                onValueChange={(value) => setSelection({ view, value })}
+                disabled={dimmed}
+              >
+                <SelectTrigger
+                  ref={lineTrigger}
+                  aria-label="Filter events by line"
+                  size="sm"
+                  className="max-w-full min-w-28 sm:max-w-48"
+                >
+                  <SelectValue>
+                    <span className="truncate">{line ?? "All lines"}</span>
+                  </SelectValue>
+                </SelectTrigger>
+                {/* A delayed timeline above can move the trigger offscreen
+                    while this menu is open. Keep the options in the viewport. */}
+                <SelectContent
+                  position="item-aligned"
+                  onCloseAutoFocus={() =>
+                    lineTrigger.current?.scrollIntoView({ block: "nearest" })
+                  }
+                  className="max-w-[min(20rem,90vw)]"
+                >
+                  <SelectItem value="all">All lines</SelectItem>
+                  {lines.map((tag) => (
+                    <SelectItem
+                      key={tag}
+                      value={`line:${tag}`}
+                      className="wrap-anywhere"
+                    >
+                      {tag}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
             <ToggleGroup
               type="single"
               variant="outline"
               size="sm"
+              className="max-w-full overflow-x-auto"
               aria-label="Filter events"
               value={filter}
               onValueChange={(value) => {
@@ -140,7 +264,7 @@ export default function EventsSection({
                 <ToggleGroupItem
                   key={option.value}
                   value={option.value}
-                  className="px-2.5 data-[state=on]:font-medium"
+                  className="px-1.5 data-[state=on]:font-medium sm:px-2.5"
                 >
                   {option.label}
                 </ToggleGroupItem>
@@ -149,9 +273,31 @@ export default function EventsSection({
           </div>
         </CardHeader>
 
+        {line && filtered.error ? (
+          <CardContent
+            role="alert"
+            className="flex items-center gap-3 py-3 text-sm text-destructive"
+          >
+            Could not refresh events for this line.
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={filtered.isValidating}
+              onClick={() => void filtered.mutate()}
+            >
+              Retry
+            </Button>
+          </CardContent>
+        ) : null}
+        {summary ? (
+          <EventSummary summary={summary} allDevices={allDevices} />
+        ) : null}
         {emptyText ? (
           <CardContent className="py-6">
-            <p className="text-sm text-muted-foreground">{emptyText}</p>
+            <p role="status" className="text-sm text-muted-foreground">
+              {emptyText}
+            </p>
           </CardContent>
         ) : rows.length > 0 ? (
           <CardContent className="px-0 py-0">
@@ -199,7 +345,7 @@ export default function EventsSection({
                         )}
                       >
                         {event.success ? (
-                          <Badge variant="success">Reconnected</Badge>
+                          <Badge variant="success">Uploaded</Badge>
                         ) : (
                           <>Failed{event.error ? ` — ${event.error}` : ""}</>
                         )}

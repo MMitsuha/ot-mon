@@ -1,8 +1,21 @@
 import { historyRoute } from "@/lib/api";
 import { aggregate, PPPOE_STATUS_COLLECTION } from "@/lib/mongodb";
-import { speedPipeline } from "@/lib/pipelines";
-import type { SpeedDataPoint } from "@/lib/types";
+import { speedDetailsPipeline, speedPipeline } from "@/lib/pipelines";
+import { type SpeedFacets, speedHistory } from "@/lib/range-statistics";
+import type { SpeedDataPoint, SpeedHistory } from "@/lib/types";
 
-export const GET = historyRoute((query) =>
-  aggregate<SpeedDataPoint>(PPPOE_STATUS_COLLECTION, speedPipeline(query)),
+export const GET = historyRoute<SpeedDataPoint[] | SpeedHistory>(
+  async (query, stats) => {
+    if (!stats) {
+      return aggregate<SpeedDataPoint>(
+        PPPOE_STATUS_COLLECTION,
+        speedPipeline(query),
+      );
+    }
+    const [facets] = await aggregate<SpeedFacets>(
+      PPPOE_STATUS_COLLECTION,
+      speedDetailsPipeline(query),
+    );
+    return speedHistory(query, facets);
+  },
 );

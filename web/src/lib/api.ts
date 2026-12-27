@@ -87,17 +87,24 @@ export function parseYesterdayQuery(
 
 export function queryRoute<Q, T>(
   parse: (params: URLSearchParams) => ApiQueryResult<Q>,
-  load: (query: Q) => Promise<T>,
+  load: (query: Q, params: SearchParams) => Promise<T>,
 ) {
   return async function GET(request: NextRequest) {
     const query = parse(request.nextUrl.searchParams);
     if (!query.ok) {
       return NextResponse.json({ error: query.error }, { status: 400 });
     }
-    return NextResponse.json(await load(query.value));
+    return NextResponse.json(
+      await load(query.value, request.nextUrl.searchParams),
+    );
   };
 }
 
-export function historyRoute<T>(load: (query: HistoryQuery) => Promise<T>) {
-  return queryRoute(parseHistoryQuery, load);
+/** Existing API clients get the original series unless they opt into statistics. */
+export function historyRoute<T>(
+  load: (query: HistoryQuery, stats: boolean) => Promise<T>,
+) {
+  return queryRoute(parseHistoryQuery, (query, params) =>
+    load(query, params.get("stats") === "1"),
+  );
 }

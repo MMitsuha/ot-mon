@@ -102,6 +102,15 @@ describe("dashboard API query parsing", () => {
 });
 
 describe("dashboard API route wrappers", () => {
+  test("keeps history responses compatible unless stats are requested", async () => {
+    const get = historyRoute(async (_, stats) => stats);
+    const url = "http://localhost/api/speed?device=all";
+    expect(await (await get(new NextRequest(url))).json()).toBeFalse();
+    expect(
+      await (await get(new NextRequest(url + "&stats=1"))).json(),
+    ).toBeTrue();
+  });
+
   test("rejects invalid history requests before loading data", async () => {
     const get = historyRoute(async () => {
       throw new Error("unexpected database query");
