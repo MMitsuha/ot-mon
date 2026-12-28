@@ -130,27 +130,11 @@ cloudflared tunnel run ot-mon
 | `HOMELAB_CA` | File | 可选，内网自签根证书 PEM（使用自签证书的 GitLab 实例时用于信任代理 TLS） |
 | `OT_MON_CONFIG_FILE` | File | 完整的守护进程配置 |
 | `KUBE_NAMESPACE` | Variable | 默认 `ot-mon` |
-| `OT_MON_LOCAL_DNS_IP` | Variable | 可选，[同节点 DNS](#同节点-dns) 服务的 IPv4 ClusterIP。留空使用集群默认 DNS |
 | `WEB_API_TOKEN` | Variable | 非内网访问必填，设为 Masked。仅限指定内网时可省略 |
 | `WEB_AUTH_SESSION_TTL_SECONDS` | Variable | 可选，浏览器会话有效期，默认 `43200` 秒，取值为 `300`–`604800` 的整数 |
 | `WEB_AUTH_TRUSTED_PROXIES` | Variable | 可选，默认 `127.0.0.0/8`。自定义值替换默认值，最多 16 个 IPv4 或 CIDR，逗号分隔 |
 
-### 同节点 DNS
-
-当各节点经独立的 Fake-IP 网关出网时，其他节点解析出的地址可能指向错误的站点，导致 Telegram 报 `hostname mismatch`。如果节点上的 CoreDNS 使用该节点的上游 DNS，可让守护进程和 Web 只查询本节点的副本。此设置保持 MongoDB 的短服务名解析，适用于集群域名为 `cluster.local` 的环境。
-
-1. 管理员确认每个应用节点都有就绪的 CoreDNS 副本，标签为 `k8s-app=kube-dns`。创建[独立 Service](../k8s/local-dns.yaml)，无需给部署任务增加跨命名空间权限。
-
-   ```sh
-   kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide
-   kubectl apply -f k8s/local-dns.yaml
-   kubectl -n kube-system get service ot-mon-local-dns -o jsonpath='{.spec.clusterIP}'
-   ```
-
-2. 把输出的 Service 地址设为 GitLab 受保护的 `production` 变量 `OT_MON_LOCAL_DNS_IP`，重新部署。若重建了该 Service，需核对地址。切勿填写 CoreDNS Pod IP 或 Telegram 的临时地址。
-3. 在新守护进程中检查 `/etc/resolv.conf`，确认只有该 Service 地址。验证 `getent hosts ot-mon-mongodb` 和 Telegram 的 TLS 主机名校验，并核对日志中的发送成功记录。
-
-该 Service 使用 [`internalTrafficPolicy: Local`](https://kubernetes.io/docs/concepts/services-networking/service-traffic-policy/)。本节点没有就绪副本时 DNS 将暂时不可用。回退时先清空变量并重新部署，确认应用恢复集群默认 DNS 后再移除专用 Service。共享的 `kube-dns` 和 MongoDB Pod 配置保持不变。
+应用使用集群默认 DNS。若各节点使用独立的 Fake-IP 网关，可在共享 `kube-dns` Service 上配置 [`trafficDistribution: PreferSameNode`](https://kubernetes.io/docs/reference/networking/virtual-ips/#traffic-distribution-control)，并确保每个应用节点都有就绪的 CoreDNS 副本。
 
 ### 从 Compose 迁移
 
