@@ -7,6 +7,7 @@ case "${1:-}" in
   check)
     OT_MON_CONFIG_FILE=config.example.toml
     unset WEB_API_TOKEN WEB_AUTH_SESSION_TTL_SECONDS WEB_AUTH_TRUSTED_PROXIES
+    unset OT_MON_LOCAL_DNS_IP KUBE_NAMESPACE
     CI_REGISTRY_IMAGE=registry.example.org/project
     CI_COMMIT_SHA=0123456789abcdef0123456789abcdef01234567
     ;;
@@ -34,10 +35,42 @@ cp k8s/apps.yaml "$workdir/"
 cp "$OT_MON_CONFIG_FILE" "$workdir/config.toml"
 printf '%s' "${WEB_AUTH_SESSION_TTL_SECONDS:-43200}" > "$workdir/WEB_AUTH_SESSION_TTL_SECONDS"
 printf '%s' "${WEB_AUTH_TRUSTED_PROXIES:-127.0.0.0/8}" > "$workdir/WEB_AUTH_TRUSTED_PROXIES"
-sed -e "s|REGISTRY_IMAGE|${CI_REGISTRY_IMAGE:?}|g" -e "s|COMMIT_SHA|${CI_COMMIT_SHA:?}|g" \
-  k8s/kustomization.yaml > "$workdir/kustomization.yaml"
+
+configure_dns() {
+  [ -n "${OT_MON_LOCAL_DNS_IP:-}" ] || return 0
+  namespace=${KUBE_NAMESPACE:-ot-mon}
+  case "$namespace" in *[!a-z0-9-]*) echo 'Invalid KUBE_NAMESPACE' >&2; exit 1 ;; esac
+  if ! awk -v ip="$OT_MON_LOCAL_DNS_IP" 'BEGIN {
+    if (split(ip, octets, "[.]") != 4) exit 1
+    for (i = 1; i <= 4; i++)
+      if (octets[i] !~ /^(0|[1-9][0-9]?[0-9]?)$/ || octets[i] > 255) exit 1
+  }'; then
+    echo 'OT_MON_LOCAL_DNS_IP must be an IPv4 Service address' >&2
+    exit 1
+  fi
+  # ClusterFirst would retain kube-dns, which may select a different Fake-IP pool.
+  cat >> "$workdir/kustomization.yaml" <<EOF
+patches:
+  - target:
+      kind: Deployment
+      name: ot-mon-(daemon|web)
+    patch: |-
+      - op: add
+        path: /spec/template/spec/dnsPolicy
+        value: None
+      - op: add
+        path: /spec/template/spec/dnsConfig
+        value:
+          nameservers: ["$OT_MON_LOCAL_DNS_IP"]
+          searches: [$namespace.svc.cluster.local, svc.cluster.local, cluster.local]
+          options: [{name: ndots, value: "5"}]
+EOF
+}
 
 render_apps() {
+  sed -e "s|REGISTRY_IMAGE|${CI_REGISTRY_IMAGE:?}|g" -e "s|COMMIT_SHA|${CI_COMMIT_SHA:?}|g" \
+    k8s/kustomization.yaml > "$workdir/kustomization.yaml"
+  configure_dns
   printf '%s' "${WEB_API_TOKEN:-}" > "$workdir/WEB_API_TOKEN"
   kubectl kustomize "$workdir" > "$rendered"
   for image in daemon web; do
@@ -58,11 +91,25 @@ check_apps() {
 if [ "$1" = check ]; then
   # Kustomize renders an empty Secret value as "" and a supplied token as base64.
   check_apps '""'
+  if grep -Eq 'dnsPolicy:|dnsConfig:' "$rendered"; then
+    echo 'Unexpected DNS override without OT_MON_LOCAL_DNS_IP' >&2
+    exit 1
+  fi
   WEB_API_TOKEN=offline-render-fixture-for-web-only
+  OT_MON_LOCAL_DNS_IP=192.0.2.53
+  KUBE_NAMESPACE=test-monitor
   check_apps "$(printf '%s' "$WEB_API_TOKEN" | base64)"
-  cp k8s/mongodb.yaml "$workdir/"
-  printf 'resources: [mongodb.yaml]\n' > "$workdir/kustomization.yaml"
-  kubectl kustomize "$workdir" >/dev/null
+  # Test the effective Pod DNS settings, including short MongoDB service names.
+  for app in daemon web; do
+    sed -n "/^  name: ot-mon-$app\$/,/^---\$/p" "$rendered" > "$workdir/$app.yaml"
+    grep -q 'dnsPolicy: None$' "$workdir/$app.yaml"
+    grep -Fq -- '- 192.0.2.53' "$workdir/$app.yaml"
+    grep -Fq -- '- test-monitor.svc.cluster.local' "$workdir/$app.yaml"
+  done
+  cp k8s/mongodb.yaml k8s/local-dns.yaml "$workdir/"
+  printf 'resources: [mongodb.yaml, local-dns.yaml]\n' > "$workdir/kustomization.yaml"
+  kubectl kustomize "$workdir" > "$rendered"
+  grep -q 'internalTrafficPolicy: Local$' "$rendered"
   exit 0
 fi
 

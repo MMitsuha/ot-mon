@@ -7,6 +7,7 @@ use commands::{BotState, Command};
 use std::sync::Arc;
 use std::time::Duration;
 use teloxide::prelude::*;
+use teloxide::requests::Request;
 use teloxide::types::{MessageId, ParseMode};
 use teloxide::update_listeners;
 use tokio::sync::mpsc;
@@ -126,6 +127,24 @@ async fn serve_commands(
     }
 }
 
+/// Retry only connection establishment (including TLS). After a request has
+/// been sent, a lost response can mean the message already exists in chat.
+async fn retry_connect<T, F>(mut send: impl FnMut() -> F) -> ResponseResult<T>
+where
+    F: Future<Output = ResponseResult<T>>,
+{
+    for retry_in_secs in [1, 5] {
+        match send().await {
+            Err(teloxide::RequestError::Network(error)) if error.is_connect() => {
+                tracing::warn!(retry_in_secs, "⚠️ 建立 Telegram 连接失败，稍后重试");
+                tokio::time::sleep(Duration::from_secs(retry_in_secs)).await;
+            }
+            result => return result,
+        }
+    }
+    send().await
+}
+
 // Sending is best effort: a failure is logged rather than aborting the caller,
 // and a later message may well get through. The senders return the message's
 // ID so callers can edit that message in place afterwards.
@@ -140,8 +159,11 @@ async fn send(
     if let Some(mode) = parse_mode {
         request = request.parse_mode(mode);
     }
-    match request.await {
-        Ok(message) => Some(message.id),
+    match retry_connect(|| request.send_ref()).await {
+        Ok(message) => {
+            tracing::info!(message_id = message.id.0, "✅ Telegram 消息已发送");
+            Some(message.id)
+        }
         Err(error) => {
             tracing::error!(%error, "❌ 发送 Telegram 消息失败");
             None
@@ -170,6 +192,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     use teloxide::Bot;
+    use teloxide::requests::{Request, Requester};
     use teloxide::types::ChatId;
     use tokio::time::{sleep, timeout};
     use tokio_util::sync::CancellationToken;
@@ -188,6 +211,46 @@ mod tests {
             r#"{{"ok":true,"result":{{"message_id":{id},"date":0,
                 "chat":{{"id":42,"type":"private","first_name":"ops"}},"text":"ok"}}}}"#
         )
+    }
+
+    #[tokio::test]
+    async fn notification_survives_a_connection_failure() {
+        let api = TestServer::sequence(vec![ok(sent_message_json(7))]).await;
+        let offline = Bot::new("test-token").set_api_url("http://127.0.0.1:0".parse().unwrap());
+        let online = test_bot(&api);
+        let mut first = true;
+        let delivery = super::retry_connect(|| {
+            let bot = if std::mem::take(&mut first) {
+                &offline
+            } else {
+                &online
+            };
+            bot.send_message(ChatId(42), "alert").send()
+        });
+        let message = timeout(PATIENCE, delivery).await.unwrap().unwrap();
+        assert_eq!(message.id.0, 7);
+        assert_eq!(api.requests_to(SEND_MESSAGE).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn notification_gives_up_after_two_connection_retries() {
+        let bot = Bot::new("test-token").set_api_url("http://127.0.0.1:0".parse().unwrap());
+        let mut attempts = 0;
+        let delivery = super::retry_connect(|| {
+            attempts += 1;
+            bot.send_message(ChatId(42), "alert").send()
+        });
+        assert!(timeout(PATIENCE, delivery).await.unwrap().is_err());
+        assert_eq!(attempts, 3);
+    }
+
+    #[tokio::test]
+    async fn notification_is_not_replayed_after_an_ambiguous_response() {
+        // Telegram might already have accepted the message.
+        let api = TestServer::sequence(vec![ok("broken response"), ok(sent_message_json(8))]).await;
+        let id = super::send_text(&test_bot(&api), ChatId(42), "alert").await;
+        assert_eq!(id, None);
+        assert_eq!(api.requests_to(SEND_MESSAGE).len(), 1);
     }
 
     const ME: &str = r#"{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"ot-mon",

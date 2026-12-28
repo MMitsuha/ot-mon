@@ -1,0 +1,17 @@
+# Optional cluster bootstrap. Only clients using this Service opt into local DNS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ot-mon-local-dns
+  namespace: kube-system
+spec:
+  internalTrafficPolicy: Local
+  selector:
+    k8s-app: kube-dns
+  ports:
+    - name: dns
+      port: 53
+      protocol: UDP
+    - name: dns-tcp
+      port: 53
+      protocol: TCP

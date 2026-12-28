@@ -1,9 +1,10 @@
-use super::send_html;
+use super::{retry_connect, send_html};
 use crate::monitor::relogin::ReloginSummary;
 use crate::notify::events::NotifyMessage;
 use crate::notify::messages;
 use std::collections::HashMap;
 use teloxide::prelude::*;
+use teloxide::requests::Request;
 use teloxide::types::{MessageId, ParseMode};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -175,12 +176,11 @@ impl Feed {
     /// deleted the message). Returns the ID of the message now holding `text`.
     async fn edit_or_send(&self, message_id: Option<MessageId>, text: &str) -> Option<MessageId> {
         if let Some(message_id) = message_id {
-            match self
+            let request = self
                 .bot
                 .edit_message_text(self.chat, message_id, text)
-                .parse_mode(ParseMode::Html)
-                .await
-            {
+                .parse_mode(ParseMode::Html);
+            match retry_connect(|| request.send_ref()).await {
                 Ok(_) => return Some(message_id),
                 Err(error) => tracing::warn!(
                     %error,
