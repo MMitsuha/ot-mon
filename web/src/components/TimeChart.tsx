@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { useLocale } from "@/components/LocaleProvider";
 import {
   type ChartAverage,
   type ChartMarker,
@@ -20,6 +21,7 @@ import {
   VIEW_WIDTH,
 } from "@/lib/chart";
 import { formatClock, formatDateTime, formatMonthDay } from "@/lib/format";
+import type { Messages } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useChartCursor } from "./ChartCursor";
 import { SERIES_SWATCH_CLASS } from "./Legend";
@@ -82,6 +84,7 @@ function readout(
   model: ChartModel,
   { time, sample }: NonNullable<ReturnType<typeof cursorAtTime>>,
   details: TimeChartProps["details"],
+  noSampleLabel: string,
 ) {
   let heading = formatDateTime(time);
   // Speed details, including relogins during an outage, refer to one bucket.
@@ -101,7 +104,7 @@ function readout(
       return {
         label,
         tone,
-        value: value == null ? "No sample" : model.format(value),
+        value: value == null ? noSampleLabel : model.format(value),
       };
     });
   if (details) rows.push(...details(time));
@@ -124,14 +127,18 @@ function describe(
   title: string,
   model: ChartModel,
   hasMarkers: boolean,
+  messages: Messages,
 ): string {
-  if (model.empty) return `${title}: no samples in this range`;
+  if (model.empty) return messages.chart.emptyAriaLabel(title);
   const averages = model.series.flatMap(({ average, label }) =>
     average === null ? [] : [`${label} ${model.format(average)}`],
   );
-  return `${title}: ${model.samples.length} samples${
-    averages.length ? `, averaging ${averages.join(", ")}` : ""
-  }. Use the arrow keys to read individual samples${hasMarkers ? " and markers" : ""}.`;
+  return messages.chart.ariaLabel(
+    title,
+    model.samples.length,
+    averages,
+    hasMarkers,
+  );
 }
 
 /** Only this layer consumes cursor updates. The SVG and axes stay static. */
@@ -142,12 +149,14 @@ function InteractivePlot({
   markers,
   details,
   label,
+  noSampleLabel,
   children,
 }: Pick<
   TimeChartProps,
   "model" | "height" | "dimmed" | "markers" | "details"
 > & {
   label: string;
+  noSampleLabel: string;
   children: ReactNode;
 }) {
   const { time, setTime, local } = useChartCursor();
@@ -155,7 +164,7 @@ function InteractivePlot({
   const stops = useMemo(() => cursorStops(model, markers), [model, markers]);
   const active = !dimmed && time !== null ? cursorAtTime(model, time) : null;
   const reading = active
-    ? readout(model, active, local ? details : undefined)
+    ? readout(model, active, local ? details : undefined, noSampleLabel)
     : null;
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -319,6 +328,7 @@ export default function TimeChart({
   markers,
   details,
 }: TimeChartProps) {
+  const { messages } = useLocale();
   const fill = height === undefined;
   const averages = showAverages ? model.averages : [];
 
@@ -350,7 +360,8 @@ export default function TimeChart({
 
         <InteractivePlot
           model={model}
-          label={describe(title, model, Boolean(markers?.length))}
+          label={describe(title, model, Boolean(markers?.length), messages)}
+          noSampleLabel={messages.common.noSample}
           height={height}
           dimmed={dimmed}
           markers={markers}
@@ -464,15 +475,15 @@ export default function TimeChart({
             >
               {loading ? (
                 <span className="text-sm font-medium text-muted-foreground">
-                  Loading samples…
+                  {messages.chart.loadingSamples}
                 </span>
               ) : (
                 <>
                   <span className="text-sm font-medium text-foreground">
-                    No samples in this range
+                    {messages.chart.noSamplesTitle}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    The poller has not written data for this period yet.
+                    {messages.chart.noSamplesDescription}
                   </span>
                 </>
               )}

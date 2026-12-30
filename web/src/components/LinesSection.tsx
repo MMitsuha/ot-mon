@@ -2,6 +2,7 @@
 
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
+import { useLocale } from "@/components/LocaleProvider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,7 +30,7 @@ import {
   sortLines,
 } from "@/lib/line-view";
 import type { SpeedUnit } from "@/lib/speed-unit";
-import { type DashboardHours, rangeLabel } from "@/lib/time-range";
+import type { DashboardHours } from "@/lib/time-range";
 import type { LineSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import Legend from "./Legend";
@@ -65,11 +66,11 @@ function LineError({
   retrying: boolean;
   retry: () => void;
 }) {
+  const { messages } = useLocale();
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
       <span className="text-destructive">
-        Could not load {subject}.
-        {asOf && ` Showing data from ${dateTime(asOf)}.`}
+        {messages.lines.loadError(subject, asOf ? dateTime(asOf) : undefined)}
       </span>
       <Button
         type="button"
@@ -78,7 +79,7 @@ function LineError({
         disabled={retrying}
         onClick={retry}
       >
-        {retrying ? "Retrying…" : "Retry"}
+        {retrying ? messages.common.retrying : messages.common.retry}
       </Button>
     </div>
   );
@@ -90,23 +91,30 @@ function LineDetail({
   unit,
   line,
 }: LinesProps & { line: LineSummary }) {
+  const { locale, messages } = useLocale();
   const { data, failure } = useLineHistory(device, hours, line.tag);
   const chart = useMemo(
-    () => data && buildLineChart(data, line, hours, unit),
-    [data, line, hours, unit],
+    () => data && buildLineChart(data, line, hours, unit, locale),
+    [data, line, hours, unit, locale],
   );
   // A line with only a relogin in range has no measured rates or traffic.
   const speed = (value: number) =>
     line.coverage ? formatSpeed(value, unit) : "—";
   const metrics = [
-    ["Avg down", speed(line.avgDown)],
-    ["Avg up", speed(line.avgUp)],
-    ["Peak down", speed(line.peakDown)],
-    ["Peak up", speed(line.peakUp)],
-    ["Downloaded", line.coverage ? formatBytes(line.downBytes) : "—"],
-    ["Uploaded", line.coverage ? formatBytes(line.upBytes) : "—"],
-    ["Last seen", dateTime(line.lastSeen)],
-    ["Last relogin", dateTime(line.lastRelogin)],
+    [messages.lines.detail.avgDown, speed(line.avgDown)],
+    [messages.lines.detail.avgUp, speed(line.avgUp)],
+    [messages.lines.detail.peakDown, speed(line.peakDown)],
+    [messages.lines.detail.peakUp, speed(line.peakUp)],
+    [
+      messages.lines.detail.downloaded,
+      line.coverage ? formatBytes(line.downBytes) : "—",
+    ],
+    [
+      messages.lines.detail.uploaded,
+      line.coverage ? formatBytes(line.upBytes) : "—",
+    ],
+    [messages.lines.detail.lastSeen, dateTime(line.lastSeen)],
+    [messages.lines.detail.lastRelogin, dateTime(line.lastRelogin)],
   ];
 
   return (
@@ -124,20 +132,28 @@ function LineDetail({
           </div>
         ))}
       </dl>
-      {failure && <LineError subject="line history" {...failure} />}
+      {failure && (
+        <LineError subject={messages.lines.subjectHistory} {...failure} />
+      )}
       {chart && !chart.empty ? (
         <>
           <Legend
             items={[
               ...chart.series,
-              { label: "Range average", tone: "average" },
+              { label: messages.speed.rangeAverage, tone: "average" },
             ]}
           />
-          <TimeChart model={chart} title={`${line.tag} speed`} height="180px" />
+          <TimeChart
+            model={chart}
+            title={messages.lines.chartTitle(line.tag)}
+            height="180px"
+          />
         </>
       ) : !failure ? (
         <p role="status" className="text-sm text-muted-foreground">
-          {chart ? "No speed samples in this range." : "Loading line history…"}
+          {chart
+            ? messages.lines.noSpeedSamples
+            : messages.lines.loadingHistory}
         </p>
       ) : null}
     </div>
@@ -148,12 +164,16 @@ export function LineTable({
   lines,
   ...props
 }: LinesProps & { lines: LineSummary[] }) {
+  const { locale, messages } = useLocale();
   const [sort, setSort] = useState<LineSort>({
     key: "tag",
     direction: "ascending",
   });
   const [expanded, setExpanded] = useState<string | null>(null);
-  const sorted = useMemo(() => sortLines(lines, sort), [lines, sort]);
+  const sorted = useMemo(
+    () => sortLines(lines, sort, locale),
+    [lines, sort, locale],
+  );
   const speed = (value: number | null) =>
     value === null ? "—" : formatSpeed(value, props.unit);
 
@@ -161,7 +181,7 @@ export function LineTable({
     <Table aria-labelledby="lines-title">
       <TableHeader>
         <TableRow className="bg-muted/30 hover:bg-muted/30">
-          {LINE_COLUMNS.map(({ key, label }) => {
+          {LINE_COLUMNS.map(({ key }) => {
             const direction = key === sort.key ? sort.direction : undefined;
             const Icon = !direction
               ? ArrowUpDown
@@ -194,7 +214,7 @@ export function LineTable({
                     })
                   }
                 >
-                  {label}
+                  {messages.lines.columns[key]}
                   <Icon className="size-3.5" aria-hidden="true" />
                 </button>
               </TableHead>
@@ -218,7 +238,7 @@ export function LineTable({
                     variant="ghost"
                     size="sm"
                     className="-ml-2 h-auto min-h-10 w-max max-w-32 whitespace-normal text-left"
-                    aria-label={`${line.tag} speed history`}
+                    aria-label={messages.lines.speedHistoryAriaLabel(line.tag)}
                     aria-expanded={open}
                     aria-controls={open ? "line-details" : undefined}
                     onClick={() => setExpanded(open ? null : line.tag)}
@@ -234,11 +254,13 @@ export function LineTable({
                   </Button>
                 </TableHead>
                 <TableCell className="py-2 text-left font-sans">
-                  <Badge variant={STATUS_VARIANT[status]}>{status}</Badge>
+                  <Badge variant={STATUS_VARIANT[status]}>
+                    {messages.lines.status[status]}
+                  </Badge>
                   <div className="mt-0.5 text-xs text-muted-foreground">
                     {line.lastSeen
-                      ? `Last seen ${dateTime(line.lastSeen)}`
-                      : "No line samples"}
+                      ? messages.lines.lastSeen(dateTime(line.lastSeen))
+                      : messages.lines.noLineSamples}
                   </div>
                 </TableCell>
                 <TableCell>{speed(line.down)}</TableCell>
@@ -251,7 +273,7 @@ export function LineTable({
                     ? "—"
                     : formatPercent(line.onlineRate)}
                   <div className="mt-0.5 font-sans text-xs text-muted-foreground">
-                    Coverage {formatPercent(line.coverage)}
+                    {messages.lines.coverage(formatPercent(line.coverage))}
                   </div>
                 </TableCell>
                 <TableCell className="pr-4 sm:pr-6">{line.relogins}</TableCell>
@@ -285,6 +307,7 @@ export default function LinesSection(props: LinesProps) {
 }
 
 function DeviceLines(props: LinesProps) {
+  const { messages } = useLocale();
   const { data, failure } = useLines(props.device, props.hours);
   return (
     <>
@@ -292,15 +315,15 @@ function DeviceLines(props: LinesProps) {
         <Card className="gap-0 overflow-hidden py-0">
           <CardHeader className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-border py-4 [.border-b]:pb-4">
             <CardTitle className="text-base">
-              <h2 id="lines-title">Line Statistics</h2>
+              <h2 id="lines-title">{messages.lines.title}</h2>
             </CardTitle>
             <span className="text-xs text-muted-foreground">
-              Upload share by bytes · Coverage by device samples
+              {messages.lines.subtitle}
             </span>
           </CardHeader>
           {failure && (
             <CardContent className="py-4">
-              <LineError subject="line statistics" {...failure} />
+              <LineError subject={messages.lines.subjectStats} {...failure} />
             </CardContent>
           )}
           {data?.lines.length ? (
@@ -313,8 +336,10 @@ function DeviceLines(props: LinesProps) {
               role="status"
             >
               {data
-                ? `No line samples in the last ${rangeLabel(props.hours)}.`
-                : "Loading line statistics…"}
+                ? messages.lines.noSamplesInRange(
+                    messages.timeRange.phrase(props.hours),
+                  )
+                : messages.lines.loadingStats}
             </CardContent>
           ) : null}
         </Card>

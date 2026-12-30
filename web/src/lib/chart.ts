@@ -43,6 +43,8 @@ export interface ChartSpec<T> {
   format: (value: number) => string;
   /** Formats y-axis labels; defaults to `format`. */
   formatTick?: (value: number) => string;
+  /** Prefix before each reference average label; defaults to "Avg". */
+  averageLabelPrefix?: string;
 }
 
 export interface ChartSeries {
@@ -317,7 +319,7 @@ export function buildChart<T>(spec: ChartSpec<T>): ChartModel {
         {
           tone: item.tone,
           position,
-          label: `Avg ${spec.series[index].averagePrefix ?? ""}${spec.format(item.average)}`,
+          label: `${spec.averageLabelPrefix ?? "Avg"} ${spec.series[index].averagePrefix ?? ""}${spec.format(item.average)}`,
           side: placement.side,
           above,
         },

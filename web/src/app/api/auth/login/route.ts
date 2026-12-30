@@ -1,5 +1,10 @@
 import { type NextRequest, NextResponse } from "next/server";
 import {
+  getMessages,
+  LOCALE_COOKIE_NAME,
+  resolveLocale,
+} from "@/lib/i18n";
+import {
   apiTokenIsValid,
   browserWriteIsCrossOrigin,
   createSessionToken,
@@ -20,8 +25,14 @@ function jsonError(message: string, status: number): NextResponse {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
+  const locale = resolveLocale(
+    request.cookies.get(LOCALE_COOKIE_NAME)?.value,
+    request.headers.get("accept-language"),
+  );
+  const { apiErrors } = getMessages(locale).auth;
+
   if (browserWriteIsCrossOrigin(request)) {
-    return jsonError("不允许跨站登录", 403);
+    return jsonError(apiErrors.crossSite, 403);
   }
 
   let config;
@@ -29,19 +40,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     config = readWebAuthConfig();
   } catch (error) {
     if (error instanceof WebAuthConfigurationError) {
-      return jsonError("暂时无法从外网登录，请检查服务端令牌及会话配置", 503);
+      return jsonError(apiErrors.misconfigured, 503);
     }
     throw error;
   }
 
   const body: unknown = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return jsonError("请求格式不正确", 400);
+    return jsonError(apiErrors.invalidFormat, 400);
   }
 
   const { token } = body as Record<string, unknown>;
   if (typeof token !== "string" || !apiTokenIsValid(token, config)) {
-    return jsonError("API Token 不正确", 401);
+    return jsonError(apiErrors.invalidToken, 401);
   }
 
   const response = NextResponse.json(

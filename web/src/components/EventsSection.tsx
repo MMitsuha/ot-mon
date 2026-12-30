@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import useSWR from "swr";
+import { useLocale } from "@/components/LocaleProvider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,7 +39,7 @@ import {
 } from "@/lib/events";
 import { formatDateTime } from "@/lib/format";
 import { buildApiUrl, fetchJson } from "@/lib/http";
-import type { DashboardHours } from "@/lib/time-range";
+import { type DashboardHours, parseRangeParam } from "@/lib/time-range";
 import type { ReloginEventSummary, ReloginEventsResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -70,17 +71,22 @@ function EventSummary({
   summary: ReloginEventSummary;
   allDevices: boolean;
 }) {
+  const { messages } = useLocale();
   const { busiest } = summary;
   const metrics = [
     {
-      label: "Uploaded",
+      label: messages.events.uploaded,
       count: summary.succeeded,
       tone: "text-series-accent-label",
     },
-    { label: "Failed", count: summary.failed, tone: "text-destructive" },
-    { label: "Disconnect", count: summary.automatic },
-    { label: "Daily", count: summary.daily },
-    { label: "Manual", count: summary.manual },
+    {
+      label: messages.events.failed,
+      count: summary.failed,
+      tone: "text-destructive",
+    },
+    { label: messages.events.filters.auto_disconnect, count: summary.automatic },
+    { label: messages.events.filters.daily_schedule, count: summary.daily },
+    { label: messages.events.filters.manual, count: summary.manual },
   ];
 
   return (
@@ -100,7 +106,7 @@ function EventSummary({
       ))}
       {busiest ? (
         <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 sm:ml-auto">
-          <dt>Busiest line</dt>
+          <dt>{messages.events.busiestLine}</dt>
           <dd className="wrap-anywhere font-medium text-foreground tabular-nums">
             {allDevices && busiest.device ? `${busiest.device} / ` : ""}
             {busiest.tag} ({busiest.count})
@@ -122,6 +128,7 @@ export default function EventsSection({
   disable,
   dimmed,
 }: EventsSectionProps) {
+  const { locale, messages } = useLocale();
   const [filter, setFilter] = useState<EventFilter>("all");
   const [selection, setSelection] = useState({ view: "", value: "all" });
   const lineTrigger = useRef<HTMLButtonElement>(null);
@@ -148,24 +155,27 @@ export default function EventsSection({
   const events = current?.events ?? [];
   const shown = filterEvents(events, filter);
   const rows = expanded ? shown : shown.slice(0, EVENT_PREVIEW_LIMIT);
+  const rangeText =
+    locale === "en"
+      ? rangeLabel
+      : messages.timeRange.phrase(parseRangeParam(rangeLabel) ?? hours);
 
   let emptyText = "";
   if (line && filtered.isLoading) {
-    emptyText = "Loading events…";
+    emptyText = messages.events.loading;
   } else if (current && shown.length === 0) {
     if (current.truncated) {
-      emptyText = `No matches among the latest ${events.length} events.`;
+      emptyText = messages.events.emptyTruncated(events.length);
     } else if (line || events.length > 0) {
-      emptyText = `No events match this filter in the last ${rangeLabel}.`;
+      emptyText = messages.events.emptyFiltered(rangeText);
     } else if (disable) {
-      emptyText = "Monitoring and relogins are disabled for this device.";
+      emptyText = messages.events.emptyDisabled;
     } else if (dry) {
-      emptyText =
-        "This device runs in dry mode. Monitoring continues without relogins.";
+      emptyText = messages.events.emptyDry;
     } else {
       emptyText = allDevices
-        ? `No relogins recorded on any device in the last ${rangeLabel}.`
-        : `No relogins recorded in the last ${rangeLabel}.`;
+        ? messages.events.emptyAllDevices(rangeText)
+        : messages.events.emptySingleDevice(rangeText);
     }
   }
 
@@ -189,22 +199,22 @@ export default function EventsSection({
                   className="size-4 text-muted-foreground"
                   aria-hidden="true"
                 />
-                Relogin Events
+                {messages.events.title}
               </h2>
             </CardTitle>
             {summary ? (
               <CardDescription className="tabular-nums" aria-live="polite">
-                {summary.total} in the last {rangeLabel}
+                {messages.events.totalInRange(summary.total, rangeText)}
                 {summary.latest ? (
                   <>
-                    {" · Latest "}
+                    {messages.events.latestPrefix}
                     <time dateTime={summary.latest}>
                       {formatDateTime(Date.parse(summary.latest))}
                     </time>
                   </>
                 ) : null}
                 {current?.truncated
-                  ? ` · Table limited to the latest ${events.length}`
+                  ? messages.events.truncatedNote(events.length)
                   : ""}
               </CardDescription>
             ) : null}
@@ -219,12 +229,14 @@ export default function EventsSection({
               >
                 <SelectTrigger
                   ref={lineTrigger}
-                  aria-label="Filter events by line"
+                  aria-label={messages.events.filterByLineAriaLabel}
                   size="sm"
                   className="max-w-full min-w-28 sm:max-w-48"
                 >
                   <SelectValue>
-                    <span className="truncate">{line ?? "All lines"}</span>
+                    <span className="truncate">
+                      {line ?? messages.events.allLines}
+                    </span>
                   </SelectValue>
                 </SelectTrigger>
                 {/* A delayed timeline above can move the trigger offscreen
@@ -236,7 +248,7 @@ export default function EventsSection({
                   }
                   className="max-w-[min(20rem,90vw)]"
                 >
-                  <SelectItem value="all">All lines</SelectItem>
+                  <SelectItem value="all">{messages.events.allLines}</SelectItem>
                   {lines.map((tag) => (
                     <SelectItem
                       key={tag}
@@ -254,7 +266,7 @@ export default function EventsSection({
               variant="outline"
               size="sm"
               className="max-w-full overflow-x-auto"
-              aria-label="Filter events"
+              aria-label={messages.events.filterAriaLabel}
               value={filter}
               onValueChange={(value) => {
                 if (value) setFilter(value as EventFilter);
@@ -266,7 +278,7 @@ export default function EventsSection({
                   value={option.value}
                   className="px-1.5 data-[state=on]:font-medium sm:px-2.5"
                 >
-                  {option.label}
+                  {messages.events.filters[option.value]}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
@@ -278,7 +290,7 @@ export default function EventsSection({
             role="alert"
             className="flex items-center gap-3 py-3 text-sm text-destructive"
           >
-            Could not refresh events for this line.
+            {messages.events.lineRefreshError}
             <Button
               type="button"
               size="sm"
@@ -286,7 +298,7 @@ export default function EventsSection({
               disabled={filtered.isValidating}
               onClick={() => void filtered.mutate()}
             >
-              Retry
+              {messages.common.retry}
             </Button>
           </CardContent>
         ) : null}
@@ -304,19 +316,31 @@ export default function EventsSection({
             <Table className={allDevices ? "min-w-[780px]" : "min-w-[640px]"}>
               <TableHeader>
                 <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="w-[140px] pl-6">Time</TableHead>
+                  <TableHead className="w-[140px] pl-6">
+                    {messages.events.columns.time}
+                  </TableHead>
                   {allDevices ? (
-                    <TableHead className="w-[150px]">Device</TableHead>
+                    <TableHead className="w-[150px]">
+                      {messages.events.columns.device}
+                    </TableHead>
                   ) : null}
-                  <TableHead className="w-[100px]">Line</TableHead>
-                  <TableHead className="w-[130px]">Trigger</TableHead>
-                  <TableHead className="w-[180px]">New MAC</TableHead>
-                  <TableHead className="min-w-[240px] pr-6">Result</TableHead>
+                  <TableHead className="w-[100px]">
+                    {messages.events.columns.line}
+                  </TableHead>
+                  <TableHead className="w-[130px]">
+                    {messages.events.columns.trigger}
+                  </TableHead>
+                  <TableHead className="w-[180px]">
+                    {messages.events.columns.newMac}
+                  </TableHead>
+                  <TableHead className="min-w-[240px] pr-6">
+                    {messages.events.columns.result}
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((event) => {
-                  const trigger = describeTrigger(event.trigger);
+                  const trigger = describeTrigger(event.trigger, locale);
                   return (
                     <TableRow key={event.id}>
                       <TableCell className="pl-6 font-mono text-xs tabular-nums whitespace-nowrap">
@@ -345,9 +369,14 @@ export default function EventsSection({
                         )}
                       >
                         {event.success ? (
-                          <Badge variant="success">Uploaded</Badge>
+                          <Badge variant="success">
+                            {messages.events.uploaded}
+                          </Badge>
                         ) : (
-                          <>Failed{event.error ? ` — ${event.error}` : ""}</>
+                          <>
+                            {messages.events.failed}
+                            {event.error ? ` — ${event.error}` : ""}
+                          </>
                         )}
                       </TableCell>
                     </TableRow>
@@ -370,7 +399,9 @@ export default function EventsSection({
                   ) : (
                     <ChevronDown className="size-4" aria-hidden="true" />
                   )}
-                  {expanded ? "Show fewer" : `Show all ${shown.length}`}
+                  {expanded
+                    ? messages.events.showFewer
+                    : messages.events.showAll(shown.length)}
                 </Button>
               </div>
             ) : null}

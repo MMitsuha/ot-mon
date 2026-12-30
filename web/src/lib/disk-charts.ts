@@ -6,6 +6,7 @@ import {
   formatPercent,
   formatWholePercent,
 } from "@/lib/format";
+import { DEFAULT_LOCALE, getMessages, type Locale } from "@/lib/i18n";
 import { averageBy, usagePercent } from "@/lib/metrics";
 import type { DiskDataPoint, DiskSummary, PerDiskSeries } from "@/lib/types";
 
@@ -171,9 +172,11 @@ export function buildDiskCharts(
   shown: ReadonlySet<DiskSeriesKey>,
   range: DiskRange,
   stats?: DiskSummary,
+  locale: Locale = DEFAULT_LOCALE,
 ): DiskChart[] {
+  const messages = getMessages(locale);
   const { allDevices = false, ...timeRange } = range;
-  return DISK_CHARTS.flatMap(({ key, title, series, ...scale }) => {
+  return DISK_CHARTS.flatMap(({ key, series, ...scale }) => {
     const visible = series.filter((item) => shown.has(item.key));
     if (visible.length === 0) return [];
     // The fleet sums utilization across disks, so it can exceed 100%.
@@ -184,12 +187,14 @@ export function buildDiskCharts(
       ...timeRange,
       points,
       time: (point) => Date.parse(point.timestamp),
+      averageLabelPrefix: messages.common.avg,
       series: visible.map((item) => ({
         ...item,
+        label: messages.disks.series[item.key],
         average: seriesStats(item.key, stats)?.average,
       })),
     });
-    return [{ key, title, model }];
+    return [{ key, title: messages.disks.charts[key], model }];
   });
 }
 
@@ -198,7 +203,9 @@ export function buildDiskView(
   disk: PerDiskSeries,
   shown: ReadonlySet<DiskSeriesKey>,
   range: DiskRange,
+  locale: Locale = DEFAULT_LOCALE,
 ): DiskView {
+  const messages = getMessages(locale);
   const latest = disk.data.at(-1);
   const total = disk.total || latest?.total || 0;
   const used = latest?.used ?? 0;
@@ -207,8 +214,12 @@ export function buildDiskView(
       .filter((item) => item.key !== "space")
       .map((item) => {
         const stats = seriesStats(item.key, disk.stats);
+        const seriesLabel = messages.disks.series[item.key];
         return {
-          label: key === "throughput" ? `${item.label} avg` : item.label,
+          label:
+            key === "throughput"
+              ? messages.disks.throughputAvgLabel(seriesLabel)
+              : seriesLabel,
           value:
             stats === null
               ? "—"
@@ -221,9 +232,9 @@ export function buildDiskView(
   return {
     sn: disk.sn,
     type: (disk.diskType ?? "").toUpperCase(),
-    capacity: `${formatBytes(used)} of ${formatBytes(total)}`,
+    capacity: messages.disks.capacity(formatBytes(used), formatBytes(total)),
     percent: usagePercent(used, total),
     metrics,
-    charts: buildDiskCharts(disk.data, shown, range, disk.stats),
+    charts: buildDiskCharts(disk.data, shown, range, disk.stats, locale),
   };
 }

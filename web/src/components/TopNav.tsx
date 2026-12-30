@@ -2,6 +2,8 @@
 
 import { Activity, LogOut, Moon, Sun } from "lucide-react";
 import type { MouseEvent } from "react";
+import LanguageSwitcher from "@/components/LanguageSwitcher";
+import { useLocale } from "@/components/LocaleProvider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,7 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import { dashboardSearch } from "@/lib/dashboard";
 import { toggleTheme } from "@/lib/theme";
 import type { DashboardHours } from "@/lib/time-range";
@@ -40,6 +42,7 @@ export default function TopNav({
   onSelectDevice,
   canSignOut,
 }: TopNavProps) {
+  const { messages } = useLocale();
   const select = (event: MouseEvent<HTMLAnchorElement>, ip: string) => {
     // Plain clicks switch in place; modified clicks open the link as usual.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)
@@ -51,7 +54,12 @@ export default function TopNav({
     devices.length === 0
       ? []
       : [
-          { ip: ALL_DEVICES, name: ALL_DEVICES_NAME, ipLabel: "", disable: false },
+          {
+            ip: ALL_DEVICES,
+            name: messages.common.allDevices,
+            ipLabel: "",
+            disable: false,
+          },
           ...devices.map((device) => ({
             ip: device.device_ip,
             name: device.device_name,
@@ -64,7 +72,7 @@ export default function TopNav({
     <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur-md">
       <nav
         className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2.5 px-4 py-3 sm:px-6"
-        aria-label="Dashboard"
+        aria-label={messages.nav.dashboardAriaLabel}
       >
         <div className="flex shrink-0 items-center gap-2">
           <span className="flex size-7 items-center justify-center rounded-md bg-success/15 text-success dark:bg-success/20">
@@ -90,11 +98,11 @@ export default function TopNav({
                 }}
               >
                 <SelectTrigger
-                  aria-label="Device"
+                  aria-label={messages.nav.deviceAriaLabel}
                   size="sm"
                   className="min-w-0 flex-1 bg-card sm:min-w-64 sm:flex-initial"
                 >
-                  <SelectValue placeholder="Select device" />
+                  <SelectValue placeholder={messages.nav.selectDevice} />
                 </SelectTrigger>
                 <SelectContent align="start">
                   {items.map((item) => (
@@ -116,7 +124,7 @@ export default function TopNav({
                               variant="outline"
                               className={cn("shrink-0", DISABLED_BADGE_CLASS)}
                             >
-                              Disabled
+                              {messages.nav.disabled}
                             </Badge>
                           ) : null}
                         </span>
@@ -131,13 +139,13 @@ export default function TopNav({
                 variant="secondary"
                 className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
               >
-                {devices.length} devices
+                {messages.nav.deviceCount(devices.length)}
               </Badge>
             </div>
           ) : (
             <ul
               className="flex flex-wrap items-center gap-1"
-              aria-label="Devices"
+              aria-label={messages.nav.devicesAriaLabel}
             >
               {items.map((item) => {
                 const active = item.ip === deviceIp;
@@ -163,7 +171,7 @@ export default function TopNav({
                       ) : null}
                       {item.disable ? (
                         <Badge variant="outline" className={DISABLED_BADGE_CLASS}>
-                          Disabled
+                          {messages.nav.disabled}
                         </Badge>
                       ) : null}
                     </a>
@@ -174,13 +182,14 @@ export default function TopNav({
           )}
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-2 sm:ml-0">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0">
+          <LanguageSwitcher />
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            aria-label="Toggle dark mode"
-            title="Toggle dark mode"
+            aria-label={messages.nav.toggleDarkMode}
+            title={messages.nav.toggleDarkMode}
             onClick={() => toggleTheme(document.documentElement)}
           >
             <Sun className="hidden size-4 dark:block" aria-hidden="true" />
@@ -190,7 +199,7 @@ export default function TopNav({
             <form action="/api/auth/logout" method="post">
               <Button type="submit" variant="outline" size="sm">
                 <LogOut className="size-3.5" aria-hidden="true" />
-                退出
+                {messages.nav.signOut}
               </Button>
             </form>
           ) : null}

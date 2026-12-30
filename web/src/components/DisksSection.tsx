@@ -1,6 +1,7 @@
 "use client";
 
 import { HardDrive } from "lucide-react";
+import { useLocale } from "@/components/LocaleProvider";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -45,6 +46,7 @@ export default function DisksSection({
   allDevices,
   dimmed,
 }: DisksSectionProps) {
+  const { messages } = useLocale();
   return (
     <section aria-labelledby="disks-title">
       <Card className="gap-0 py-0">
@@ -61,14 +63,14 @@ export default function DisksSection({
                   className="size-4 text-muted-foreground"
                   aria-hidden="true"
                 />
-                Disks
+                {messages.disks.title}
               </h2>
             </CardTitle>
             {disks ? (
               <CardDescription className="tabular-nums">
                 {allDevices
-                  ? "Combined across devices"
-                  : `${disks.length} ${disks.length === 1 ? "disk" : "disks"}`}
+                  ? messages.disks.combinedAcrossDevices
+                  : messages.disks.diskCount(disks.length)}
               </CardDescription>
             ) : null}
           </div>
@@ -89,7 +91,7 @@ export default function DisksSection({
                     id={labelId}
                     className="text-xs font-medium uppercase tracking-wider text-muted-foreground"
                   >
-                    {chart.title}
+                    {messages.disks.charts[chart.key]}
                   </span>
                   <ToggleGroup
                     type="multiple"
@@ -119,7 +121,7 @@ export default function DisksSection({
                           )}
                           aria-hidden="true"
                         />
-                        {series.label}
+                        {messages.disks.series[series.key]}
                       </ToggleGroupItem>
                     ))}
                   </ToggleGroup>
@@ -134,8 +136,8 @@ export default function DisksSection({
             {disks.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {allDevices
-                  ? "No disks reported by any device in the selected range."
-                  : "No disks reported by this device in the selected range."}
+                  ? messages.disks.emptyAllDevices
+                  : messages.disks.emptySingleDevice}
               </p>
             ) : (
               <div className="divide-y divide-border">
@@ -144,7 +146,7 @@ export default function DisksSection({
                   return (
                     <article
                       key={disk.sn}
-                      aria-label={`Disk ${disk.sn}`}
+                      aria-label={messages.disks.diskAriaLabel(disk.sn)}
                       className="grid grid-cols-1 gap-6 py-6 first:pt-0 last:pb-0 lg:grid-cols-[280px_minmax(0,1fr)]"
                     >
                       <div className="flex min-w-0 flex-col gap-4">
@@ -182,7 +184,9 @@ export default function DisksSection({
                             indicatorClassName={
                               high ? "bg-warning" : "bg-series-accent"
                             }
-                            aria-label={`Disk ${disk.sn} space in use`}
+                            aria-label={messages.disks.spaceProgressAriaLabel(
+                              disk.sn,
+                            )}
                           />
                         </div>
 
@@ -200,10 +204,10 @@ export default function DisksSection({
                               </dd>
                               {metric.peak && (
                                 <dd className="text-xs tabular-nums text-muted-foreground">
-                                  Peak {metric.peak}
+                                  {messages.disks.peakLabel(metric.peak)}
                                   {metric.p95 && (
                                     <span className="block">
-                                      P95 {metric.p95}
+                                      {messages.disks.p95Label(metric.p95)}
                                     </span>
                                   )}
                                 </dd>
@@ -227,11 +231,11 @@ export default function DisksSection({
                             </div>
                             <TimeChart
                               model={chart.model}
-                              title={
-                                allDevices
-                                  ? `All devices ${chart.title.toLowerCase()}`
-                                  : `Disk ${disk.sn} ${chart.title.toLowerCase()}`
-                              }
+                              title={messages.disks.chartAriaLabel(
+                                allDevices,
+                                disk.sn,
+                                chart.title,
+                              )}
                               height={
                                 disk.charts.length > 1 ? "150px" : "200px"
                               }
@@ -242,7 +246,7 @@ export default function DisksSection({
                         {disk.charts.length === 0 ? (
                           <div className="flex min-h-[120px] items-center justify-center rounded-lg border border-dashed border-border p-6 text-center">
                             <p className="text-sm text-muted-foreground">
-                              Pick a series above to chart it.
+                              {messages.disks.pickSeriesHint}
                             </p>
                           </div>
                         ) : null}

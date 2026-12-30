@@ -2,10 +2,11 @@
 
 import { Fragment } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
+import { useLocale } from "@/components/LocaleProvider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import { buildManageBasePath } from "@/lib/device-proxy";
 import { DASHBOARD_TIME_RANGES, type DashboardHours } from "@/lib/time-range";
 import { cn } from "@/lib/utils";
@@ -17,12 +18,13 @@ export function RangeControl({
   hours: DashboardHours;
   onChange: (hours: DashboardHours) => void;
 }) {
+  const { messages } = useLocale();
   return (
     <ToggleGroup
       type="single"
       variant="outline"
       size="sm"
-      aria-label="Time range"
+      aria-label={messages.timeRange.ariaLabel}
       value={String(hours)}
       onValueChange={(value) => {
         if (value) onChange(Number(value) as DashboardHours);
@@ -66,6 +68,7 @@ export default function DeviceHeader({
   hours,
   onHoursChange,
 }: DeviceHeaderProps) {
+  const { messages } = useLocale();
   const fleet = deviceIp === ALL_DEVICES;
 
   return (
@@ -73,17 +76,15 @@ export default function DeviceHeader({
       <div className="flex min-w-0 flex-col gap-1.5">
         <span className="font-mono text-xs uppercase tracking-wider text-muted-foreground tabular-nums">
           {fleet
-            ? "Fleet · combined"
-            : deviceIp
-              ? `Device · ${deviceIp}`
-              : "Device"}
+            ? messages.header.fleetEyebrow
+            : messages.header.deviceEyebrow(deviceIp)}
         </span>
         {/* Keyed by deviceIp so switching devices settles cleanly rather than replacing mid-word. */}
         <h1
           key={deviceIp}
           className="wrap-anywhere text-2xl font-semibold tracking-tight text-foreground sm:text-3xl animate-in fade-in slide-in-from-bottom-1 duration-200 fill-mode-backwards"
         >
-          {fleet ? ALL_DEVICES_NAME : deviceName || deviceIp || "\u00A0"}
+          {fleet ? messages.common.allDevices : deviceName || deviceIp || "\u00A0"}
         </h1>
         {/* Keeps its line while empty, so the content below never shifts. */}
         <p className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground tabular-nums">
@@ -102,7 +103,9 @@ export default function DeviceHeader({
               variant={disable ? "secondary" : "warning"}
               className={cn(details.length > 0 && "ml-1")}
             >
-              {disable ? "Disabled · not monitored" : "Dry · monitor only"}
+              {disable
+                ? messages.header.disabledBadge
+                : messages.header.dryBadge}
             </Badge>
           ) : null}
         </p>
@@ -120,7 +123,7 @@ export default function DeviceHeader({
                 className="size-3.5 animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
               />
-              <span>Loading…</span>
+              <span>{messages.common.loading}</span>
             </span>
           ) : null}
         </span>
@@ -132,7 +135,7 @@ export default function DeviceHeader({
               target="_blank"
               rel="noopener"
             >
-              Manage
+              {messages.header.manage}
               <ExternalLink className="size-3.5" aria-hidden="true" />
             </a>
           </Button>

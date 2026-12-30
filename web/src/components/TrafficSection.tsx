@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useLocale } from "@/components/LocaleProvider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -19,17 +20,27 @@ import { trafficTotal, uploadShares } from "@/lib/traffic";
 import { cn } from "@/lib/utils";
 import Legend from "./Legend";
 
-const SERIES = [
-  { label: "Download", tone: "ink", field: "downBytes", arrow: "↓" },
-  { label: "Upload", tone: "accent", field: "upBytes", arrow: "↑" },
-] as const;
-
 function TrafficTotals({ days }: { days: TrafficDay[] }) {
+  const { messages } = useLocale();
+  const series = [
+    {
+      label: messages.common.download,
+      tone: "ink",
+      field: "downBytes",
+      arrow: "↓",
+    },
+    {
+      label: messages.common.upload,
+      tone: "accent",
+      field: "upBytes",
+      arrow: "↑",
+    },
+  ] as const;
   const periods = [
-    { label: "Today", dates: days.slice(-1) },
-    { label: "Yesterday", dates: days.slice(-2, -1) },
-    { label: "Last 7 days", dates: days.slice(-7) },
-    { label: "Last 30 days", dates: days },
+    { label: messages.traffic.today, dates: days.slice(-1) },
+    { label: messages.traffic.yesterday, dates: days.slice(-2, -1) },
+    { label: messages.traffic.last7Days, dates: days.slice(-7) },
+    { label: messages.traffic.last30Days, dates: days },
   ];
   return (
     <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -39,10 +50,12 @@ function TrafficTotals({ days }: { days: TrafficDay[] }) {
           <div key={label}>
             <dt className="mb-1 text-xs font-medium text-muted-foreground">
               {label}
-              {total.sampleCount > 0 && total.partial ? " · Partial" : null}
+              {total.sampleCount > 0 && total.partial
+                ? messages.traffic.partialSuffix
+                : null}
             </dt>
             <dd className="flex flex-col flex-wrap gap-x-4 font-mono text-sm font-medium tabular-nums lg:flex-row">
-              {SERIES.map(({ label, field, arrow }) => (
+              {series.map(({ label: seriesLabel, field, arrow }) => (
                 <span
                   key={field}
                   className={cn(
@@ -53,7 +66,8 @@ function TrafficTotals({ days }: { days: TrafficDay[] }) {
                   )}
                 >
                   <span className="sr-only">
-                    {label} {total.sampleCount ? "" : "No samples"}
+                    {seriesLabel}{" "}
+                    {total.sampleCount ? "" : messages.common.noSamples}
                   </span>
                   <span aria-hidden="true">{arrow} </span>
                   {total.sampleCount ? (
@@ -72,6 +86,7 @@ function TrafficTotals({ days }: { days: TrafficDay[] }) {
 }
 
 function DailyBars({ days }: { days: TrafficDay[] }) {
+  const { messages } = useLocale();
   const last = days.length - 1;
   const [index, setIndex] = useState(last);
   const active = days[index];
@@ -79,10 +94,11 @@ function DailyBars({ days }: { days: TrafficDay[] }) {
   const unit = [1024 ** 4, 1024 ** 3, 1024 ** 2].find((n) => n <= peak) ?? 1024;
   const top = Math.max(unit, niceMax(peak, unit));
   const date =
-    formatMonthDay(active.start) + (index === last ? " · Today so far" : "");
+    formatMonthDay(active.start) +
+    (index === last ? messages.traffic.todaySoFarSuffix : "");
   const detail = active.sampleCount
-    ? `${active.partial ? "Partial · " : ""}Download ${formatBytes(active.downBytes)} · Upload ${formatBytes(active.upBytes)}`
-    : "No samples";
+    ? `${active.partial ? messages.traffic.partialPrefix : ""}${messages.traffic.dailyDetail(formatBytes(active.downBytes), formatBytes(active.upBytes))}`
+    : messages.common.noSamples;
 
   return (
     <figure className="m-0 min-w-0 space-y-3">
@@ -110,7 +126,7 @@ function DailyBars({ days }: { days: TrafficDay[] }) {
               )}
               aria-hidden="true"
             >
-              {SERIES.map(({ field }) => (
+              {(["downBytes", "upBytes"] as const).map((field) => (
                 <div
                   key={field}
                   className={cn(
@@ -129,7 +145,7 @@ function DailyBars({ days }: { days: TrafficDay[] }) {
             min={0}
             max={last}
             value={index}
-            aria-label="Daily traffic by local date"
+            aria-label={messages.traffic.dailySliderAriaLabel}
             aria-valuetext={`${date} · ${detail}`}
             className="absolute inset-0 m-0 size-full cursor-crosshair touch-pan-y opacity-0"
             onChange={(event) => setIndex(event.currentTarget.valueAsNumber)}
@@ -150,7 +166,9 @@ function DailyBars({ days }: { days: TrafficDay[] }) {
         >
           <span>{formatMonthDay(days[0].start)}</span>
           <span>{formatMonthDay(days[Math.floor(last / 2)].start)}</span>
-          <span className="font-medium text-foreground">Today</span>
+          <span className="font-medium text-foreground">
+            {messages.traffic.today}
+          </span>
         </div>
       </div>
       <figcaption className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs tabular-nums">
@@ -168,13 +186,16 @@ function UploadShare({
   devices: TrafficDevice[];
   period: TrafficPeriod;
 }) {
+  const { messages } = useLocale();
   return (
     <div className="min-w-0 border-t pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
-      <h3 className="mb-2 text-sm font-medium">Upload share · {period}D</h3>
+      <h3 className="mb-2 text-sm font-medium">
+        {messages.traffic.uploadShareTitle(period)}
+      </h3>
       <ul
         className="max-h-40 space-y-2.5 overflow-y-auto text-xs focus-visible:ring-2 focus-visible:ring-ring"
         tabIndex={devices.length > 5 ? 0 : undefined}
-        aria-label="Upload share by device"
+        aria-label={messages.traffic.uploadShareAriaLabel}
       >
         {uploadShares(devices, period).map(
           ({ device_ip, device_name, bytes, percent }) => (
@@ -187,7 +208,7 @@ function UploadShare({
                   {device_name}
                 </span>
                 <span className="font-mono text-muted-foreground tabular-nums">
-                  {bytes === null ? "No samples" : formatBytes(bytes)}
+                  {bytes === null ? messages.common.noSamples : formatBytes(bytes)}
                 </span>
                 <span className="w-12 text-right font-mono tabular-nums">
                   {percent === null ? "–" : formatPercent(percent)}
@@ -214,6 +235,7 @@ export function TrafficReport({
   data: TrafficResponse;
   period: TrafficPeriod;
 }) {
+  const { messages } = useLocale();
   const days = data.days.slice(-period);
   const sampled = days.some((day) => day.sampleCount);
   return (
@@ -233,7 +255,7 @@ export function TrafficReport({
             className="my-auto py-6 text-center text-sm text-muted-foreground"
             role="status"
           >
-            No traffic samples in the last {period} days
+            {messages.traffic.noTrafficInPeriod(period)}
           </p>
         )}
         {data.devices.length > 0 && (
@@ -241,34 +263,40 @@ export function TrafficReport({
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        Estimated from samples by local date, including today so far.
+        {messages.traffic.footnote}
         {sampled &&
           days.some((day) => day.partial) &&
-          " Hatching marks incomplete days."}
+          messages.traffic.footnotePartial}
       </p>
     </>
   );
 }
 
 export default function TrafficSection({ device }: { device: string }) {
+  const { locale, messages } = useLocale();
   const [period, setPeriod] = useState<TrafficPeriod>(7);
   const { data, error, isValidating, mutate } = useTraffic(device);
   if (!device) return null;
+  const legendItems = [
+    { label: messages.common.download, tone: "ink" },
+    { label: messages.common.upload, tone: "accent" },
+  ] as const;
+
   return (
     <section aria-labelledby="traffic-title">
       <Card className="gap-4">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 border-b border-border/60 [.border-b]:pb-4">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
             <CardTitle className="text-base">
-              <h2 id="traffic-title">Traffic</h2>
+              <h2 id="traffic-title">{messages.traffic.title}</h2>
             </CardTitle>
-            <Legend items={SERIES} />
+            <Legend items={legendItems} />
           </div>
           <ToggleGroup
             type="single"
             variant="outline"
             size="sm"
-            aria-label="Daily traffic and upload share period"
+            aria-label={messages.traffic.periodAriaLabel}
             value={String(period)}
             onValueChange={(value) => {
               if (value) setPeriod(value === "7" ? 7 : 30);
@@ -292,8 +320,8 @@ export default function TrafficSection({ device }: { device: string }) {
               role="alert"
             >
               <span className="text-destructive">
-                {describeRequestError(error)}
-                {data && " Showing the last successful load."}
+                {describeRequestError(error, locale)}
+                {data && messages.traffic.showingLastLoad}
               </span>
               <Button
                 size="sm"
@@ -301,7 +329,7 @@ export default function TrafficSection({ device }: { device: string }) {
                 disabled={isValidating}
                 onClick={() => void mutate()}
               >
-                {isValidating ? "Retrying…" : "Retry"}
+                {isValidating ? messages.common.retrying : messages.common.retry}
               </Button>
             </div>
           ) : null}
@@ -312,7 +340,7 @@ export default function TrafficSection({ device }: { device: string }) {
               className="text-center text-sm text-muted-foreground"
               role="status"
             >
-              Loading traffic…
+              {messages.traffic.loading}
             </p>
           ) : null}
         </CardContent>

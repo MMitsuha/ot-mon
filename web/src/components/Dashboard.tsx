@@ -2,6 +2,7 @@
 
 import { Server } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useLocale } from "@/components/LocaleProvider";
 import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -11,7 +12,7 @@ import {
   useLoginRedirect,
 } from "@/hooks/use-dashboard-data";
 import { useSpeedUnit } from "@/hooks/use-speed-unit";
-import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import { buildChart, type SeriesSpec } from "@/lib/chart";
 import {
   dashboardSearch,
@@ -102,6 +103,7 @@ export default function Dashboard({
   initialHours,
   canSignOut,
 }: DashboardProps) {
+  const { locale, messages } = useLocale();
   const [selection, setSelection] = useState(initialDevice);
   const [hours, setHours] = useState<DashboardHours>(initialHours);
   const [diskSeries, setDiskSeries] = useState(DEFAULT_DISK_SERIES);
@@ -140,7 +142,8 @@ export default function Dashboard({
   }, [deviceIp, hours]);
 
   const deviceName =
-    device?.device_name ?? (allDevices ? ALL_DEVICES_NAME : undefined);
+    device?.device_name ??
+    (allDevices ? messages.common.allDevices : undefined);
   useEffect(() => {
     document.title = pageTitle(deviceName);
   }, [deviceName]);
@@ -160,16 +163,30 @@ export default function Dashboard({
   const upload = latest
     ? formatSpeed(latest.totalUpSpeed, speedUnit)
     : undefined;
-  const figures = overviewFigures(summary, hardware?.payload, speedUnit);
+  const figures = overviewFigures(
+    summary,
+    hardware?.payload,
+    speedUnit,
+    locale,
+  );
 
   const speedModel = useMemo(
     () =>
       buildChart({
         points: speed?.payload.points ?? [],
         time: timeOf,
+        averageLabelPrefix: messages.common.avg,
         series: [
-          { ...SPEED_SERIES[0], average: summary?.down.average },
-          { ...SPEED_SERIES[1], average: summary?.up.average },
+          {
+            ...SPEED_SERIES[0],
+            label: messages.common.download,
+            average: summary?.down.average,
+          },
+          {
+            ...SPEED_SERIES[1],
+            label: messages.common.upload,
+            average: summary?.up.average,
+          },
         ],
         hours: speed?.query.hours ?? hours,
         now: speed ? Date.parse(speed.payload.asOf) : 0,
@@ -177,7 +194,7 @@ export default function Dashboard({
         units: SPEED_UNIT_SIZES[speedUnit],
         format: (value) => formatSpeed(value, speedUnit),
       }),
-    [speed, hours, speedUnit, summary],
+    [speed, hours, speedUnit, summary, messages],
   );
 
   const [cpuModel, memoryModel] = useMemo(() => {
@@ -186,12 +203,17 @@ export default function Dashboard({
       time: timeOf,
       hours: hardware?.query.hours ?? hours,
       now: hardware ? Date.parse(hardware.payload.asOf) : 0,
+      averageLabelPrefix: messages.common.avg,
     };
     return [
       buildChart({
         ...common,
         series: [
-          { ...CPU_SERIES[0], average: hardwareStats?.cpuUsage?.average },
+          {
+            ...CPU_SERIES[0],
+            label: messages.common.cpu,
+            average: hardwareStats?.cpuUsage?.average,
+          },
         ],
         // The fleet total can exceed 100%; let the scale follow the data.
         max: allDevices ? undefined : 100,
@@ -201,25 +223,34 @@ export default function Dashboard({
       buildChart({
         ...common,
         series: [
-          { ...MEMORY_SERIES[0], average: hardwareStats?.memUsed?.average },
+          {
+            ...MEMORY_SERIES[0],
+            label: messages.common.memory,
+            average: hardwareStats?.memUsed?.average,
+          },
         ],
         max: Math.max(0, ...common.points.map((point) => point.memTotal)),
         units: [1024 ** 2, 1024 ** 3],
         format: formatBytes,
       }),
     ];
-  }, [hardware, hours, allDevices, hardwareStats]);
+  }, [hardware, hours, allDevices, hardwareStats, messages]);
 
   const diskViews = useMemo(
     () =>
       disks?.payload.map((disk) =>
-        buildDiskView(disk, diskSeries, {
-          hours: disks.query.hours,
-          now: disks.fetchedAt,
-          allDevices,
-        }),
+        buildDiskView(
+          disk,
+          diskSeries,
+          {
+            hours: disks.query.hours,
+            now: disks.fetchedAt,
+            allDevices,
+          },
+          locale,
+        ),
       ),
-    [disks, diskSeries, allDevices],
+    [disks, diskSeries, allDevices, locale],
   );
 
   const memory =
@@ -243,30 +274,37 @@ export default function Dashboard({
     if (allDevices && devices) {
       details.push(
         sampling.monitored
-          ? `${sampling.reporting}/${sampling.monitored} reporting`
-          : "No monitored devices",
+          ? messages.header.reporting(sampling.reporting, sampling.monitored)
+          : messages.header.noMonitoredDevices,
       );
       if (sampling.missing.length) {
         details.push(
-          `No recent sample · ${sampling.missing.map((d) => d.device_name).join(", ")}`,
+          messages.header.noRecentSample(
+            sampling.missing.map((d) => d.device_name),
+          ),
         );
       }
     }
     const last = summary?.lastSample ?? device?.lastSample;
-    if (last) details.push(`Last sample ${formatDateTime(Date.parse(last))}`);
+    if (last) {
+      details.push(messages.header.lastSample(formatDateTime(Date.parse(last))));
+    }
     const coverage = allDevices ? sampling.coverage : summary?.coverage;
-    if (!summary) details.push("No samples in range");
+    if (!summary) details.push(messages.header.noSamplesInRange);
     else if (coverage != null)
-      details.push(`${formatPercent(coverage)} coverage`);
+      details.push(messages.header.coverage(formatPercent(coverage)));
     if (!allDevices && summary && !latest && !device?.disable) {
-      details.push("No samples in the last 5 min");
+      details.push(messages.header.noSamplesLast5Min);
     }
   }
   if (data.updatedAt !== undefined) {
     details.push(
       error
-        ? `Last updated ${formatClock(data.updatedAt)}`
-        : `Updated ${formatClock(data.updatedAt)} · refreshes every ${REFRESH_INTERVAL_MS / 1000} s`,
+        ? messages.header.lastUpdated(formatClock(data.updatedAt))
+        : messages.header.updatedRefresh(
+            formatClock(data.updatedAt),
+            REFRESH_INTERVAL_MS / 1000,
+          ),
     );
   }
 
@@ -281,10 +319,10 @@ export default function Dashboard({
 
   // How old the figures behind an error banner are.
   const freshness = data.stale
-    ? "Dimmed figures are still from the previous selection."
+    ? messages.dashboard.freshnessStale
     : data.updatedAt !== undefined
-      ? `The figures below are from the last successful load at ${formatClock(data.updatedAt)}.`
-      : "Nothing has loaded yet.";
+      ? messages.dashboard.freshnessLastLoad(formatClock(data.updatedAt))
+      : messages.dashboard.freshnessNone;
 
   // A section dims while it shows another selection's figures, and stays
   // dimmed until the whole new selection has arrived.
@@ -308,7 +346,10 @@ export default function Dashboard({
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
         {error ? (
           <ErrorBanner
-            detail={`${describeRequestError(error)} ${freshness}`}
+            detail={messages.dashboard.errorDetail(
+              describeRequestError(error, locale),
+              freshness,
+            )}
             retrying={retrying}
             onRetry={() => void retry()}
           />
@@ -321,11 +362,10 @@ export default function Dashboard({
                 <Server className="size-5" aria-hidden="true" />
               </div>
               <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                No devices yet
+                {messages.dashboard.noDevicesTitle}
               </h1>
               <p className="mt-2 max-w-md text-sm text-muted-foreground">
-                The daemon has recorded no device in MongoDB yet. Devices appear
-                here once it starts with them in its config.
+                {messages.dashboard.noDevicesDescription}
               </p>
             </CardContent>
           </Card>
@@ -363,7 +403,7 @@ export default function Dashboard({
                   dimmed={held(data.speed)}
                   context={[
                     deviceName,
-                    allDevices ? "combined" : deviceIp,
+                    allDevices ? messages.common.combined : deviceIp,
                     rangeLabel(hours),
                   ]
                     .filter(Boolean)
@@ -418,8 +458,8 @@ export default function Dashboard({
         <div className="mx-auto max-w-7xl px-4 pb-8 sm:px-6">
           <Separator className="mb-4" />
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span>ot-mon · PPPoE multi-dial monitoring dashboard</span>
-            <span>Status history is kept for 30 days</span>
+            <span>{messages.dashboard.footerBrand}</span>
+            <span>{messages.dashboard.footerRetention}</span>
           </div>
         </div>
       </footer>

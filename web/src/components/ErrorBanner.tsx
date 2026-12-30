@@ -1,4 +1,7 @@
+"use client";
+
 import { AlertTriangle, RefreshCw } from "lucide-react";
+import { useLocale } from "@/components/LocaleProvider";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -13,6 +16,7 @@ export default function ErrorBanner({
   retrying: boolean;
   onRetry: () => void;
 }) {
+  const { messages } = useLocale();
   return (
     <Alert
       variant="destructive"
@@ -21,7 +25,7 @@ export default function ErrorBanner({
       <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
       <div className="min-w-[200px] flex-1 space-y-0.5">
         <AlertTitle className="col-start-auto line-clamp-none">
-          Could not refresh the dashboard.
+          {messages.errorBanner.title}
         </AlertTitle>
         <AlertDescription className="col-start-auto text-pretty text-destructive/90">
           {detail}
@@ -39,7 +43,7 @@ export default function ErrorBanner({
           className={cn("size-3.5", retrying && "animate-spin")}
           aria-hidden="true"
         />
-        {retrying ? "Retrying…" : "Retry"}
+        {retrying ? messages.common.retrying : messages.common.retry}
       </Button>
     </Alert>
   );

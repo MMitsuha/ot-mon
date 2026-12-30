@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import { useChartCursor } from "@/components/ChartCursor";
+import { useLocale } from "@/components/LocaleProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { chartX } from "@/lib/chart";
 import { formatAxisTime, formatDateTime } from "@/lib/format";
@@ -21,15 +22,13 @@ import type { DashboardHours } from "@/lib/time-range";
 import type { LinesResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const STATES = {
-  connected: { label: "Connected", color: "text-success" },
-  connecting: { label: "Connecting", color: "text-warning" },
-  offline: { label: "Disconnected", color: "text-destructive" },
-  missing: { label: "Missing", color: "text-muted-foreground" },
-  unknown: { label: "Unknown", color: "text-border" },
-};
-
-const GUIDE = "Use the arrow keys to move between lines and times.";
+const STATE_COLOR = {
+  connected: "text-success",
+  connecting: "text-warning",
+  offline: "text-destructive",
+  missing: "text-muted-foreground",
+  unknown: "text-border",
+} as const;
 
 /** The top four pixels hold event ticks, even over a gap in device samples. */
 function renderBands({ rows, width }: ReturnType<typeof buildLineTimeline>) {
@@ -49,7 +48,7 @@ function renderBands({ rows, width }: ReturnType<typeof buildLineTimeline>) {
           paths[state] ? (
             <path
               key={state}
-              className={cn("fill-current", STATES[state].color)}
+              className={cn("fill-current", STATE_COLOR[state])}
               d={paths[state]}
               stroke={state === "offline" ? "currentColor" : "none"}
               vectorEffect="non-scaling-stroke"
@@ -76,6 +75,15 @@ export default function LineTimeline({
   data: LinesResponse;
   hours: DashboardHours;
 }) {
+  const { locale, messages } = useLocale();
+  const stateLabels = {
+    connected: messages.lines.status.Connected,
+    connecting: messages.lines.status.Connecting,
+    offline: messages.lines.status.Disconnected,
+    missing: messages.lines.status.Missing,
+    unknown: messages.lines.status.Unknown,
+  };
+  const guide = messages.lines.timeline.guide;
   const model = useMemo(() => buildLineTimeline(data, hours), [data, hours]);
   const bands = useMemo(() => renderBands(model), [model]);
   const { start, end, interval, width, rows } = model;
@@ -88,7 +96,7 @@ export default function LineTimeline({
   const active = row >= 0 && cursor !== null ? rows[row] : null;
   const reading =
     active && cursor !== null
-      ? `${active.tag} · ${formatDateTime(cursor)} · ${describeLineBucket(active.samples.get(cursor))}`
+      ? `${active.tag} · ${formatDateTime(cursor)} · ${describeLineBucket(active.samples.get(cursor), locale)}`
       : null;
 
   function select(column: number, row: number, keyboard: boolean) {
@@ -151,7 +159,7 @@ export default function LineTimeline({
       <Card className="gap-4">
         <CardHeader className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border/60 [.border-b]:pb-4">
           <CardTitle className="text-base">
-            <h2 id="timeline-title">Line Timeline</h2>
+            <h2 id="timeline-title">{messages.lines.timeline.title}</h2>
           </CardTitle>
           <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
             {LINE_STATES.map((state) =>
@@ -161,20 +169,20 @@ export default function LineTimeline({
                   <span
                     className={cn(
                       "size-2.5 rounded-xs bg-current",
-                      STATES[state].color,
+                      STATE_COLOR[state],
                     )}
                   />
-                  {STATES[state].label}
+                  {stateLabels[state]}
                 </span>
               ),
             )}
             <span className="inline-flex items-center gap-1.5">
               <span className="chart-gap-pattern size-2.5 rounded-xs border" />
-              No samples
+              {messages.common.noSamples}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-0.5 bg-series-blue" />
-              Relogin
+              {messages.lines.timeline.relogin}
             </span>
           </div>
         </CardHeader>
@@ -202,7 +210,7 @@ export default function LineTimeline({
                 className="relative cursor-crosshair touch-pan-y focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card"
                 role="img"
                 tabIndex={0}
-                aria-label={`Line status over time. ${GUIDE}`}
+                aria-label={messages.lines.timeline.plotAriaLabel(guide)}
                 onPointerDown={onPointer}
                 onPointerMove={onPointer}
                 onPointerCancel={clear}
@@ -249,8 +257,8 @@ export default function LineTimeline({
               {reading ?? (
                 <span className="text-muted-foreground">
                   {cursor === null
-                    ? `Point at a band to inspect it. ${GUIDE}`
-                    : `${formatDateTime(cursor)} · ${timelineReadout(rows, cursor)}`}
+                    ? messages.lines.timeline.inspectHint(guide)
+                    : `${formatDateTime(cursor)} · ${timelineReadout(rows, cursor, locale)}`}
                 </span>
               )}
               <span className="sr-only" aria-live="polite" aria-atomic="true">

@@ -1,3 +1,5 @@
+import { DEFAULT_LOCALE, getMessages, type Locale } from "@/lib/i18n";
+
 type FetchLike = (url: string) => Promise<Response>;
 
 export class ApiRequestError extends Error {
@@ -68,12 +70,16 @@ export function isUnauthorized(error: unknown): boolean {
 }
 
 /** One sentence naming the request that failed, e.g. for an error banner. */
-export function describeRequestError(error: unknown): string {
+export function describeRequestError(
+  error: unknown,
+  locale: Locale = DEFAULT_LOCALE,
+): string {
+  const { http } = getMessages(locale);
   if (!(error instanceof ApiRequestError)) {
-    return "The dashboard API could not be reached.";
+    return http.apiUnreachable;
   }
   const path = error.url.split("?")[0];
   return error.status === 0
-    ? `${path} could not be reached.`
-    : `${path} responded ${error.message}.`;
+    ? http.pathUnreachable(path)
+    : http.pathResponded(path, error.message);
 }

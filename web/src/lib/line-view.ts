@@ -1,5 +1,6 @@
 import { buildChart } from "@/lib/chart";
 import { formatPercent, formatSpeed } from "@/lib/format";
+import { DEFAULT_LOCALE, getMessages, htmlLang, type Locale } from "@/lib/i18n";
 import { SPEED_UNIT_SIZES, type SpeedUnit } from "@/lib/speed-unit";
 import { getBucketMinutes, type DashboardHours } from "@/lib/time-range";
 import type {
@@ -24,7 +25,11 @@ export interface LineSort {
   direction: "ascending" | "descending";
 }
 
-const byName = new Intl.Collator("en", { numeric: true });
+const collators: Record<Locale, Intl.Collator> = {
+  en: new Intl.Collator(htmlLang("en"), { numeric: true }),
+  zh: new Intl.Collator(htmlLang("zh"), { numeric: true }),
+};
+const byName = collators.en;
 
 export function lineStatus(status: string | null) {
   switch (status) {
@@ -47,11 +52,14 @@ export function lineStatus(status: string | null) {
 export function sortLines(
   lines: readonly LineSummary[],
   { key, direction }: LineSort,
+  locale: Locale = DEFAULT_LOCALE,
 ) {
   const sign = direction === "ascending" ? 1 : -1;
+  const collator = collators[locale];
+  const statusLabels = getMessages(locale).lines.status;
   const value = (line: LineSummary) =>
     key === "status" && line.status !== null
-      ? lineStatus(line.status)
+      ? statusLabels[lineStatus(line.status)]
       : line[key];
   return [...lines].sort((a, b) => {
     const left = value(a);
@@ -64,7 +72,7 @@ export function sortLines(
     const order =
       typeof left === "number" && typeof right === "number"
         ? left - right
-        : byName.compare(String(left), String(right));
+        : collator.compare(String(left), String(right));
     return sign * order || tie;
   });
 }
@@ -74,20 +82,23 @@ export function buildLineChart(
   line: Pick<LineSummary, "avgDown" | "avgUp">,
   hours: DashboardHours,
   unit: SpeedUnit,
+  locale: Locale = DEFAULT_LOCALE,
 ) {
+  const messages = getMessages(locale);
   return buildChart({
     points: points.some((p) => p.down !== null || p.up !== null) ? points : [],
     time: (point) => Date.parse(point.timestamp),
+    averageLabelPrefix: messages.common.avg,
     series: [
       {
-        label: "Download",
+        label: messages.common.download,
         tone: "ink",
         value: (point) => point.down,
         average: line.avgDown,
         averagePrefix: "↓ ",
       },
       {
-        label: "Upload",
+        label: messages.common.upload,
         tone: "accent",
         fill: true,
         value: (point) => point.up,
@@ -178,20 +189,24 @@ export function lineTimelinePosition(
   return rows.length ? { tag: rows[y].tag, time: start + x * interval } : null;
 }
 
-export function describeLineBucket(bucket: LineBucket | undefined) {
-  const events = `${bucket?.relogins ?? 0} relogin${bucket?.relogins === 1 ? "" : "s"}`;
-  if (!bucket?.samples) return `No device samples · ${events}`;
+export function describeLineBucket(
+  bucket: LineBucket | undefined,
+  locale: Locale = DEFAULT_LOCALE,
+) {
+  const { timeline } = getMessages(locale).lines;
+  const events = timeline.reloginsCount(bucket?.relogins ?? 0);
+  if (!bucket?.samples) return `${timeline.noDeviceSamples} · ${events}`;
   const { connected, connecting, offline, missing, unknown } =
     bucketStates(bucket);
   const valid = connected + connecting + offline;
   const online = valid ? formatPercent((connected / valid) * 100) : "—";
   return [
-    `${online} online`,
-    `${connected} connected`,
-    `${connecting} connecting`,
-    `${offline} disconnected`,
-    `${missing} missing`,
-    ...(unknown ? [`${unknown} unknown`] : []),
+    timeline.bucketOnline(online),
+    timeline.bucketConnected(connected),
+    timeline.bucketConnecting(connecting),
+    timeline.bucketDisconnected(offline),
+    timeline.bucketMissing(missing),
+    ...(unknown ? [timeline.bucketUnknown(unknown)] : []),
     events,
   ].join(" · ");
 }
@@ -200,7 +215,9 @@ export function describeLineBucket(bucket: LineBucket | undefined) {
 export function timelineReadout(
   rows: ReturnType<typeof buildLineTimeline>["rows"],
   time: number,
+  locale: Locale = DEFAULT_LOCALE,
 ) {
+  const { timeline } = getMessages(locale).lines;
   let connected = 0;
   let valid = 0;
   let relogins = 0;
@@ -215,8 +232,8 @@ export function timelineReadout(
   }
   const status = samples
     ? valid
-      ? `${connected}/${valid} valid line readings online`
-      : "No known line states"
-    : "No device samples";
-  return `${status} · ${relogins} relogin${relogins === 1 ? "" : "s"}`;
+      ? timeline.validOnline(connected, valid)
+      : timeline.noKnownStates
+    : timeline.noDeviceSamples;
+  return `${status} · ${timeline.reloginsCount(relogins)}`;
 }

@@ -2,12 +2,14 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { cache } from "react";
 import Dashboard from "@/components/Dashboard";
-import { ALL_DEVICES, ALL_DEVICES_NAME } from "@/lib/all-devices";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import {
   pageTitle,
   resolveDeviceSelection,
   sortDevices,
 } from "@/lib/dashboard";
+import { getMessages } from "@/lib/i18n";
+import { getRequestLocale } from "@/lib/i18n-server";
 import { listDevices } from "@/lib/mongodb";
 import { DEFAULT_HOURS, parseRangeParam } from "@/lib/time-range";
 import type { DeviceInfo } from "@/lib/types";
@@ -57,10 +59,14 @@ const loadDevices = cache(async (): Promise<DeviceInfo[] | undefined> => {
 export async function generateMetadata({
   searchParams,
 }: HomeProps): Promise<Metadata> {
-  const [query, list] = await Promise.all([searchParams, loadDevices()]);
+  const [query, list, locale] = await Promise.all([
+    searchParams,
+    loadDevices(),
+    getRequestLocale(),
+  ]);
   const requested = deviceParam(query);
   if (requested === ALL_DEVICES) {
-    return { title: pageTitle(ALL_DEVICES_NAME) };
+    return { title: pageTitle(getMessages(locale).common.allDevices) };
   }
   if (!list) return {};
 

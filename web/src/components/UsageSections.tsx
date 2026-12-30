@@ -1,3 +1,6 @@
+"use client";
+
+import { useLocale } from "@/components/LocaleProvider";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { ChartModel } from "@/lib/chart";
@@ -27,34 +30,39 @@ export default function UsageSections({
   loading,
   dimmed,
 }: UsageSectionsProps) {
+  const { messages } = useLocale();
   const memoryHigh = memory !== undefined && memory.percent > 90;
   const cards = [
     {
       id: "cpu-title",
-      heading: "CPU Usage",
-      chartTitle: "CPU usage",
+      heading: messages.usage.cpuHeading,
+      chartTitle: messages.usage.cpuChartTitle,
       model: cpuModel,
       summary: stats?.cpuUsage ? (
         <span className="font-mono text-xs tabular-nums text-muted-foreground">
-          {allDevices && "Combined · "}
-          Avg {formatPercent(stats.cpuUsage.average)} · Peak{" "}
-          {formatPercent(stats.cpuUsage.peak)} · P95{" "}
-          {formatPercent(stats.cpuUsage.p95)}
+          {allDevices && messages.usage.combinedPrefix}
+          {messages.usage.cpuSummary(
+            formatPercent(stats.cpuUsage.average),
+            formatPercent(stats.cpuUsage.peak),
+            formatPercent(stats.cpuUsage.p95),
+          )}
         </span>
       ) : null,
     },
     {
       id: "memory-title",
-      heading: "Memory Usage",
-      chartTitle: "Memory usage",
+      heading: messages.usage.memoryHeading,
+      chartTitle: messages.usage.memoryChartTitle,
       model: memoryModel,
       summary:
         memory || stats?.memUsed ? (
           <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs tabular-nums text-muted-foreground">
             {stats?.memUsed && (
               <span>
-                Avg {formatBytes(stats.memUsed.average)} · Peak{" "}
-                {formatBytes(stats.memUsed.peak)}
+                {messages.usage.memorySummary(
+                  formatBytes(stats.memUsed.average),
+                  formatBytes(stats.memUsed.peak),
+                )}
               </span>
             )}
             {memory && (
@@ -65,7 +73,10 @@ export default function UsageSections({
                   indicatorClassName={
                     memoryHigh ? "bg-warning" : "bg-series-accent"
                   }
-                  aria-label={`Memory in use, ${memory.used} of ${memory.total}`}
+                  aria-label={messages.usage.memoryProgressAriaLabel(
+                    memory.used,
+                    memory.total,
+                  )}
                 />
                 <span
                   className={cn(
