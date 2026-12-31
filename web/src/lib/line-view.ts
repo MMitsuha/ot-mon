@@ -86,7 +86,7 @@ export function buildLineChart(
 ) {
   const messages = getMessages(locale);
   return buildChart({
-    points: points.some((p) => p.down !== null || p.up !== null) ? points : [],
+    points,
     time: (point) => Date.parse(point.timestamp),
     averageLabelPrefix: messages.common.avg,
     series: [
@@ -94,7 +94,7 @@ export function buildLineChart(
         label: messages.common.download,
         tone: "ink",
         value: (point) => point.down,
-        average: line.avgDown,
+        average: line.avgDown ?? undefined,
         averagePrefix: "↓ ",
       },
       {
@@ -102,7 +102,7 @@ export function buildLineChart(
         tone: "accent",
         fill: true,
         value: (point) => point.up,
-        average: line.avgUp,
+        average: line.avgUp ?? undefined,
         averagePrefix: "↑ ",
       },
     ],

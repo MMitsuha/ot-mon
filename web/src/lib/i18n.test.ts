@@ -123,16 +123,16 @@ describe("localized library helpers in Chinese", () => {
       "zh",
     );
     expect(cards.map((card) => card.label)).toEqual([
+      "时段在线率",
       "下载",
       "上传",
-      "线路",
       "CPU",
       "内存",
     ]);
-    expect(cards[0].sub).toBe("均值 1.0 KB/s");
-    expect(cards[0].note).toBe("峰值 1.0 MB/s");
-    expect(cards[2].sub).toBe("时段在线率 91.0%");
-    expect(cards[2].note).toBe("1 条未连接");
+    expect(cards[1].sub).toBe("均值 1.0 KB/s");
+    expect(cards[1].note).toBe("峰值 1.0 MB/s");
+    expect(cards[0].value).toBe("91.0%");
+    expect(cards[0].note).toBe("1 条未连接");
     expect(cards[4].sub).toBe("总计 4.0 GB");
     expect(cards[4].note).toBe("已用 25.0%");
   });
@@ -220,7 +220,7 @@ describe("localized library helpers in Chinese", () => {
       "IO 利用率",
     ]);
 
-    expect(describeTrigger("auto_disconnect", "zh").label).toBe("断线");
+    expect(describeTrigger("auto_disconnect", "zh").label).toBe("自动异常重拨");
     expect(describeTrigger("daily_schedule", "zh").label).toBe("定时");
     expect(describeTrigger("manual", "zh").label).toBe("手动");
     expect(describeTrigger("", "zh").label).toBe("未知");

@@ -46,7 +46,9 @@ export async function fetchJson<T>(
     throw new ApiRequestError(
       url,
       response.status,
-      detail ? `${status}: ${detail}` : status,
+      detail && detail.toLowerCase() !== response.statusText.toLowerCase()
+        ? `${status}: ${detail}`
+        : status,
     );
   }
 

@@ -296,6 +296,19 @@ describe("lines response", () => {
     expect(response.timeline[0].buckets[0].missing).toBe(0);
   });
 
+  test("keeps measured zero and absent direction stats separate", () => {
+    const idle = sample("wan1", { countDown: 1, peakDown: 0 });
+    const [line] = linesResponse(AS_OF, [sample(null), idle], []).lines;
+    expect(line).toMatchObject({
+      avgDown: 0,
+      peakDown: 0,
+      downBytes: 0,
+      avgUp: null,
+      peakUp: null,
+      upBytes: null,
+    });
+  });
+
   test("distinguishes a measured zero share from an unknown upload", () => {
     const idle = sample("wan1", { countUp: 1 });
     const busy = sample("wan2", { countUp: 1, upBytes: 400 });

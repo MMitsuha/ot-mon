@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { useLocale } from "@/components/LocaleProvider";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { ChartModel } from "@/lib/chart";
@@ -27,6 +28,11 @@ interface SpeedSectionProps {
   points: readonly SpeedDataPoint[];
   summary: SpeedSummary | undefined;
   markers?: readonly ReloginMarker[];
+  /** Start of the selected relogin bucket in Unix milliseconds. */
+  onInspectBucket?: (time: number) => void;
+  error?: boolean;
+  onRetry?: () => void;
+  scopeNote?: string;
   loading: boolean;
   dimmed: boolean;
   /** "设备2 · 192.168.1.102 · 24H", shown in fullscreen. */
@@ -129,21 +135,28 @@ function UnitControl({
 export default function SpeedSection(props: SpeedSectionProps) {
   const { locale, messages } = useLocale();
   const [fullscreen, setFullscreen] = useState(false);
+  const pendingBucket = useRef<number | null>(null);
   const [overlays, setOverlays] = useState(["averages", "relogins"]);
   const { model, points, markers, summary, unit, loading, dimmed } = props;
   const directions = [
     { key: "down", label: messages.common.download, tone: "ink" },
     { key: "up", label: messages.common.upload, tone: "accent" },
   ] as const;
+  // Only a successful read can establish that a bucket had no line samples.
+  const readings = model.empty && (props.error || loading) ? undefined : points;
   const annotations = useMemo(
-    () => speedAnnotations(model, points, markers, locale),
-    [model, points, markers, locale],
+    () => speedAnnotations(model, readings, markers, locale),
+    [model, readings, markers, locale],
   );
   const chart = {
     model,
     title: messages.speed.title,
     loading,
     dimmed,
+    error: props.error,
+    onRetry: props.onRetry,
+    onInspectBucket: props.onInspectBucket,
+    bucketNote: messages.speed.bucketNote,
     details: annotations.details,
     markers: overlays.includes("relogins") ? annotations.markers : undefined,
     showAverages: overlays.includes("averages"),
@@ -190,85 +203,105 @@ export default function SpeedSection(props: SpeedSectionProps) {
   );
 
   return (
-    <section aria-labelledby="speed-title">
-      <Card>
-        <CardHeader className="relative flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-border/60 [.border-b]:pb-4">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
-            <CardTitle className="text-base">
-              <h2 id="speed-title">{messages.speed.title}</h2>
-            </CardTitle>
-            <Legend items={directions} />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {controls}
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              className="max-sm:absolute max-sm:right-6 max-sm:-top-2"
-              aria-label={messages.speed.fullscreen}
-              title={messages.speed.fullscreen}
-              onClick={() => setFullscreen(true)}
-            >
-              <Maximize2 className="size-4" aria-hidden="true" />
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <TimeChart {...chart} height="320px" />
-          {stats}
-        </CardContent>
-      </Card>
-
-      <Dialog open={fullscreen} onOpenChange={setFullscreen}>
-        <DialogContent
-          showCloseButton={false}
-          className="inset-0 translate-x-0 translate-y-0 max-w-none sm:max-w-none h-dvh overflow-y-auto rounded-none border-0 bg-card p-4 sm:p-6 shadow-none flex flex-col gap-4"
-        >
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b border-border pb-3">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-              <DialogTitle className="text-xl font-semibold tracking-tight">
-                {messages.speed.title}
-              </DialogTitle>
-              <DialogDescription className="font-mono text-xs tabular-nums">
-                {props.context}
-              </DialogDescription>
+    <Dialog open={fullscreen} onOpenChange={setFullscreen}>
+      <section aria-labelledby="speed-title">
+        <Card>
+          <CardHeader className="relative flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-border/60 [.border-b]:pb-4">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-1.5">
+              <CardTitle className="text-base">
+                <h2 id="speed-title">{messages.speed.title}</h2>
+              </CardTitle>
+              <Legend items={directions} />
             </div>
-            <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2 tabular-nums">
-              {directions.map((direction) => (
-                <div key={direction.key} className="flex items-baseline gap-2">
-                  <Legend items={[direction]} />
-                  <span className="font-mono text-lg font-semibold tracking-tight text-foreground">
-                    {direction.key === "down" ? props.download : props.upload}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="ml-auto flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2 max-sm:order-last max-sm:basis-full">
               {controls}
-              <RangeControl
-                hours={props.hours}
-                onChange={props.onHoursChange}
-              />
+            </div>
+            <DialogTrigger asChild>
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
-                aria-label={messages.speed.exitFullscreen}
-                onClick={() => setFullscreen(false)}
+                size="icon-sm"
+                className="max-sm:size-11 pointer-coarse:size-11"
+                aria-label={messages.speed.fullscreen}
+                title={messages.speed.fullscreen}
               >
-                <Minimize2 className="size-3.5" aria-hidden="true" />
-                {messages.speed.exit}
+                <Maximize2 className="size-4" aria-hidden="true" />
               </Button>
-            </div>
-          </div>
+            </DialogTrigger>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <TimeChart {...chart} height="320px" />
+            {stats}
+          </CardContent>
+        </Card>
+      </section>
 
-          <div className="min-h-56 flex-1">
-            <TimeChart {...chart} />
+      <DialogContent
+        showCloseButton={false}
+        onCloseAutoFocus={(event) => {
+          const time = pendingBucket.current;
+          if (time === null) return; // Radix restores the trigger on normal close.
+          event.preventDefault();
+          pendingBucket.current = null;
+          props.onInspectBucket?.(time);
+        }}
+        className="inset-0 translate-x-0 translate-y-0 max-w-none sm:max-w-none h-dvh overflow-y-auto rounded-none border-0 bg-card p-4 sm:p-6 shadow-none flex flex-col gap-4"
+      >
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b border-border pb-3">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <DialogTitle className="text-xl font-semibold tracking-tight">
+              {messages.speed.title}
+            </DialogTitle>
+            <DialogDescription className="wrap-anywhere font-mono text-xs tabular-nums">
+              {props.context}
+            </DialogDescription>
           </div>
-          {stats}
-        </DialogContent>
-      </Dialog>
-    </section>
+          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2 tabular-nums">
+            {directions.map((direction) => (
+              <div key={direction.key} className="flex items-baseline gap-2">
+                <Legend items={[direction]} />
+                <span className="font-mono text-lg font-semibold tracking-tight text-foreground">
+                  {direction.key === "down" ? props.download : props.upload}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="ml-auto flex flex-wrap items-center gap-2.5">
+            {controls}
+            <RangeControl hours={props.hours} onChange={props.onHoursChange} />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-sm:min-h-11 pointer-coarse:min-h-11"
+              aria-label={messages.speed.exitFullscreen}
+              onClick={() => setFullscreen(false)}
+            >
+              <Minimize2 className="size-3.5" aria-hidden="true" />
+              {messages.speed.exit}
+            </Button>
+          </div>
+          {props.scopeNote && (
+            <p className="basis-full wrap-anywhere text-sm font-medium text-warning">
+              {props.scopeNote}
+            </p>
+          )}
+        </div>
+
+        <div className="min-h-80 flex-1 sm:min-h-56">
+          <TimeChart
+            {...chart}
+            onInspectBucket={
+              props.onInspectBucket &&
+              ((time) => {
+                pendingBucket.current = time;
+                setFullscreen(false);
+              })
+            }
+          />
+        </div>
+        {stats}
+      </DialogContent>
+    </Dialog>
   );
 }

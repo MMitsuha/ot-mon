@@ -69,13 +69,15 @@ export default function DisksSection({
             {disks ? (
               <CardDescription className="tabular-nums">
                 {allDevices
-                  ? messages.disks.combinedAcrossDevices
+                  ? disks[0]?.utilContributors != null
+                    ? messages.disks.contributors(disks[0].utilContributors)
+                    : messages.disks.combinedAcrossDevices
                   : messages.disks.diskCount(disks.length)}
               </CardDescription>
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 max-sm:grid max-sm:grid-cols-1">
             {DISK_CHARTS.map((chart) => {
               const selected = chart.series
                 .filter((series) => shown.has(series.key))
@@ -85,7 +87,7 @@ export default function DisksSection({
               return (
                 <div
                   key={chart.key}
-                  className="flex flex-wrap items-center gap-2"
+                  className="flex min-w-0 flex-wrap items-center gap-2 max-sm:flex-col max-sm:items-start max-sm:gap-1"
                 >
                   <span
                     id={labelId}
@@ -121,7 +123,9 @@ export default function DisksSection({
                           )}
                           aria-hidden="true"
                         />
-                        {messages.disks.series[series.key]}
+                        {allDevices && series.key === "util"
+                          ? messages.disks.utilSum
+                          : messages.disks.series[series.key]}
                       </ToggleGroupItem>
                     ))}
                   </ToggleGroup>

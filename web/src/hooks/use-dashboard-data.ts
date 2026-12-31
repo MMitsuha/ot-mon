@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo } from "react";
 import useSWR from "swr";
+import { EVENT_PAGE_SIZE } from "@/lib/events";
 import { sortDevices } from "@/lib/dashboard";
 import { buildApiUrl, fetchJson, isUnauthorized } from "@/lib/http";
 import type { DashboardHours } from "@/lib/time-range";
@@ -28,13 +29,8 @@ interface Snapshot<T, Q extends Query = RangeQuery> {
 }
 
 interface Resource<T, Q extends Query = RangeQuery> {
-  /**
-   * The newest response. While another device or range loads this is still
-   * the previous one, so the page can hold its frame instead of flashing.
-   */
+  /** Only the active device and range may supply visible values. */
   snapshot: Snapshot<T, Q> | undefined;
-  /** The snapshot answers a different request than the current one. */
-  stale: boolean;
   /** No response to the current request has arrived yet. */
   loading: boolean;
   error: unknown;
@@ -73,14 +69,14 @@ function useResource<T, Q extends Query = RangeQuery>(
   const { data, error, isLoading, mutate } = useSWR<Snapshot<T, Q>>(
     device ? ([path, device, query] as const) : null,
     fetchSnapshot<T, Q>,
-    { refreshInterval, keepPreviousData: true },
+    { refreshInterval, keepPreviousData: false },
   );
 
   return {
-    snapshot: data,
-    stale:
-      data !== undefined &&
-      (data.device !== device || !sameQuery(data.query, query)),
+    snapshot:
+      data?.device === device && sameQuery(data.query, query)
+        ? data
+        : undefined,
     loading: isLoading,
     error,
     retry: () => mutate(),
@@ -118,19 +114,13 @@ export function useDeviceData(device: string, hours: DashboardHours) {
     history,
   );
   const disks = useResource<PerDiskSeries[]>("/api/disks", device, history);
-  const events = useResource<ReloginEventsResponse>(
-    "/api/relogin-events",
-    device,
-    { hours },
-  );
+  const events = useResource<
+    ReloginEventsResponse,
+    RangeQuery & { limit: number }
+  >("/api/relogin-events", device, { hours, limit: EVENT_PAGE_SIZE });
 
   const ranged = [speed, hardware, disks, events];
-  // The daily total refreshes on its own slower cadence, so it does not
-  // count towards how fresh the page is. A snapshot held from another range
-  // still shows this device, so it still dates the page.
-  const fetchedAt = ranged.map((resource) =>
-    resource.snapshot?.device === device ? resource.snapshot.fetchedAt : null,
-  );
+  const fetchedAt = ranged.map((resource) => resource.snapshot?.fetchedAt);
 
   return {
     speed,
@@ -138,15 +128,7 @@ export function useDeviceData(device: string, hours: DashboardHours) {
     disks,
     events,
     loading: ranged.some((resource) => resource.loading),
-    stale: ranged.some((resource) => resource.stale),
-    /**
-     * Another device or range is still loading. Sections hold their previous
-     * figures until all of it arrives, so the page changes once, not in steps.
-     */
-    switching: ranged.some((resource) => resource.stale && resource.loading),
-    error: ranged.find((resource) => resource.error)?.error,
-    /** When the oldest figure on the page was fetched. */
-    updatedAt: fetchedAt.every((time) => time !== null)
+    updatedAt: fetchedAt.every((time) => time !== undefined)
       ? Math.min(...fetchedAt)
       : undefined,
     retry: () => Promise.allSettled(ranged.map((resource) => resource.retry())),

@@ -9,25 +9,29 @@ import {
   useState,
 } from "react";
 import { useLocale } from "@/components/LocaleProvider";
+import { Button } from "@/components/ui/button";
 import {
+  bucketInterval,
+  chartInterval,
+  chartKeyIndex,
   type ChartAverage,
   type ChartMarker,
   type ChartModel,
   cursorAtTime,
   cursorStops,
   cursorTime,
+  markerTarget,
   type SeriesTone,
   VIEW_HEIGHT,
   VIEW_WIDTH,
 } from "@/lib/chart";
-import { formatClock, formatDateTime, formatMonthDay } from "@/lib/format";
 import type { Messages } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useChartCursor } from "./ChartCursor";
 import { SERIES_SWATCH_CLASS } from "./Legend";
 
 /** About the tooltip's width; it flips sides to stay inside the plot. */
-const TOOLTIP_WIDTH = 208;
+const TOOLTIP_WIDTH = 224;
 const TOOLTIP_OFFSET = 12;
 
 const TONE_STYLE = {
@@ -68,10 +72,14 @@ interface TimeChartProps {
   height?: string;
   /** Nothing has loaded for the current selection yet. */
   loading?: boolean;
+  error?: boolean;
+  onRetry?: () => void;
   /** The model still shows the previous selection while this one loads. */
   dimmed?: boolean;
   showAverages?: boolean;
   markers?: readonly ChartMarker[];
+  onInspectBucket?: (time: number) => void;
+  bucketNote?: string;
   details?: (time: number) => readonly { label: string; value: string }[];
 }
 
@@ -80,23 +88,20 @@ interface Hover {
   width: number;
 }
 
-function readout(
+export function chartReadout(
   model: ChartModel,
   { time, sample }: NonNullable<ReturnType<typeof cursorAtTime>>,
   details: TimeChartProps["details"],
-  noSampleLabel: string,
+  messages: Messages,
 ) {
-  let heading = formatDateTime(time);
   // Speed details, including relogins during an outage, refer to one bucket.
   const gap =
     !sample &&
     !details &&
     model.gaps.find(({ start, end }) => time >= start && time <= end);
-  if (gap) {
-    const { start, end } = gap;
-    const sameDay = formatMonthDay(start) === formatMonthDay(end);
-    heading = `${formatDateTime(start)} – ${sameDay ? formatClock(end) : formatDateTime(end)}`;
-  }
+  const heading = gap
+    ? chartInterval(gap.start, gap.end)
+    : bucketInterval(model, time, messages.chart.partialInterval);
 
   const rows: { label: string; tone?: SeriesTone; value: string }[] =
     model.series.map(({ label, tone }, index) => {
@@ -104,7 +109,7 @@ function readout(
       return {
         label,
         tone,
-        value: value == null ? noSampleLabel : model.format(value),
+        value: value == null ? messages.common.noSample : model.format(value),
       };
     });
   if (details) rows.push(...details(time));
@@ -114,10 +119,10 @@ function readout(
 function tooltipPlacement(x: number, width: number): CSSProperties {
   const pointer = (x / 100) * width;
   if (pointer + TOOLTIP_OFFSET + TOOLTIP_WIDTH <= width) {
-    return { left: `${x}%`, marginLeft: TOOLTIP_OFFSET };
+    return { left: `calc(${x}% + ${TOOLTIP_OFFSET}px)` };
   }
   if (pointer - TOOLTIP_OFFSET - TOOLTIP_WIDTH >= 0) {
-    return { right: `${100 - x}%`, marginRight: TOOLTIP_OFFSET };
+    return { right: `calc(${100 - x}% + ${TOOLTIP_OFFSET}px)` };
   }
   // Too narrow for either side: pin it to the edge away from the pointer.
   return pointer < width / 2 ? { right: 0 } : { left: 0 };
@@ -129,7 +134,11 @@ function describe(
   hasMarkers: boolean,
   messages: Messages,
 ): string {
-  if (model.empty) return messages.chart.emptyAriaLabel(title);
+  if (model.empty) {
+    return hasMarkers
+      ? messages.chart.emptyWithMarkers(title)
+      : messages.chart.emptyAriaLabel(title);
+  }
   const averages = model.series.flatMap(({ average, label }) =>
     average === null ? [] : [`${label} ${model.format(average)}`],
   );
@@ -141,34 +150,170 @@ function describe(
   );
 }
 
+function ChartError({
+  model,
+  title,
+  loading,
+  onRetry,
+}: Pick<TimeChartProps, "model" | "title" | "loading" | "onRetry">) {
+  const { messages } = useLocale();
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-center gap-2 text-center text-sm font-medium"
+    >
+      <span>
+        {model.empty
+          ? messages.chart.loadFailed(title)
+          : messages.chart.refreshFailed(title)}
+      </span>
+      {onRetry && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="pointer-events-auto max-sm:min-h-11 pointer-coarse:min-h-11"
+          onClick={onRetry}
+          disabled={loading}
+          aria-label={messages.chart.retry(title)}
+        >
+          {loading ? messages.common.retrying : messages.common.retry}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** One tab stop for the whole track. Arrow keys move between event buckets
+ * without walking hundreds of intervening speed samples. */
+function MarkerTrack({
+  model,
+  markers,
+  onInspectBucket,
+  onSelect,
+  onClear,
+}: {
+  model: ChartModel;
+  markers: readonly ChartMarker[];
+  onInspectBucket: (time: number) => void;
+  onSelect: (time: number, hover: Hover) => void;
+  onClear: () => void;
+}) {
+  const { messages } = useLocale();
+  const [selected, setSelected] = useState<number | null>(null);
+  const current = markers.findIndex((marker) => marker.time === selected);
+  const stop = current < 0 ? markers.length - 1 : current;
+  return (
+    <div
+      role="group"
+      aria-label={messages.speed.markerNavigation}
+      className="pointer-events-none relative col-start-2 row-start-1 h-11 -translate-y-1/2 self-start"
+    >
+      {markers.map((marker, index) => (
+        <button
+          type="button"
+          key={marker.time}
+          data-chart-time={marker.time}
+          tabIndex={index === stop ? 0 : -1}
+          aria-label={messages.speed.inspectBucket(
+            bucketInterval(model, marker.time, messages.chart.partialInterval),
+            marker.warning,
+          )}
+          className="pointer-events-auto absolute inset-y-0 h-full cursor-pointer touch-pan-y rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          style={markerTarget(markers, index)}
+          onClick={() => onInspectBucket(marker.time)}
+          onPointerEnter={(event) => {
+            if (!event.isPrimary) return;
+            onSelect(marker.time, {
+              by: "pointer",
+              width: event.currentTarget.parentElement?.clientWidth ?? 0,
+            });
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType !== "touch") onClear();
+          }}
+          onPointerCancel={onClear}
+          onFocus={(event) => {
+            setSelected(marker.time);
+            onSelect(marker.time, {
+              by: "keyboard",
+              width: event.currentTarget.parentElement?.clientWidth ?? 0,
+            });
+          }}
+          onBlur={onClear}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") onClear();
+            const next = chartKeyIndex(event.key, index, markers.length);
+            if (next === null) return;
+            event.preventDefault();
+            const target = event.currentTarget.parentElement?.children[next];
+            if (target instanceof HTMLButtonElement) target.focus();
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
 /** Only this layer consumes cursor updates. The SVG and axes stay static. */
 function InteractivePlot({
   model,
   height,
   dimmed,
   markers,
+  onInspectBucket,
+  bucketNote,
+  averages,
   details,
   label,
-  noSampleLabel,
   children,
 }: Pick<
   TimeChartProps,
-  "model" | "height" | "dimmed" | "markers" | "details"
+  | "model"
+  | "height"
+  | "dimmed"
+  | "markers"
+  | "details"
+  | "onInspectBucket"
+  | "bucketNote"
 > & {
   label: string;
-  noSampleLabel: string;
+  averages: readonly ChartAverage[];
   children: ReactNode;
 }) {
+  const { messages } = useLocale();
   const { time, setTime, local } = useChartCursor();
   const [hover, setHover] = useState<Hover>({ by: "pointer", width: 0 });
   const stops = useMemo(() => cursorStops(model, markers), [model, markers]);
-  const active = !dimmed && time !== null ? cursorAtTime(model, time) : null;
+  const active =
+    !dimmed && time !== null ? cursorAtTime(model, time, markers) : null;
   const reading = active
-    ? readout(model, active, local ? details : undefined, noSampleLabel)
+    ? chartReadout(model, active, local ? details : undefined, messages)
     : null;
+  const selectedMarker =
+    local &&
+    onInspectBucket &&
+    active &&
+    markers?.find((marker) => marker.time === active.time);
+  const track = useMemo(
+    () =>
+      !dimmed && markers?.length && onInspectBucket ? (
+        <MarkerTrack
+          model={model}
+          markers={markers}
+          onInspectBucket={onInspectBucket}
+          onSelect={(next, hover) => {
+            setHover(hover);
+            setTime(next);
+          }}
+          onClear={() => setTime(null)}
+        />
+      ) : null,
+    [dimmed, markers, model, onInspectBucket, setTime],
+  );
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (model.empty || dimmed) return;
+    if (dimmed || !event.isPrimary || stops.length === 0) return;
     const { left, width } = event.currentTarget.getBoundingClientRect();
     if (width === 0) return;
     // A marker can be wider than its bucket on longer ranges.
@@ -176,7 +321,7 @@ function InteractivePlot({
       event.target instanceof HTMLElement && event.target.dataset.chartTime;
     const next = marker
       ? Number(marker)
-      : cursorTime(model, ((event.clientX - left) / width) * 100);
+      : cursorTime(model, ((event.clientX - left) / width) * 100, markers);
     if (hover.by !== "pointer" || hover.width !== width) {
       setHover({ by: "pointer", width });
     }
@@ -185,32 +330,18 @@ function InteractivePlot({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (dimmed || stops.length === 0) return;
-    const last = stops.length - 1;
+    if (event.key === "Escape") setTime(null);
+    if (selectedMarker && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      if (!event.repeat) onInspectBucket?.(selectedMarker.time);
+      return;
+    }
     const current =
       local && hover.by === "keyboard" && time !== null
         ? stops.indexOf(time)
         : -1;
-    let index: number;
-    switch (event.key) {
-      case "Escape":
-        setTime(null);
-        return;
-      case "Home":
-        index = 0;
-        break;
-      case "End":
-        index = last;
-        break;
-      // The first arrow press starts from the newest sample or marker.
-      case "ArrowLeft":
-        index = current < 0 ? last : Math.max(0, current - 1);
-        break;
-      case "ArrowRight":
-        index = current < 0 ? last : Math.min(last, current + 1);
-        break;
-      default:
-        return;
-    }
+    const index = chartKeyIndex(event.key, current, stops.length);
+    if (index === null) return;
     event.preventDefault();
     setHover({ by: "keyboard", width: event.currentTarget.clientWidth });
     setTime(stops[index]);
@@ -220,14 +351,14 @@ function InteractivePlot({
     <>
       <div
         className={cn(
-          "relative touch-pan-y border-b border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card",
+          "relative col-start-2 row-start-1 touch-pan-y border-b border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card",
           model.empty && "border-t border-border/70",
           model.empty || dimmed ? "cursor-default" : "cursor-crosshair",
         )}
         style={{ height }}
         role="img"
         aria-label={label}
-        tabIndex={model.empty || dimmed ? undefined : 0}
+        tabIndex={stops.length && !dimmed ? 0 : undefined}
         onPointerMove={onPointerMove}
         onPointerDown={onPointerMove}
         onPointerCancel={() => setTime(null)}
@@ -260,58 +391,97 @@ function InteractivePlot({
             )}
           </>
         ) : null}
-        {reading && active && !local && (
+      </div>
+      {track}
+      {/* A narrow figure puts the readout below the axis. On wide figures
+          the same content floats over the plot, away from the pointer. */}
+      {reading && active ? (
+        <div
+          className="pointer-events-none col-start-1 col-end-3 row-start-3 min-w-0 @min-[34rem]/chart:relative @min-[34rem]/chart:col-start-2 @min-[34rem]/chart:row-start-1 @min-[34rem]/chart:z-10"
+          aria-hidden="true"
+        >
           <div
-            aria-hidden="true"
             className={cn(
-              "pointer-events-none absolute top-1 flex max-w-full flex-wrap gap-x-3 rounded-sm bg-card/95 px-1.5 py-1 font-mono text-[11px] tabular-nums",
-              active.x > 50 ? "left-1" : "right-1",
+              "flex max-w-full flex-wrap items-baseline gap-x-4 gap-y-1 text-xs tabular-nums @min-[34rem]/chart:absolute",
+              local
+                ? "@min-[34rem]/chart:top-2 @min-[34rem]/chart:w-56 @min-[34rem]/chart:rounded-md @min-[34rem]/chart:border @min-[34rem]/chart:bg-popover @min-[34rem]/chart:px-2.5 @min-[34rem]/chart:py-2 @min-[34rem]/chart:text-popover-foreground @min-[34rem]/chart:shadow-md"
+                : "@min-[34rem]/chart:top-1 @min-[34rem]/chart:rounded-sm @min-[34rem]/chart:bg-card/95 @min-[34rem]/chart:px-1.5 @min-[34rem]/chart:py-1",
             )}
+            style={
+              local
+                ? tooltipPlacement(active.x, hover.width)
+                : active.x > 50
+                  ? { left: 4 }
+                  : { right: 4 }
+            }
           >
+            {local && (
+              <span className="basis-full font-mono text-muted-foreground">
+                {reading.heading}
+              </span>
+            )}
             {reading.rows.map((row) => (
               <span
                 key={row.label}
-                className={row.tone && TONE_STYLE[row.tone].label}
+                className={cn(
+                  "flex min-w-0 items-baseline gap-1.5 wrap-anywhere",
+                  local && "@min-[34rem]/chart:basis-full",
+                )}
               >
-                {row.label} {row.value}
+                {row.tone && (
+                  <span
+                    className={cn(
+                      "hidden w-3.5 shrink-0 self-center @min-[34rem]/chart:inline-block",
+                      SERIES_SWATCH_CLASS[row.tone],
+                    )}
+                  />
+                )}
+                <span className="flex-auto text-muted-foreground">
+                  {row.label}
+                </span>
+                <span
+                  className={cn(
+                    "text-right font-mono font-medium",
+                    row.tone && TONE_STYLE[row.tone].label,
+                  )}
+                >
+                  {row.value}
+                </span>
               </span>
             ))}
+            {local && bucketNote && (
+              <span className="basis-full text-muted-foreground">
+                {bucketNote}
+              </span>
+            )}
+            {selectedMarker && (
+              <span className="basis-full">{messages.speed.markerHint}</span>
+            )}
           </div>
-        )}
-        {reading && active && local ? (
-          <div
-            className="pointer-events-none absolute top-2 z-10 w-52 max-w-full rounded-md border border-border bg-popover px-2.5 py-2 font-mono text-xs tabular-nums text-popover-foreground shadow-md animate-in fade-in-0 duration-150"
-            style={tooltipPlacement(active.x, hover.width)}
-            aria-hidden="true"
-          >
-            <div className="mb-1.5 text-[10.5px] uppercase tracking-wider text-muted-foreground">
-              {reading.heading}
-            </div>
-            <div className="flex flex-col gap-1">
-              {reading.rows.map((row) => (
-                <div key={row.label} className="flex items-baseline gap-1.5">
-                  {row.tone ? (
-                    <span
-                      className={cn(
-                        "inline-block w-3.5 shrink-0 self-center",
-                        SERIES_SWATCH_CLASS[row.tone],
-                      )}
-                    />
-                  ) : null}
-                  <span className="flex-1 font-sans text-muted-foreground">
-                    {row.label}
-                  </span>
-                  <span className="text-right font-medium">{row.value}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </div>
+        </div>
+      ) : averages.length ? (
+        <div
+          className="col-span-2 row-start-3 flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs tabular-nums @min-[34rem]/chart:hidden"
+          aria-hidden="true"
+        >
+          {averages.map((average) => (
+            <span key={average.tone} className={TONE_STYLE[average.tone].label}>
+              {average.label}
+            </span>
+          ))}
+        </div>
+      ) : null}
       {/* Outside the role="img" plot, whose contents are not announced. */}
-      <span className="sr-only" aria-live="polite">
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
         {reading && local && hover.by === "keyboard"
-          ? `${reading.heading}: ${reading.rows.map((row) => `${row.label} ${row.value}`).join(", ")}`
+          ? [
+              reading.heading,
+              ...reading.rows.map((row) => `${row.label} ${row.value}`),
+              bucketNote,
+              selectedMarker && messages.speed.markerHint,
+            ]
+              .filter(Boolean)
+              .join(" · ")
           : ""}
       </span>
     </>
@@ -323,30 +493,49 @@ export default function TimeChart({
   title,
   height,
   loading = false,
+  error = false,
+  onRetry,
   dimmed = false,
   showAverages = true,
   markers,
+  onInspectBucket,
+  bucketNote,
   details,
 }: TimeChartProps) {
   const { messages } = useLocale();
   const fill = height === undefined;
   const averages = showAverages ? model.averages : [];
+  const hasMarkers = Boolean(markers?.length);
+  const label =
+    model.empty && (error || loading)
+      ? error
+        ? messages.chart.loadFailed(title)
+        : messages.chart.loadingSamples
+      : describe(title, model, hasMarkers, messages);
 
   return (
     <figure
       className={cn(
-        "dimmable m-0 flex w-full min-w-0 flex-col gap-2",
+        "@container/chart m-0 flex w-full min-w-0 flex-col gap-2",
         fill && "h-full",
       )}
-      data-dimmed={dimmed ? "" : undefined}
     >
+      {error && !model.empty && (
+        <ChartError
+          model={model}
+          title={title}
+          loading={loading}
+          onRetry={onRetry}
+        />
+      )}
       <div
+        data-dimmed={dimmed && !model.empty ? "" : undefined}
         className={cn(
-          "grid min-h-0 flex-1 grid-cols-[72px_minmax(0,1fr)]",
+          "dimmable grid min-h-0 flex-1 grid-cols-[72px_minmax(0,1fr)] gap-y-2",
           fill && "grid-rows-[minmax(0,1fr)]",
         )}
       >
-        <div className="relative" aria-hidden="true">
+        <div className="relative col-start-1 row-start-1" aria-hidden="true">
           {model.yTicks.map((tick) => (
             <span
               key={tick.position}
@@ -360,11 +549,13 @@ export default function TimeChart({
 
         <InteractivePlot
           model={model}
-          label={describe(title, model, Boolean(markers?.length), messages)}
-          noSampleLabel={messages.common.noSample}
+          label={label}
+          averages={averages}
           height={height}
           dimmed={dimmed}
           markers={markers}
+          onInspectBucket={onInspectBucket}
+          bucketNote={bucketNote}
           details={details}
         >
           {model.yTicks.map((tick) => (
@@ -436,7 +627,7 @@ export default function TimeChart({
             >
               <span
                 className={cn(
-                  "absolute whitespace-nowrap rounded-xs bg-card px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums",
+                  "absolute hidden whitespace-nowrap rounded-xs bg-card px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums @min-[34rem]/chart:block",
                   TONE_STYLE[average.tone].label,
                   AVERAGE_SIDE_CLASS[average.side],
                   average.above ? "bottom-[3px]" : "top-[3px]",
@@ -455,7 +646,7 @@ export default function TimeChart({
             return (
               <span
                 key={marker.time}
-                data-chart-time={marker.time}
+                data-chart-time={onInspectBucket ? undefined : marker.time}
                 className={cn(
                   "absolute top-0 -translate-x-1/2 -translate-y-1/2",
                   dense
@@ -467,41 +658,55 @@ export default function TimeChart({
               />
             );
           })}
-
-          {model.empty ? (
-            <div
-              className="absolute inset-0 flex flex-col items-center justify-center gap-1 p-4 text-center animate-in fade-in-0 duration-200"
-              role="status"
-            >
-              {loading ? (
-                <span className="text-sm font-medium text-muted-foreground">
-                  {messages.chart.loadingSamples}
-                </span>
-              ) : (
-                <>
-                  <span className="text-sm font-medium text-foreground">
-                    {messages.chart.noSamplesTitle}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {messages.chart.noSamplesDescription}
-                  </span>
-                </>
-              )}
-            </div>
-          ) : null}
         </InteractivePlot>
-      </div>
 
-      <div className="relative ml-[72px] h-4" aria-hidden="true">
-        {model.xTicks.map((tick) => (
-          <span
-            key={tick.position}
-            className="absolute top-0 -translate-x-1/2 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground first:translate-x-0 last:-translate-x-full max-[400px]:even:hidden"
-            style={{ left: `${tick.position}%` }}
+        {model.empty && (
+          <div className="pointer-events-none z-10 col-span-2 row-start-1 flex flex-col items-center justify-center gap-1 px-4 text-center">
+            {error ? (
+              <ChartError
+                model={model}
+                title={title}
+                loading={loading}
+                onRetry={onRetry}
+              />
+            ) : (
+              <div role="status" className="flex flex-col gap-1">
+                {loading ? (
+                  <span className="text-sm font-medium text-muted-foreground">
+                    {messages.chart.loadingSamples}
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-sm font-medium text-foreground">
+                      {messages.chart.noSamplesTitle}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {hasMarkers && onInspectBucket && !dimmed
+                        ? messages.speed.markerHint
+                        : messages.chart.noSamplesDescription}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {(!model.empty || hasMarkers) && (
+          <div
+            className="relative col-start-2 row-start-2 h-4"
+            aria-hidden="true"
           >
-            {tick.label}
-          </span>
-        ))}
+            {model.xTicks.map((tick) => (
+              <span
+                key={tick.position}
+                className="absolute top-0 -translate-x-1/2 whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground first:translate-x-0 last:-translate-x-full @max-[26rem]/chart:even:hidden"
+                style={{ left: `${tick.position}%` }}
+              >
+                {tick.label}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </figure>
   );

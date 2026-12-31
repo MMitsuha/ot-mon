@@ -49,6 +49,7 @@ interface DeviceHeaderProps {
   /** Undefined while the device list loads. */
   deviceName?: string;
   dry: boolean;
+  historical?: boolean;
   /** Disabled devices offer no controls. */
   disable: boolean;
   /** Short facts under the name, e.g. "7 of 8 lines connected". */
@@ -62,6 +63,7 @@ export default function DeviceHeader({
   deviceIp,
   deviceName,
   dry,
+  historical,
   disable,
   details,
   loading,
@@ -74,31 +76,36 @@ export default function DeviceHeader({
   return (
     <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div className="flex min-w-0 flex-col gap-1.5">
-        <span className="font-mono text-xs uppercase tracking-wider text-muted-foreground tabular-nums">
-          {fleet
-            ? messages.header.fleetEyebrow
-            : messages.header.deviceEyebrow(deviceIp)}
-        </span>
         {/* Keyed by deviceIp so switching devices settles cleanly rather than replacing mid-word. */}
         <h1
           key={deviceIp}
           className="wrap-anywhere text-2xl font-semibold tracking-tight text-foreground sm:text-3xl animate-in fade-in slide-in-from-bottom-1 duration-200 fill-mode-backwards"
         >
-          {fleet ? messages.common.allDevices : deviceName || deviceIp || "\u00A0"}
+          {fleet
+            ? messages.common.allDevices
+            : deviceName || deviceIp || "\u00A0"}
         </h1>
         {/* Keeps its line while empty, so the content below never shifts. */}
         <p className="flex min-h-5 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground tabular-nums">
+          {!fleet && deviceIp && deviceName && (
+            <span className="font-mono">{deviceIp}</span>
+          )}
           {details.map((detail, index) => (
             <Fragment key={detail}>
-              {index > 0 ? (
-                <span aria-hidden="true" className="text-border">
+              {index > 0 || (!fleet && deviceName) ? (
+                <span
+                  aria-hidden="true"
+                  className="hidden text-border sm:inline"
+                >
                   ·
                 </span>
               ) : null}
               <span>{detail}</span>
             </Fragment>
           ))}
-          {disable || dry ? (
+          {historical ? (
+            <Badge variant="secondary">{messages.header.historical}</Badge>
+          ) : disable || dry ? (
             <Badge
               variant={disable ? "secondary" : "warning"}
               className={cn(details.length > 0 && "ml-1")}
@@ -111,7 +118,7 @@ export default function DeviceHeader({
         </p>
       </div>
 
-      <div className="relative flex flex-wrap items-center gap-2.5 sm:shrink-0">
+      <div className="relative flex flex-wrap items-center gap-2.5 sm:max-w-[50%] sm:shrink-0 sm:justify-end">
         {/* Always mounted out of flow so the live region exists before it has news and never shifts layout. */}
         <span
           role="status"
@@ -128,7 +135,7 @@ export default function DeviceHeader({
           ) : null}
         </span>
         <RangeControl hours={hours} onChange={onHoursChange} />
-        {deviceIp && !disable && !fleet ? (
+        {deviceIp && !disable && !historical && !fleet ? (
           <Button asChild size="sm">
             <a
               href={buildManageBasePath(deviceIp)}
@@ -140,6 +147,11 @@ export default function DeviceHeader({
             </a>
           </Button>
         ) : null}
+        {dry && !fleet && !disable && !historical && (
+          <p className="basis-full text-xs text-muted-foreground sm:text-right">
+            {messages.header.dryAccess}
+          </p>
+        )}
       </div>
     </header>
   );

@@ -62,6 +62,23 @@ describe("speed summary", () => {
     expect(result.summary?.up).toEqual({ ...rates.up, bytes: 120_000 });
   });
 
+  test("separates current device faults from history-only readings", () => {
+    const fleet = { ...query, deviceIp: "all" };
+    const samples = {
+      points: [],
+      stats: [rates],
+      members: [
+        { ...device, current: { ...device.current, connected: 1 } },
+        { ...device, _id: "removed" },
+      ],
+    };
+    const live = speedHistory(fleet, samples, new Set([device._id])).summary;
+    expect(live?.latest?.totalLine).toBe(2);
+    expect(live?.reporting).toEqual([device._id]);
+    expect(live?.interruptions).toEqual([{ device: device._id, count: 1 }]);
+    expect(speedHistory(fleet, samples, new Set()).summary?.latest).toBeNull();
+  });
+
   test("does not manufacture online readings when everything is stale or absent", () => {
     expect(speedHistory(query, { points: [], members: [], stats: [] })).toEqual(
       {

@@ -28,6 +28,22 @@ function speedChart(points: SpeedDataPoint[], hours: number, now = NOW) {
 }
 
 describe("speed annotations", () => {
+  test("a failed speed request does not label event-only buckets as missing samples", () => {
+    const model = speedChart([], 1);
+    const events = [{ timestamp: iso(NOW), count: 1, failed: 0 }];
+    const failed = speedAnnotations(model, undefined, events, "zh");
+    const empty = speedAnnotations(model, [], events, "zh");
+    expect(failed.markers).toEqual(empty.markers);
+    expect(failed.details(NOW).map(({ value }) => value)).toEqual([
+      "不可用",
+      "1",
+    ]);
+    expect(empty.details(NOW).map(({ value }) => value)).toEqual([
+      "无采样",
+      "1",
+    ]);
+  });
+
   test("distinguishes an unavailable events response from zero relogins", () => {
     const points = [point(NOW, 2)];
     const model = speedChart(points, 1);
@@ -81,13 +97,38 @@ describe("speed annotations", () => {
     expect(details(NOW)[1].value).toBe("3 · 2 failed");
   });
 
-  test("keeps an empty speed chart empty", () => {
-    const { markers } = speedAnnotations(
-      speedChart([], 1),
+  test("keeps an independent sorted event track with no invented speed values", () => {
+    const model = speedChart([], 1);
+    const earlier = NOW - 1_800_000;
+    const { markers, details } = speedAnnotations(
+      model,
       [],
-      [{ timestamp: iso(NOW), count: 3, failed: 1 }],
+      [
+        { timestamp: iso(NOW), count: 3, failed: 1 },
+        { timestamp: iso(earlier), count: 1, failed: 0 },
+        { timestamp: iso(earlier), count: 2, failed: 0 },
+        { timestamp: iso(NOW - 60_000), count: 0, failed: 0 },
+        { timestamp: iso(NOW - 3_660_000), count: 4, failed: 2 },
+      ],
     );
-    expect(markers).toEqual([]);
+    expect(model.empty).toBe(true);
+    expect(model.samples).toEqual([]);
+    expect(markers).toEqual([
+      { time: earlier, x: 50, warning: false },
+      { time: NOW, x: 100, warning: true },
+    ]);
+    expect(details(earlier).map(({ value }) => value)).toEqual([
+      "No sample",
+      "3",
+    ]);
+    expect(details(NOW)[1].value).toBe("3 · 1 failed");
+    expect(cursorStops(model, markers)).toEqual([earlier, NOW]);
+    expect(cursorAtTime(model, earlier, markers)).toEqual({
+      time: earlier,
+      x: 50,
+      sample: null,
+    });
+    expect(cursorAtTime(model, earlier + 60_000, markers)).toBeNull();
   });
 
   test("retains a relogin in a partially covered first bucket", () => {
@@ -97,8 +138,31 @@ describe("speed annotations", () => {
       { timestamp: iso(NOW - 3_600_000), count: 2, failed: 0 },
     ]);
     expect(markers[0].x).toBe(0);
-    expect(cursorTime(model, 0)).toBe(markers[0].time);
+    expect(markers[0].time).toBe(NOW - 3_600_000);
+    expect(cursorTime(model, 0, markers)).toBe(markers[0].time);
+    expect(cursorAtTime(model, markers[0].time, markers)).toEqual({
+      time: NOW - 3_600_000,
+      x: 0,
+      sample: null,
+    });
     expect(details(markers[0].time)[1].value).toBe("2");
+  });
+
+  test("a missing rate cannot hide independently sampled connected counts or relogins", () => {
+    const points = [{ ...point(NOW, 0), totalDownSpeed: Number.NaN }];
+    const model = speedChart(points, 24);
+    const { details, markers } = speedAnnotations(
+      model,
+      points,
+      [{ timestamp: iso(NOW), count: 2, failed: 1 }],
+      "zh",
+    );
+    expect(model.empty).toBe(true);
+    expect(cursorStops(model, markers)).toEqual([NOW]);
+    expect(details(NOW).map((row) => row.value)).toEqual([
+      "0 / 4",
+      "2 次 · 1 次失败",
+    ]);
   });
 
   test("does not turn missing line counts into zero", () => {

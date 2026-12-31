@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, RefreshCw, X } from "lucide-react";
 import useSWR from "swr";
 import { useLocale } from "@/components/LocaleProvider";
 import { Badge } from "@/components/ui/badge";
@@ -29,18 +29,31 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { REFRESH_INTERVAL_MS } from "@/hooks/use-dashboard-data";
+import {
+  REFRESH_INTERVAL_MS,
+  useLoginRedirect,
+} from "@/hooks/use-dashboard-data";
 import {
   describeTrigger,
   EVENT_FILTERS,
-  EVENT_PREVIEW_LIMIT,
-  type EventFilter,
-  filterEvents,
+  EVENT_PAGE_SIZE,
+  type EventLine,
+  type EventSelection,
+  eventLineKey,
+  eventLineLabel,
+  eventLines,
+  eventPageUrl,
+  isEventFilter,
+  lineInspection,
 } from "@/lib/events";
 import { formatDateTime } from "@/lib/format";
-import { buildApiUrl, fetchJson } from "@/lib/http";
-import { type DashboardHours, parseRangeParam } from "@/lib/time-range";
-import type { ReloginEventSummary, ReloginEventsResponse } from "@/lib/types";
+import { fetchJson } from "@/lib/http";
+import { type DashboardHours, getBucketMinutes } from "@/lib/time-range";
+import type {
+  ReloginEvent,
+  ReloginEventSummary,
+  ReloginEventsResponse,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const TRIGGER_BADGE_VARIANT = {
@@ -50,18 +63,19 @@ const TRIGGER_BADGE_VARIANT = {
 } as const;
 
 interface EventsSectionProps {
-  /** Undefined until the first response arrives. */
   response: ReloginEventsResponse | undefined;
-  /** Identifies the device and range the response answers. */
   view: string;
   device: string;
   hours: DashboardHours;
   rangeLabel: string;
-  /** The response interleaves every device. */
   allDevices: boolean;
   dry: boolean;
   disable: boolean;
   dimmed: boolean;
+  /** Absolute chart time in ms. Repeated requests for one bucket are distinct. */
+  focusBucket?: { time: number; request: number };
+  /** Navigate using the event's own device, tag and original timestamp in ms. */
+  onInspectLine?: (deviceIp: string, tag: string, time: number) => void;
 }
 
 function EventSummary({
@@ -71,26 +85,25 @@ function EventSummary({
   summary: ReloginEventSummary;
   allDevices: boolean;
 }) {
-  const { messages } = useLocale();
+  const {
+    locale,
+    messages: { events },
+  } = useLocale();
   const { busiest } = summary;
   const metrics = [
     {
-      label: messages.events.uploaded,
+      label: events.uploaded,
       count: summary.succeeded,
       tone: "text-series-accent-label",
     },
-    {
-      label: messages.events.failed,
-      count: summary.failed,
-      tone: "text-destructive",
-    },
-    { label: messages.events.filters.auto_disconnect, count: summary.automatic },
-    { label: messages.events.filters.daily_schedule, count: summary.daily },
-    { label: messages.events.filters.manual, count: summary.manual },
+    { label: events.failed, count: summary.failed, tone: "text-destructive" },
+    { label: events.filters.auto_disconnect, count: summary.automatic },
+    { label: events.filters.daily_schedule, count: summary.daily },
+    { label: events.filters.manual, count: summary.manual },
   ];
 
   return (
-    <dl className="flex flex-wrap gap-x-5 gap-y-2 border-b border-border px-6 py-3 text-xs text-muted-foreground">
+    <dl className="flex flex-wrap gap-x-5 gap-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground sm:px-6">
       {metrics.map(({ label, count, tone }) => (
         <div key={label} className="flex items-baseline gap-1.5">
           <dt>{label}</dt>
@@ -106,10 +119,17 @@ function EventSummary({
       ))}
       {busiest ? (
         <div className="flex min-w-0 flex-wrap items-baseline gap-1.5 sm:ml-auto">
-          <dt>{messages.events.busiestLine}</dt>
+          <dt>{events.busiestLine}</dt>
           <dd className="wrap-anywhere font-medium text-foreground tabular-nums">
-            {allDevices && busiest.device ? `${busiest.device} / ` : ""}
-            {busiest.tag} ({busiest.count})
+            {!allDevices
+              ? busiest.tag
+              : busiest.device_ip
+                ? eventLineLabel(
+                    { ...busiest, device_name: busiest.device },
+                    locale,
+                  )
+                : events.deviceLine(busiest.device || "—", busiest.tag)}{" "}
+            ({busiest.count})
           </dd>
         </div>
       ) : null}
@@ -117,9 +137,258 @@ function EventSummary({
   );
 }
 
-export default function EventsSection({
+function LineSelector({
+  lines,
+  selected,
+  allDevices,
+  disabled,
+  onChange,
+}: {
+  lines: EventLine[];
+  selected?: EventLine;
+  allDevices: boolean;
+  disabled: boolean;
+  onChange: (line?: EventLine) => void;
+}) {
+  const {
+    locale,
+    messages: { events },
+  } = useLocale();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const label = (line: EventLine) =>
+    allDevices ? eventLineLabel(line, locale) : line.tag;
+  const options = new Map(lines.map((line) => [eventLineKey(line), line]));
+  // Keep an active filter visible when its last match ages out of the window.
+  if (selected && !options.has(eventLineKey(selected))) {
+    options.set(eventLineKey(selected), selected);
+  }
+  if (!options.size) return null;
+  return (
+    <Select
+      value={selected ? eventLineKey(selected) : "all"}
+      onValueChange={(value) => onChange(options.get(value))}
+      disabled={disabled}
+    >
+      <SelectTrigger
+        ref={trigger}
+        aria-label={events.filterByLineAriaLabel}
+        size="sm"
+        className="w-full min-w-0 max-w-full max-sm:min-h-11 sm:w-auto sm:min-w-28 sm:max-w-80 pointer-coarse:min-h-11"
+      >
+        <SelectValue>
+          <span className="truncate">
+            {selected ? label(selected) : events.allLines}
+          </span>
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent
+        position="item-aligned"
+        onCloseAutoFocus={() =>
+          trigger.current?.scrollIntoView({ block: "nearest" })
+        }
+        className="max-w-[min(30rem,90vw)]"
+      >
+        <SelectItem value="all" className="pointer-coarse:min-h-11">
+          {events.allLines}
+        </SelectItem>
+        {Array.from(options, ([key, line]) => (
+          <SelectItem
+            key={key}
+            value={key}
+            textValue={label(line)}
+            className="wrap-anywhere whitespace-normal pointer-coarse:min-h-11"
+          >
+            {label(line)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function EventTable({
+  rows,
+  allDevices,
+  onInspectLine,
+}: Pick<EventsSectionProps, "allDevices" | "onInspectLine"> & {
+  rows: ReloginEvent[];
+}) {
+  const {
+    locale,
+    messages: { events },
+  } = useLocale();
+  const { columns } = events;
+  return (
+    <Table
+      aria-labelledby="events-title"
+      className="max-lg:block lg:table-fixed"
+    >
+      <TableHeader className="max-lg:sr-only">
+        <TableRow className="bg-muted/30 hover:bg-muted/30">
+          <TableHead className="w-36 pl-6">{columns.time}</TableHead>
+          {allDevices && (
+            <TableHead className="w-[16%]">{columns.device}</TableHead>
+          )}
+          <TableHead className="w-[15%]">{columns.line}</TableHead>
+          <TableHead className="w-[19%]">{columns.trigger}</TableHead>
+          <TableHead className="w-44">{columns.newMac}</TableHead>
+          <TableHead className="pr-6">{columns.result}</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody className="max-lg:block">
+        {rows.map((event) => {
+          const trigger = describeTrigger(event.trigger, locale, event.reason);
+          const device = event.device_name || event.device_ip || "—";
+          const target = lineInspection(event);
+          const time = formatDateTime(Date.parse(event.timestamp));
+          const deviceLabel = (
+            <span className="min-w-0 wrap-anywhere font-medium">
+              {device}
+              {event.device_ip && event.device_ip !== device && (
+                <span className="block font-mono text-xs font-normal text-muted-foreground">
+                  {event.device_ip}
+                </span>
+              )}
+            </span>
+          );
+          return (
+            <TableRow
+              key={event.id}
+              className="max-lg:grid max-lg:grid-cols-[minmax(0,1fr)_auto] max-lg:items-center max-lg:gap-x-2 max-lg:px-4 max-lg:py-3 max-lg:[&>td]:p-0"
+            >
+              <TableCell className="pl-6 font-mono text-xs tabular-nums">
+                <time dateTime={event.timestamp}>{time}</time>
+              </TableCell>
+              {allDevices && (
+                <TableCell className="hidden whitespace-normal lg:table-cell">
+                  {deviceLabel}
+                </TableCell>
+              )}
+              <TableCell className="col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-x-4 whitespace-normal max-lg:my-1 lg:table-cell">
+                <span className="min-w-0 lg:hidden">{deviceLabel}</span>
+                {target && onInspectLine ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-auto min-h-8 max-w-full gap-1 px-0 font-mono text-sm whitespace-normal underline underline-offset-4 max-lg:min-h-11 pointer-coarse:min-h-11"
+                    aria-label={events.inspectLine(device, target.tag, time)}
+                    onClick={() =>
+                      onInspectLine(target.device, target.tag, target.time)
+                    }
+                  >
+                    <span className="wrap-anywhere">{target.tag}</span>
+                    <ChevronRight className="size-3.5" aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <span className="font-mono wrap-anywhere">
+                    {event.tag || "—"}
+                  </span>
+                )}
+              </TableCell>
+              <TableCell className="col-span-2 whitespace-normal">
+                <Badge
+                  variant={TRIGGER_BADGE_VARIANT[trigger.tone]}
+                  className="max-w-full wrap-anywhere whitespace-normal"
+                >
+                  {trigger.label}
+                </Badge>
+              </TableCell>
+              <TableCell className="col-span-2 wrap-anywhere whitespace-normal">
+                <span className="hidden font-mono text-xs tabular-nums text-muted-foreground lg:inline">
+                  {event.macaddr || "—"}
+                </span>
+                {(event.macaddr || (!event.success && event.error)) && (
+                  <details className="group mt-1 text-sm lg:hidden">
+                    <summary className="flex min-h-11 w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                      <ChevronDown
+                        className="size-4 group-open:rotate-180"
+                        aria-hidden="true"
+                      />
+                      {events.details}
+                    </summary>
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pb-1">
+                      {!event.success && event.error && (
+                        <>
+                          <dt>{events.errorDetail}</dt>
+                          <dd className="text-destructive">{event.error}</dd>
+                        </>
+                      )}
+                      {event.macaddr && (
+                        <>
+                          <dt>{columns.newMac}</dt>
+                          <dd className="font-mono">{event.macaddr}</dd>
+                        </>
+                      )}
+                    </dl>
+                  </details>
+                )}
+              </TableCell>
+              <TableCell className="col-start-2 row-start-1 justify-self-end pr-6 wrap-anywhere whitespace-normal">
+                {event.success ? (
+                  <Badge variant="success">{events.uploaded}</Badge>
+                ) : (
+                  <span className="font-medium text-destructive">
+                    {events.failed}
+                    {event.error && (
+                      <span className="hidden lg:inline"> — {event.error}</span>
+                    )}
+                  </span>
+                )}
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+
+function EventRequestError({
+  error,
+  cached,
+  retrying,
+  retry,
+}: {
+  error: unknown;
+  cached: boolean;
+  retrying: boolean;
+  retry: () => void;
+}) {
+  useLoginRedirect([error]);
+  const { messages } = useLocale();
+  return (
+    <CardContent
+      role="alert"
+      className="flex flex-wrap items-center gap-3 py-3 text-sm"
+    >
+      <span className="text-destructive">
+        {messages.events.queryError}
+        {cached && <> {messages.events.previousResults}</>}
+      </span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={retrying}
+        onClick={retry}
+      >
+        {retrying ? messages.common.retrying : messages.common.retry}
+      </Button>
+    </CardContent>
+  );
+}
+
+const initialSelection: EventSelection = { filter: "all", page: 1 };
+
+export default function EventsSection(props: EventsSectionProps) {
+  // Reset filters on scope changes and re-open a marker even after clearing it.
+  const key = `${props.device}|${props.hours}|${props.focusBucket?.request ?? ""}`;
+  return <EventHistory key={key} {...props} />;
+}
+
+function EventHistory({
   response,
-  view,
   device,
   hours,
   rangeLabel,
@@ -127,286 +396,254 @@ export default function EventsSection({
   dry,
   disable,
   dimmed,
+  focusBucket,
+  onInspectLine,
 }: EventsSectionProps) {
   const { locale, messages } = useLocale();
-  const [filter, setFilter] = useState<EventFilter>("all");
-  const [selection, setSelection] = useState({ view: "", value: "all" });
-  const lineTrigger = useRef<HTMLButtonElement>(null);
-  // Keep the options from the full range even when the table shows one tag.
-  const lines = response?.summary.lines ?? [];
-  const line =
-    selection.view === view && !dimmed
-      ? lines.find((tag) => `line:${tag}` === selection.value)
-      : undefined;
-  const filtered = useSWR<ReloginEventsResponse>(
-    line ? buildApiUrl("/api/relogin-events", { device, hours, line }) : null,
-    fetchJson,
-    { refreshInterval: REFRESH_INTERVAL_MS },
-  );
-  const current = line ? filtered.data : response;
-  const summary = current?.summary.total ? current.summary : null;
-
-  // "Show all" applies to the view it was chosen for; a new device, range
-  // or filter collapses the table again.
-  const [expandedView, setExpandedView] = useState<string | null>(null);
-  const expandedKey = `${view}|${filter}|${line ?? ""}`;
-  const expanded = expandedView === expandedKey;
-
-  const events = current?.events ?? [];
-  const shown = filterEvents(events, filter);
-  const rows = expanded ? shown : shown.slice(0, EVENT_PREVIEW_LIMIT);
-  const rangeText =
-    locale === "en"
-      ? rangeLabel
-      : messages.timeRange.phrase(parseRangeParam(rangeLabel) ?? hours);
+  const { events } = messages;
+  const title = useRef<HTMLHeadingElement>(null);
+  const [selection, setSelection] = useState<EventSelection>(() => ({
+    ...initialSelection,
+    bucket: focusBucket?.time,
+    asOf: focusBucket && response?.asOf ? Date.parse(response.asOf) : undefined,
+  }));
+  const { filter, line, page, bucket, asOf } = selection;
+  const filtered = filter !== "all" || !!line || bucket !== undefined;
+  const url = eventPageUrl(device, hours, selection);
+  const request = useSWR<ReloginEventsResponse>(url, fetchJson, {
+    refreshInterval: asOf === undefined ? REFRESH_INTERVAL_MS : 0,
+    keepPreviousData: false,
+  });
+  const current = url ? request.data : response;
+  const summary = current?.summary;
+  const rows = current?.events.slice(0, EVENT_PAGE_SIZE) ?? [];
+  const pages = Math.ceil((summary?.total ?? 0) / EVENT_PAGE_SIZE);
+  const canResetPage = page > 1 || (asOf !== undefined && bucket === undefined);
+  const range = locale === "en" ? rangeLabel : messages.timeRange.phrase(hours);
+  const options = response ? eventLines(response.summary, allDevices) : [];
+  const changeFilter = (next: Partial<EventSelection>) =>
+    setSelection({
+      ...selection,
+      asOf: bucket !== undefined ? asOf : undefined,
+      ...next,
+      page: 1,
+    });
+  const changePage = (next: number, resumeLive = false) => {
+    const anchor = current?.asOf ? Date.parse(current.asOf) : undefined;
+    setSelection({
+      ...selection,
+      page: next,
+      asOf: resumeLive ? undefined : (anchor ?? asOf),
+    });
+    title.current?.focus({ preventScroll: true });
+    title.current?.scrollIntoView({ block: "start" });
+  };
 
   let emptyText = "";
-  if (line && filtered.isLoading) {
-    emptyText = messages.events.loading;
-  } else if (current && shown.length === 0) {
-    if (current.truncated) {
-      emptyText = messages.events.emptyTruncated(events.length);
-    } else if (line || events.length > 0) {
-      emptyText = messages.events.emptyFiltered(rangeText);
-    } else if (disable) {
-      emptyText = messages.events.emptyDisabled;
-    } else if (dry) {
-      emptyText = messages.events.emptyDry;
-    } else {
+  if (url && request.isLoading && !current) emptyText = events.loading;
+  else if (current && rows.length === 0) {
+    if (page > 1) emptyText = events.emptyPage;
+    else if (filtered) emptyText = events.emptyFiltered(range);
+    else if (disable) emptyText = events.emptyDisabled;
+    else if (dry) emptyText = events.emptyDry;
+    else
       emptyText = allDevices
-        ? messages.events.emptyAllDevices(rangeText)
-        : messages.events.emptySingleDevice(rangeText);
-    }
+        ? events.emptyAllDevices(range)
+        : events.emptySingleDevice(range);
   }
 
   return (
     <section
       aria-labelledby="events-title"
       data-dimmed={dimmed ? "" : undefined}
-      className="dimmable"
+      className="dimmable min-w-0"
     >
       <Card className="gap-0 overflow-hidden py-0">
-        <CardHeader
-          className={cn(
-            "flex flex-col gap-4 py-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between",
-            response && "border-b border-border [.border-b]:pb-5",
-          )}
-        >
-          <div className="flex flex-col gap-1">
+        <CardHeader className="flex flex-col gap-3 border-b border-border px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-6 sm:py-5">
+          <div className="flex min-w-0 flex-col gap-1">
             <CardTitle className="text-base">
-              <h2 id="events-title" className="flex items-center gap-2">
+              <h2
+                ref={title}
+                id="events-title"
+                tabIndex={-1}
+                className="flex scroll-mt-40 items-center gap-2 rounded-sm focus-visible:ring-2 focus-visible:ring-ring sm:scroll-mt-24"
+              >
                 <RefreshCw
                   className="size-4 text-muted-foreground"
                   aria-hidden="true"
                 />
-                {messages.events.title}
+                {events.title}
               </h2>
             </CardTitle>
-            {summary ? (
-              <CardDescription className="tabular-nums" aria-live="polite">
-                {messages.events.totalInRange(summary.total, rangeText)}
-                {summary.latest ? (
+            {summary && (summary.total > 0 || filtered) ? (
+              <CardDescription
+                className="tabular-nums"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {filtered
+                  ? events.matchesInRange(
+                      summary.total,
+                      current?.rangeTotal ??
+                        response?.summary.total ??
+                        summary.total,
+                      range,
+                    )
+                  : events.totalInRange(summary.total, range)}
+                {summary.latest && (
                   <>
-                    {messages.events.latestPrefix}
+                    {events.latestPrefix}
                     <time dateTime={summary.latest}>
                       {formatDateTime(Date.parse(summary.latest))}
                     </time>
                   </>
-                ) : null}
-                {current?.truncated
-                  ? messages.events.truncatedNote(events.length)
-                  : ""}
+                )}
+                {asOf !== undefined && (
+                  <span className="ml-2 inline-block text-xs">
+                    {events.snapshot(formatDateTime(asOf))}
+                  </span>
+                )}
               </CardDescription>
             ) : null}
           </div>
 
-          <div className="flex max-w-full flex-wrap items-center gap-2">
-            {lines.length ? (
-              <Select
-                value={line ? selection.value : "all"}
-                onValueChange={(value) => setSelection({ view, value })}
-                disabled={dimmed}
-              >
-                <SelectTrigger
-                  ref={lineTrigger}
-                  aria-label={messages.events.filterByLineAriaLabel}
-                  size="sm"
-                  className="max-w-full min-w-28 sm:max-w-48"
-                >
-                  <SelectValue>
-                    <span className="truncate">
-                      {line ?? messages.events.allLines}
-                    </span>
-                  </SelectValue>
-                </SelectTrigger>
-                {/* A delayed timeline above can move the trigger offscreen
-                    while this menu is open. Keep the options in the viewport. */}
-                <SelectContent
-                  position="item-aligned"
-                  onCloseAutoFocus={() =>
-                    lineTrigger.current?.scrollIntoView({ block: "nearest" })
-                  }
-                  className="max-w-[min(20rem,90vw)]"
-                >
-                  <SelectItem value="all">{messages.events.allLines}</SelectItem>
-                  {lines.map((tag) => (
-                    <SelectItem
-                      key={tag}
-                      value={`line:${tag}`}
-                      className="wrap-anywhere"
-                    >
-                      {tag}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <LineSelector
+              lines={options}
+              selected={line}
+              allDevices={allDevices}
+              disabled={dimmed}
+              onChange={(next) => changeFilter({ line: next })}
+            />
             <ToggleGroup
               type="single"
               variant="outline"
               size="sm"
-              className="max-w-full overflow-x-auto"
-              aria-label={messages.events.filterAriaLabel}
+              disabled={dimmed}
+              className="max-w-full max-sm:w-full"
+              aria-label={events.filterAriaLabel}
               value={filter}
               onValueChange={(value) => {
-                if (value) setFilter(value as EventFilter);
+                if (isEventFilter(value)) changeFilter({ filter: value });
               }}
             >
               {EVENT_FILTERS.map((option) => (
                 <ToggleGroupItem
-                  key={option.value}
-                  value={option.value}
-                  className="px-1.5 data-[state=on]:font-medium sm:px-2.5"
+                  key={option}
+                  value={option}
+                  className="min-w-0 px-1.5 data-[state=on]:font-medium max-sm:min-h-11 max-sm:flex-1 sm:px-2.5 pointer-coarse:min-h-11"
                 >
-                  {messages.events.filters[option.value]}
+                  {events.filters[option]}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
+            {(line || filter !== "all") && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-sm:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => setSelection(initialSelection)}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+                {events.clearFilters}
+              </Button>
+            )}
           </div>
         </CardHeader>
-
-        {line && filtered.error ? (
-          <CardContent
-            role="alert"
-            className="flex items-center gap-3 py-3 text-sm text-destructive"
-          >
-            {messages.events.lineRefreshError}
+        {bucket !== undefined && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-muted/40 px-4 py-2 text-sm tabular-nums sm:px-6">
+            <span>
+              {events.bucket(
+                formatDateTime(bucket),
+                formatDateTime(bucket + getBucketMinutes(hours) * 60_000),
+              )}
+            </span>
             <Button
               type="button"
-              size="sm"
               variant="outline"
-              disabled={filtered.isValidating}
-              onClick={() => void filtered.mutate()}
+              size="sm"
+              className="max-sm:min-h-11 pointer-coarse:min-h-11"
+              onClick={() =>
+                changeFilter({ bucket: undefined, asOf: undefined })
+              }
             >
-              {messages.common.retry}
+              <X className="size-3.5" aria-hidden="true" />
+              {events.clearBucket}
             </Button>
-          </CardContent>
+          </div>
+        )}
+        {response?.summary.linesTruncated && (
+          <p className="px-4 py-2 text-xs text-muted-foreground sm:px-6">
+            {events.limitedLines(response.summary.lineOptions.length)}
+          </p>
+        )}
+        {url && request.error ? (
+          <EventRequestError
+            error={request.error}
+            cached={!!current}
+            retrying={request.isValidating}
+            retry={() => void request.mutate()}
+          />
         ) : null}
-        {summary ? (
+        {summary && summary.total > 0 && (
           <EventSummary summary={summary} allDevices={allDevices} />
-        ) : null}
+        )}
         {emptyText ? (
           <CardContent className="py-6">
             <p role="status" className="text-sm text-muted-foreground">
               {emptyText}
             </p>
           </CardContent>
-        ) : rows.length > 0 ? (
-          <CardContent className="px-0 py-0">
-            <Table className={allDevices ? "min-w-[780px]" : "min-w-[640px]"}>
-              <TableHeader>
-                <TableRow className="bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="w-[140px] pl-6">
-                    {messages.events.columns.time}
-                  </TableHead>
-                  {allDevices ? (
-                    <TableHead className="w-[150px]">
-                      {messages.events.columns.device}
-                    </TableHead>
-                  ) : null}
-                  <TableHead className="w-[100px]">
-                    {messages.events.columns.line}
-                  </TableHead>
-                  <TableHead className="w-[130px]">
-                    {messages.events.columns.trigger}
-                  </TableHead>
-                  <TableHead className="w-[180px]">
-                    {messages.events.columns.newMac}
-                  </TableHead>
-                  <TableHead className="min-w-[240px] pr-6">
-                    {messages.events.columns.result}
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((event) => {
-                  const trigger = describeTrigger(event.trigger, locale);
-                  return (
-                    <TableRow key={event.id}>
-                      <TableCell className="pl-6 font-mono text-xs tabular-nums whitespace-nowrap">
-                        {formatDateTime(Date.parse(event.timestamp))}
-                      </TableCell>
-                      {allDevices ? (
-                        <TableCell className="font-medium whitespace-nowrap">
-                          {event.device_name || "—"}
-                        </TableCell>
-                      ) : null}
-                      <TableCell className="font-mono tabular-nums whitespace-nowrap">
-                        {event.tag || "—"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={TRIGGER_BADGE_VARIANT[trigger.tone]}>
-                          {trigger.label}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="font-mono text-xs tracking-wide tabular-nums whitespace-nowrap text-muted-foreground">
-                        {event.macaddr || "—"}
-                      </TableCell>
-                      <TableCell
-                        className={cn(
-                          "min-w-[240px] pr-6 whitespace-normal",
-                          !event.success && "font-medium text-destructive",
-                        )}
-                      >
-                        {event.success ? (
-                          <Badge variant="success">
-                            {messages.events.uploaded}
-                          </Badge>
-                        ) : (
-                          <>
-                            {messages.events.failed}
-                            {event.error ? ` — ${event.error}` : ""}
-                          </>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-
-            {shown.length > EVENT_PREVIEW_LIMIT ? (
-              <div className="border-t border-border px-6 py-3">
+        ) : rows.length ? (
+          <EventTable
+            rows={rows}
+            allDevices={allDevices}
+            onInspectLine={dimmed ? undefined : onInspectLine}
+          />
+        ) : null}
+        {(pages > 1 || canResetPage) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-3 text-sm sm:px-6">
+            {canResetPage && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-sm:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => changePage(1, bucket === undefined)}
+              >
+                {bucket === undefined ? events.latestPage : events.firstPage}
+              </Button>
+            )}
+            {pages >= page && (
+              <div className="ml-auto flex flex-wrap items-center gap-3">
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedView(expanded ? null : expandedKey)}
+                  className="max-sm:min-h-11 pointer-coarse:min-h-11"
+                  disabled={page <= 1 || dimmed}
+                  onClick={() => changePage(page - 1)}
                 >
-                  {expanded ? (
-                    <ChevronUp className="size-4" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="size-4" aria-hidden="true" />
-                  )}
-                  {expanded
-                    ? messages.events.showFewer
-                    : messages.events.showAll(shown.length)}
+                  {events.previous}
+                </Button>
+                <span role="status" className="text-xs tabular-nums">
+                  {events.page(page, pages)}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="max-sm:min-h-11 pointer-coarse:min-h-11"
+                  disabled={page >= pages || dimmed}
+                  onClick={() => changePage(page + 1)}
+                >
+                  {events.next}
                 </Button>
               </div>
-            ) : null}
-          </CardContent>
-        ) : null}
+            )}
+          </div>
+        )}
       </Card>
     </section>
   );

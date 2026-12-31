@@ -18,6 +18,8 @@ interface UsageSectionsProps {
   memory?: { used: string; total: string; percent: number };
   loading: boolean;
   dimmed: boolean;
+  error?: boolean;
+  onRetry?: () => void;
 }
 
 /** CPU and memory side by side in responsive cards. */
@@ -29,13 +31,17 @@ export default function UsageSections({
   memory,
   loading,
   dimmed,
+  error,
+  onRetry,
 }: UsageSectionsProps) {
   const { messages } = useLocale();
   const memoryHigh = memory !== undefined && memory.percent > 90;
   const cards = [
     {
       id: "cpu-title",
-      heading: messages.usage.cpuHeading,
+      heading: allDevices
+        ? messages.overview.cpuSum
+        : messages.usage.cpuHeading,
       chartTitle: messages.usage.cpuChartTitle,
       model: cpuModel,
       summary: stats?.cpuUsage ? (
@@ -110,6 +116,8 @@ export default function UsageSections({
                 title={card.chartTitle}
                 height="180px"
                 loading={loading}
+                error={error}
+                onRetry={onRetry}
                 dimmed={dimmed}
               />
             </CardContent>

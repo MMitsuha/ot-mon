@@ -171,6 +171,7 @@ export interface SpeedFacets {
 export function speedHistory(
   query: HistoryQuery,
   { points, stats, members }: SpeedFacets,
+  monitored?: ReadonlySet<string>,
 ): SpeedHistory {
   const end = rangeEnd(query);
   const asOf = end.toISOString();
@@ -178,7 +179,9 @@ export function speedHistory(
   if (!rates || !members.length) return { asOf, points, summary: null };
 
   const live = members.filter(
-    (m) => end.getTime() - m.last.getTime() < FLEET_LOOKBACK_MS,
+    (m) =>
+      (!monitored || monitored.has(m._id)) &&
+      end.getTime() - m.last.getTime() < FLEET_LOOKBACK_MS,
   );
   const lastSample = new Date(
     Math.max(...members.map((m) => m.last.getTime())),
@@ -207,6 +210,11 @@ export function speedHistory(
       })),
       lastSample,
       reporting: live.map((m) => m._id),
+      interruptions: live.flatMap(({ _id, current }) =>
+        current.total > current.connected
+          ? [{ device: _id, count: current.total - current.connected }]
+          : [],
+      ),
       latest: live.length
         ? {
             timestamp: lastSample,

@@ -65,7 +65,7 @@ export async function generateMetadata({
     getRequestLocale(),
   ]);
   const requested = deviceParam(query);
-  if (requested === ALL_DEVICES) {
+  if (!requested || requested === ALL_DEVICES) {
     return { title: pageTitle(getMessages(locale).common.allDevices) };
   }
   if (!list) return {};

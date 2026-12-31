@@ -3,6 +3,9 @@
 import { Server } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
+import MonitoringAlerts from "./MonitoringAlerts";
+import { Button } from "@/components/ui/button";
+import { useDashboardNavigation } from "@/hooks/use-dashboard-navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -14,11 +17,7 @@ import {
 import { useSpeedUnit } from "@/hooks/use-speed-unit";
 import { ALL_DEVICES } from "@/lib/all-devices";
 import { buildChart, type SeriesSpec } from "@/lib/chart";
-import {
-  dashboardSearch,
-  pageTitle,
-  resolveDeviceSelection,
-} from "@/lib/dashboard";
+import { pageTitle, resolveDeviceSelection } from "@/lib/dashboard";
 import {
   buildDiskView,
   DEFAULT_DISK_SERIES,
@@ -104,8 +103,9 @@ export default function Dashboard({
   canSignOut,
 }: DashboardProps) {
   const { locale, messages } = useLocale();
-  const [selection, setSelection] = useState(initialDevice);
-  const [hours, setHours] = useState<DashboardHours>(initialHours);
+  const { view, selectDevice, setHours, inspectLine, inspectBucket } =
+    useDashboardNavigation(initialDevice, initialHours);
+  const { device: selection, hours } = view;
   const [diskSeries, setDiskSeries] = useState(DEFAULT_DISK_SERIES);
   const [retrying, setRetrying] = useState(false);
   const [speedUnit, setSpeedUnit] = useSpeedUnit();
@@ -119,27 +119,33 @@ export default function Dashboard({
 
   const fleet = useDevices(initialDevices);
   const devices = fleet.devices;
-  // The fleet view is always selectable; a device from the URL loads right
-  // away, and the list only overrides it once it arrives without that device.
-  const deviceIp = devices
-    ? resolveDeviceSelection(devices, selection)
-    : selection;
+  const deviceIp = devices ? resolveDeviceSelection(devices, selection) : "";
   const allDevices = deviceIp === ALL_DEVICES;
-  const device = allDevices
-    ? undefined
-    : devices?.find((item) => item.device_ip === deviceIp);
-
-  const data = useDeviceData(deviceIp, hours);
-  const error = fleet.error ?? data.error;
-  useLoginRedirect([fleet.error, data.error]);
-
-  useEffect(() => {
-    if (!deviceIp) return;
-    const search = dashboardSearch(deviceIp, hours);
-    if (window.location.search !== search) {
-      window.history.replaceState(null, "", search);
-    }
-  }, [deviceIp, hours]);
+  const device = devices?.find((item) => item.device_ip === deviceIp);
+  const missingTarget = devices !== undefined && !deviceIp;
+  const noDevices = devices?.length === 0;
+  const data = useDeviceData(noDevices ? "" : deviceIp, hours);
+  const resources = [
+    {
+      name: messages.dashboard.deviceList,
+      error: fleet.error,
+      timestamp: undefined,
+    },
+    ...(
+      [
+        [messages.dashboard.networkData, data.speed],
+        [messages.dashboard.hardwareData, data.hardware],
+        [messages.disks.title, data.disks],
+        [messages.events.title, data.events],
+      ] as const
+    ).map(([name, resource]) => ({
+      name,
+      error: resource.error,
+      timestamp: resource.snapshot?.fetchedAt,
+    })),
+  ];
+  const failures = resources.filter((resource) => resource.error);
+  useLoginRedirect(failures.map((resource) => resource.error));
 
   const deviceName =
     device?.device_name ??
@@ -168,8 +174,11 @@ export default function Dashboard({
     hardware?.payload,
     speedUnit,
     locale,
+    allDevices,
   );
 
+  // Keep the event track on its own time window when the speed request fails.
+  const speedAsOf = speed?.payload.asOf ?? events?.payload.asOf;
   const speedModel = useMemo(
     () =>
       buildChart({
@@ -189,12 +198,12 @@ export default function Dashboard({
           },
         ],
         hours: speed?.query.hours ?? hours,
-        now: speed ? Date.parse(speed.payload.asOf) : 0,
+        now: speedAsOf ? Date.parse(speedAsOf) : 0,
         // The samples stay in bytes/s; only the scale and the labels change.
         units: SPEED_UNIT_SIZES[speedUnit],
         format: (value) => formatSpeed(value, speedUnit),
       }),
-    [speed, hours, speedUnit, summary, messages],
+    [speed, speedAsOf, hours, speedUnit, summary, messages],
   );
 
   const [cpuModel, memoryModel] = useMemo(() => {
@@ -266,47 +275,81 @@ export default function Dashboard({
       : undefined;
 
   const details: string[] = [];
-  if (speed && !data.speed.stale) {
-    const sampling = samplingStatus(
-      summary ?? null,
-      allDevices ? (devices ?? []) : [],
-    );
-    if (allDevices && devices) {
+  const sampling = samplingStatus(
+    summary ?? null,
+    allDevices ? (devices ?? []) : [],
+  );
+  const partial = allDevices && speed && sampling.missing.length > 0;
+  const scopeNote = partial
+    ? messages.header.partial(sampling.reporting, sampling.monitored)
+    : undefined;
+  const faults = summary?.interruptions ?? [];
+  if (speed) {
+    if (allDevices && !partial) {
       details.push(
         sampling.monitored
           ? messages.header.reporting(sampling.reporting, sampling.monitored)
           : messages.header.noMonitoredDevices,
       );
-      if (sampling.missing.length) {
-        details.push(
-          messages.header.noRecentSample(
-            sampling.missing.map((d) => d.device_name),
-          ),
-        );
-      }
     }
     const last = summary?.lastSample ?? device?.lastSample;
-    if (last) {
-      details.push(messages.header.lastSample(formatDateTime(Date.parse(last))));
-    }
+    if (last)
+      details.push(
+        messages.header.lastSample(formatDateTime(Date.parse(last))),
+      );
     const coverage = allDevices ? sampling.coverage : summary?.coverage;
     if (!summary) details.push(messages.header.noSamplesInRange);
     else if (coverage != null)
       details.push(messages.header.coverage(formatPercent(coverage)));
-    if (!allDevices && summary && !latest && !device?.disable) {
+    if (
+      device &&
+      summary &&
+      !latest &&
+      !device.disable &&
+      device.configured !== false
+    ) {
       details.push(messages.header.noSamplesLast5Min);
     }
   }
-  if (data.updatedAt !== undefined) {
+  if (data.updatedAt !== undefined && !failures.length) {
     details.push(
-      error
-        ? messages.header.lastUpdated(formatClock(data.updatedAt))
-        : messages.header.updatedRefresh(
-            formatClock(data.updatedAt),
-            REFRESH_INTERVAL_MS / 1000,
-          ),
+      messages.header.updatedRefresh(
+        formatClock(data.updatedAt),
+        REFRESH_INTERVAL_MS / 1000,
+      ),
     );
   }
+
+  const deviceNames = new Map(
+    devices?.map((d) => [d.device_ip, d.device_name]),
+  );
+  const interruptions = faults.map(({ device: ip, count }) => ({
+    device: ip,
+    count,
+    name: deviceNames.get(ip) ?? ip,
+  }));
+  const status =
+    !speed || data.speed.error
+      ? ""
+      : [
+          scopeNote &&
+            messages.header.noRecentSample(
+              sampling.missing.map((d) => d.device_name),
+            ),
+          ...interruptions.map(({ name, count }) =>
+            messages.header.inspect(name, count),
+          ),
+          !scopeNote &&
+            !faults.length &&
+            latest &&
+            latest.totalLine > 0 &&
+            latest.connectedLine === latest.totalLine &&
+            (allDevices
+              ? messages.dashboard.healthy
+              : messages.dashboard.deviceHealthy),
+        ]
+          .filter(Boolean)
+          .join(" · ");
 
   const retry = async () => {
     setRetrying(true);
@@ -317,19 +360,6 @@ export default function Dashboard({
     }
   };
 
-  // How old the figures behind an error banner are.
-  const freshness = data.stale
-    ? messages.dashboard.freshnessStale
-    : data.updatedAt !== undefined
-      ? messages.dashboard.freshnessLastLoad(formatClock(data.updatedAt))
-      : messages.dashboard.freshnessNone;
-
-  // A section dims while it shows another selection's figures, and stays
-  // dimmed until the whole new selection has arrived.
-  const held = (resource: { stale: boolean }) =>
-    resource.stale || data.switching;
-
-  const noDevices = devices !== undefined && devices.length === 0;
   const dry = device?.dry ?? false;
   const disable = device?.disable ?? false;
 
@@ -339,23 +369,51 @@ export default function Dashboard({
         devices={devices ?? []}
         deviceIp={deviceIp}
         hours={hours}
-        onSelectDevice={setSelection}
+        onSelectDevice={selectDevice}
         canSignOut={canSignOut}
       />
 
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-8">
-        {error ? (
+        <span role="status" aria-atomic="true" className="sr-only">
+          {status}
+        </span>
+        {failures.length > 0 && (
           <ErrorBanner
-            detail={messages.dashboard.errorDetail(
-              describeRequestError(error, locale),
-              freshness,
-            )}
+            partial={Boolean(speed || hardware || events || disks)}
+            detail={failures
+              .map(({ name, timestamp }) =>
+                [
+                  messages.dashboard.failedResource(name),
+                  timestamp &&
+                    messages.dashboard.lastGood(formatDateTime(timestamp)),
+                ]
+                  .filter(Boolean)
+                  .join(" "),
+              )
+              .join(" ")}
+            technical={failures
+              .map(({ error }) => describeRequestError(error, locale))
+              .join("\n")}
             retrying={retrying}
             onRetry={() => void retry()}
           />
-        ) : null}
+        )}
 
-        {noDevices ? (
+        {missingTarget ? (
+          <Card>
+            <CardContent className="space-y-3">
+              <h1 className="text-xl font-semibold">
+                {messages.dashboard.unavailable}
+              </h1>
+              <p className="wrap-anywhere text-sm text-muted-foreground">
+                {messages.dashboard.missingTarget(selection)}
+              </p>
+              <Button onClick={() => selectDevice(ALL_DEVICES)}>
+                {messages.dashboard.returnToFleet}
+              </Button>
+            </CardContent>
+          </Card>
+        ) : noDevices ? (
           <Card className="border-dashed">
             <CardContent className="flex flex-col items-center justify-center py-10 text-center">
               <div className="mb-4 flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -369,6 +427,8 @@ export default function Dashboard({
               </p>
             </CardContent>
           </Card>
+        ) : !devices ? (
+          fleet.loading && <p role="status">{messages.common.loading}</p>
         ) : (
           <>
             <DeviceHeader
@@ -376,6 +436,7 @@ export default function Dashboard({
               deviceName={deviceName}
               dry={dry}
               disable={disable}
+              historical={device?.configured === false}
               details={details}
               loading={fleet.loading || data.loading || retrying}
               hours={hours}
@@ -386,21 +447,42 @@ export default function Dashboard({
               <ChartCursorProvider key={deviceIp}>
                 <StatFigures
                   figures={figures}
-                  dimmed={held(data.speed) || held(data.hardware)}
-                />
+                  dimmed={data.speed.loading || data.hardware.loading}
+                  cpuDevices={
+                    allDevices ? latestHardware?.cpuDevices : undefined
+                  }
+                >
+                  <MonitoringAlerts
+                    scopeNote={scopeNote}
+                    missing={partial ? sampling.missing : []}
+                    interruptions={interruptions}
+                    allDevices={allDevices}
+                    onSelectDevice={selectDevice}
+                    onInspect={inspectLine}
+                  />
+                </StatFigures>
                 <SpeedSection
                   model={speedModel}
                   points={speedPoints}
                   summary={summary}
                   markers={
-                    !data.events.error &&
-                    events?.device === speed?.device &&
-                    events?.query.hours === speed?.query.hours
-                      ? events?.payload.markers
-                      : undefined
+                    data.events.error ? undefined : events?.payload.markers
                   }
                   loading={data.speed.loading}
-                  dimmed={held(data.speed)}
+                  dimmed={false}
+                  error={Boolean(data.speed.error)}
+                  onRetry={() => void data.speed.retry().catch(() => {})}
+                  onInspectBucket={inspectBucket}
+                  scopeNote={[
+                    scopeNote,
+                    data.speed.error &&
+                      speed &&
+                      messages.dashboard.lastGood(
+                        formatDateTime(speed.fetchedAt),
+                      ),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   context={[
                     deviceName,
                     allDevices ? messages.common.combined : deviceIp,
@@ -415,12 +497,13 @@ export default function Dashboard({
                   hours={hours}
                   onHoursChange={setHours}
                 />
-                <TrafficSection device={deviceIp} />
                 <LinesSection
+                  focusLine={view.line}
                   device={deviceIp}
                   hours={hours}
                   unit={speedUnit}
                 />
+                <TrafficSection device={deviceIp} />
                 <UsageSections
                   cpuModel={cpuModel}
                   memoryModel={memoryModel}
@@ -428,14 +511,16 @@ export default function Dashboard({
                   allDevices={allDevices}
                   memory={memory}
                   loading={data.hardware.loading}
-                  dimmed={held(data.hardware)}
+                  error={Boolean(data.hardware.error)}
+                  onRetry={() => void data.hardware.retry().catch(() => {})}
+                  dimmed={false}
                 />
                 <DisksSection
                   disks={diskViews}
                   shown={diskSeries}
                   onToggle={toggleDiskSeries}
                   allDevices={allDevices}
-                  dimmed={held(data.disks)}
+                  dimmed={false}
                 />
                 <EventsSection
                   device={deviceIp}
@@ -446,7 +531,9 @@ export default function Dashboard({
                   allDevices={allDevices}
                   dry={dry}
                   disable={disable}
-                  dimmed={held(data.events)}
+                  dimmed={false}
+                  focusBucket={view.bucket}
+                  onInspectLine={inspectLine}
                 />
               </ChartCursorProvider>
             ) : null}

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TrafficReport } from "@/components/TrafficSection";
+import { dayIndexAtX } from "@/lib/chart";
 import { trafficBoundaries } from "@/lib/traffic";
 import type { TrafficResponse } from "@/lib/types";
 
@@ -46,6 +47,8 @@ test("shows all totals and a keyboard-readable daily value in both periods", () 
       expect(html).toContain(label);
     }
     expect(html).toContain('type="range"');
+    expect(html).toContain("pointer-events-none absolute inset-0");
+    expect(html).toContain("touch-pan-y");
     expect(html).toContain(`max="${period - 1}"`);
     expect(html).toContain(
       'aria-valuetext="07/10 · Today so far · Download 2.0 KB · Upload 1.0 KB"',
@@ -55,6 +58,24 @@ test("shows all totals and a keyboard-readable daily value in both periods", () 
     expect(html).toContain("Alpha");
     expect(html).toContain(period === 7 ? "100.0%" : "25.0%");
   }
+});
+
+test("hover, click and drag use the whole bar cell, including the 11.5% regression", () => {
+  expect(dayIndexAtX(115, 1000, 7)).toBe(0);
+  for (const period of [7, 30]) {
+    const width = period * 21;
+    for (let day = 0; day < period; day++) {
+      for (const offset of [0, 10.5, 20.999]) {
+        expect(dayIndexAtX(day * 21 + offset, width, period)).toBe(day);
+      }
+    }
+    expect(dayIndexAtX(-3, width, period)).toBe(0);
+    expect(dayIndexAtX(width, width, period)).toBe(period - 1);
+    expect(dayIndexAtX(width + 3, width, period)).toBe(period - 1);
+  }
+  expect(dayIndexAtX(10, 0, 7)).toBeNull();
+  expect(dayIndexAtX(Number.NaN, 20, 7)).toBeNull();
+  expect(dayIndexAtX(10, 20, 0)).toBeNull();
 });
 
 test("a device without samples has no misleading totals, chart or share", () => {

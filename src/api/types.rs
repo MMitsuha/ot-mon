@@ -34,7 +34,8 @@ pub struct DialStatus {
     /// 设备上报的实时上行速率 (字节/秒)。用 `Option` 区分"没上报"和"上报 0"，
     /// 没上报的固件不能触发低速探测。
     pub upspeed: Option<i64>,
-    pub downspeed: i64,
+    /// 同样保留未上报的下行速率，避免把缺测写成实测零。
+    pub downspeed: Option<i64>,
     pub logicnic: String,
     pub practicnic: String,
     pub lineid: i32,

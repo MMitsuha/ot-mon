@@ -73,13 +73,17 @@ const DISK_POINT_FIELDS: Record<keyof DiskDataPoint, true> = {
   svctm: true,
   util: true,
 };
-const DISK_SERIES_FIELDS: Record<keyof Omit<PerDiskSeries, "stats">, true> = {
+const DISK_SERIES_FIELDS: Record<
+  keyof Omit<PerDiskSeries, "stats" | "utilContributors">,
+  true
+> = {
   sn: true,
   diskType: true,
   total: true,
   data: true,
 };
 const DEVICE_FIELDS: Record<keyof DeviceInfo, true> = {
+  configured: true,
   device_ip: true,
   device_name: true,
   dry: true,
@@ -89,9 +93,11 @@ const DEVICE_FIELDS: Record<keyof DeviceInfo, true> = {
 const RELOGIN_EVENT_FIELDS: Record<keyof ReloginEvent, true> = {
   id: true,
   timestamp: true,
+  device_ip: true,
   device_name: true,
   tag: true,
   trigger: true,
+  reason: true,
   success: true,
   macaddr: true,
   error: true,
@@ -451,12 +457,14 @@ describe("devicesPipeline", () => {
         device_name: { $first: "$device_name" },
         dry: { $first: "$dry" },
         disable: { $first: "$disable" },
+        configured: { $first: "$configured" },
       },
     });
   });
 
   test("marks a device disabled only when the device list says so", () => {
     const [project] = stages(pipeline, "$project");
+    expect(project.configured).toEqual({ $eq: ["$configured", true] });
     expect(project.disable).toEqual({ $eq: ["$disable", true] });
   });
 });
@@ -464,7 +472,7 @@ describe("devicesPipeline", () => {
 describe("reloginEventsPipeline", () => {
   test("returns the newest events, one past the limit", () => {
     const pipeline = reloginEventsPipeline(HISTORY, 50);
-    expect(pipeline[1]).toEqual({ $sort: { timestamp: -1 } });
+    expect(pipeline[1]).toEqual({ $sort: { timestamp: -1, _id: -1 } });
     expect(pipeline[2]).toEqual({ $limit: 51 });
   });
 
@@ -474,6 +482,9 @@ describe("reloginEventsPipeline", () => {
     expect(project.id).toEqual({ $toString: "$_id" });
     expect(project._id).toBe(0);
     expect(project.error).toEqual({ $ifNull: ["$error_msg", null] });
+    expect(project.reason).toEqual({ $ifNull: ["$reason", null] });
+    expect(project.device_ip).toBe(1);
+    expect(project.timestamp.$dateToString.format).toContain("%L");
   });
 });
 

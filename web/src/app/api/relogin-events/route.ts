@@ -23,5 +23,5 @@ export const GET = queryRoute(parseEventsQuery, async (query) => {
     eventsPipeline(query, deviceIps),
   );
 
-  return eventsResponse(result);
+  return eventsResponse(result, query);
 });

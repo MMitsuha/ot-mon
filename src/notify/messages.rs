@@ -420,7 +420,7 @@ impl LineTotals {
             totals.total += 1;
             if line.is_connected() {
                 totals.online += 1;
-                totals.download += line.downspeed;
+                totals.download += line.downspeed.unwrap_or(0);
                 totals.upload += line.upspeed.unwrap_or(0);
             }
         }

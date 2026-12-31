@@ -9,8 +9,9 @@ export function overviewFigures(
   hardware: HardwareHistory | undefined,
   unit: SpeedUnit,
   locale: Locale = DEFAULT_LOCALE,
+  fleet = false,
 ) {
-  const { common, overview } = getMessages(locale);
+  const { common, overview, dashboard } = getMessages(locale);
   const latest = summary?.latest;
   const { current, summary: stats } = hardware ?? {};
   const speed = (rate: number) => formatSpeed(rate, unit);
@@ -18,6 +19,21 @@ export function overviewFigures(
     latest && Math.max(0, latest.totalLine - latest.connectedLine);
 
   return [
+    {
+      id: "lines",
+      label: overview.online,
+      value:
+        summary?.onlineRate != null
+          ? formatPercent(summary.onlineRate)
+          : undefined,
+      sub: latest
+        ? dashboard.currentLines(
+            `${latest.connectedLine} / ${latest.totalLine}`,
+          )
+        : undefined,
+      note: inactive ? overview.notConnected(inactive) : undefined,
+      warning: Boolean(inactive),
+    },
     {
       id: "download",
       label: common.download,
@@ -33,19 +49,8 @@ export function overviewFigures(
       note: summary && overview.peak(speed(summary.up.peak)),
     },
     {
-      id: "lines",
-      label: overview.lines,
-      value: latest ? String(latest.connectedLine) : undefined,
-      unit: latest ? `/ ${latest.totalLine}` : undefined,
-      sub:
-        summary?.onlineRate != null
-          ? overview.onlineInRange(formatPercent(summary.onlineRate))
-          : overview.connectedTotal,
-      note: inactive == null ? undefined : overview.notConnected(inactive),
-    },
-    {
       id: "cpu",
-      label: common.cpu,
+      label: fleet ? overview.cpuSum : common.cpu,
       value:
         current?.cpuUsage != null ? formatPercent(current.cpuUsage) : undefined,
       sub: stats?.cpuUsage
@@ -79,7 +84,9 @@ export function samplingStatus(
   summary: SpeedSummary | null,
   devices: readonly DeviceInfo[],
 ) {
-  const monitored = devices.filter((device) => !device.disable);
+  const monitored = devices.filter(
+    (device) => !device.disable && device.configured !== false,
+  );
   const reporting = new Set(summary?.reporting);
   const missing = monitored.filter(
     (device) => !reporting.has(device.device_ip),

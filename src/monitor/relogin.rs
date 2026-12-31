@@ -266,7 +266,7 @@ pub async fn relogin_device(
     summary.started_cooldown = started_cooldown;
     log_completion(device, scope, trigger, &summary);
 
-    let events = build_relogin_events(device, attempted, trigger, &summary);
+    let events = build_relogin_events(device, attempted, trigger, scope, &summary);
     if let Err(error) = app.mongo.insert_relogin_events(events).await {
         tracing::error!(device = %device.name, lines = replace_count, %error, "❌ 保存重拨事件失败");
     }
@@ -436,6 +436,7 @@ fn build_relogin_events<'a>(
     device: &DeviceConfig,
     attempted: impl IntoIterator<Item = &'a DialStatus>,
     trigger: ReloginTrigger,
+    scope: ReloginScope<'_>,
     summary: &ReloginSummary,
 ) -> Vec<ReloginEventDoc> {
     let failure = summary.error.as_ref().map(ToString::to_string);
@@ -452,7 +453,7 @@ fn build_relogin_events<'a>(
                 }
                 None => ("", Some("批量登录失败: 未获得可用 MAC")),
             };
-            build_relogin_event(device, line, mac, trigger, error)
+            build_relogin_event(device, line, mac, trigger, scope, error)
         })
         .collect()
 }
@@ -462,15 +463,29 @@ fn build_relogin_event(
     line: &DialStatus,
     mac: &str,
     trigger: ReloginTrigger,
+    scope: ReloginScope<'_>,
     error: Option<&str>,
 ) -> ReloginEventDoc {
+    let tag = line.line_key();
+    // Preserve the poller's reason even if the status changed while waiting
+    // for the workflow lock. A single batch can contain both kinds of fault.
+    let reason = match (trigger, scope) {
+        (ReloginTrigger::AutoDisconnect, ReloginScope::Selected { no_public_ip, .. })
+            if no_public_ip.contains(&tag) =>
+        {
+            Some("no_public_ip".to_owned())
+        }
+        (ReloginTrigger::AutoDisconnect, _) => Some("disconnect".to_owned()),
+        _ => None,
+    };
     ReloginEventDoc {
         device_ip: device.ip.clone(),
         device_name: device.name.clone(),
         macaddr: mac.to_string(),
         lineid: line.lineid,
-        tag: line.line_key(),
+        tag,
         trigger: trigger.as_str().to_string(),
+        reason,
         success: error.is_none(),
         error_msg: error.map(str::to_string),
         login_data: None,
@@ -625,6 +640,7 @@ mod tests {
             &line,
             "02:11:22:33:44:55",
             ReloginTrigger::Manual,
+            ReloginScope::Disconnected,
             Some("upload failed"),
         );
         assert_eq!(event.lineid, 7);
@@ -638,10 +654,71 @@ mod tests {
             &line,
             "02:11:22:33:44:55",
             ReloginTrigger::Manual,
+            ReloginScope::All,
             None,
         );
         assert!(event.success);
         assert_eq!(event.error_msg, None);
+    }
+
+    #[test]
+    fn automatic_reasons_follow_each_polled_line_even_when_upload_fails() {
+        let device = test_device("test-device", "192.0.2.1");
+        let lines = [
+            DialStatus {
+                lineid: 1,
+                status: "disconnected".into(),
+                ..Default::default()
+            },
+            DialStatus {
+                tag: "wan β".into(),
+                // The poll detected a missing public IP before this reread.
+                status: "disconnected".into(),
+                ..Default::default()
+            },
+        ];
+        let selected = lines.iter().map(DialStatus::line_key).collect();
+        let probes = HashSet::from(["wan β".to_string()]);
+        let scope = ReloginScope::Selected {
+            lines: &selected,
+            no_public_ip: &probes,
+        };
+        let summary = ReloginSummary::after_upload(
+            &device,
+            2,
+            vec!["new".into()],
+            1,
+            Some(upload_rejected()),
+        );
+        let events = build_relogin_events(
+            &device,
+            &lines,
+            ReloginTrigger::AutoDisconnect,
+            scope,
+            &summary,
+        );
+        assert_eq!(events[0].tag, "line1");
+        assert_eq!(events[0].reason.as_deref(), Some("disconnect"));
+        assert_eq!(events[1].tag, "wan β");
+        assert_eq!(events[1].reason.as_deref(), Some("no_public_ip"));
+        for event in events {
+            assert_eq!(event.trigger, "auto_disconnect");
+            assert!(!event.success);
+            let mut doc = mongodb::bson::to_document(&event).unwrap();
+            assert_eq!(doc.get_str("reason").ok(), event.reason.as_deref());
+            doc.remove("reason");
+            let legacy: super::ReloginEventDoc = mongodb::bson::from_document(doc).unwrap();
+            assert_eq!(legacy.reason, None);
+        }
+        for trigger in [ReloginTrigger::Manual, ReloginTrigger::DailySchedule] {
+            let event = build_relogin_event(&device, &lines[1], "new", trigger, scope, None);
+            assert!(event.success);
+            assert!(
+                !mongodb::bson::to_document(&event)
+                    .unwrap()
+                    .contains_key("reason")
+            );
+        }
     }
 
     #[test]
@@ -658,7 +735,13 @@ mod tests {
             },
         ];
         let events = |summary: &ReloginSummary| {
-            build_relogin_events(&device, &lines, ReloginTrigger::AutoDisconnect, summary)
+            build_relogin_events(
+                &device,
+                &lines,
+                ReloginTrigger::AutoDisconnect,
+                ReloginScope::Disconnected,
+                summary,
+            )
         };
         let failure = ReloginError::Login(OtMonError::SrunProtocol("bad response".into()));
         let failed = events(&ReloginSummary::without_upload(

@@ -70,9 +70,14 @@ describe("line statistics", () => {
     const model = buildLineChart({ asOf, points }, averages, 1, "bits");
     expect(model.samples.map((p) => p.values)).toEqual([
       [0, 125_000],
-      [null, null],
       [125_000, 0],
     ]);
+    expect(model.gaps).toContainEqual(
+      expect.objectContaining({
+        start: Date.parse(ago(2)),
+        end: Date.parse(ago(1)),
+      }),
+    );
     expect(model.series[0].line.match(/M/g)).toHaveLength(2);
     expect(model.series.map((s) => s.average)).toEqual([80_000, 45_000]);
     expect(model.format(125_000)).toBe("1.0 Mbps");

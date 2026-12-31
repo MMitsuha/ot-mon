@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  bucketInterval,
   buildChart,
+  chartInterval,
+  chartKeyIndex,
   cursorAtTime,
   cursorTime,
   locate,
+  markerTarget,
   niceMax,
   type SeriesSpec,
 } from "@/lib/chart";
@@ -82,6 +86,65 @@ describe("buildChart", () => {
     expect(model.empty).toBe(true);
     expect(model.samples).toEqual([]);
     expect(model.yTicks).toEqual([]);
+  });
+
+  test("ignores timestamps without a finite value in the visible series", () => {
+    const model = chart([
+      { ts: NOW - 2 * MINUTE, down: null, up: Number.NaN },
+      { ts: NOW - MINUTE, down: Number.POSITIVE_INFINITY, up: null },
+      { ts: Number.NaN, down: 4, up: 5 },
+    ]);
+    expect(model.empty).toBe(true);
+    expect(model.samples).toEqual([]);
+    expect(model.yTicks).toEqual([]);
+    expect(model.averages).toEqual([]);
+    expect(cursorTime(model, 50)).toBeNull();
+    expect(
+      chart([{ ts: NOW, down: null, up: 9 }], 1, {
+        series: [{ ...SERIES[0], average: 12 }],
+      }).empty,
+    ).toBe(true);
+  });
+
+  test("hatches contiguous missing buckets while retaining zero and partial samples", () => {
+    const start = NOW - HOUR;
+    const model = chart([
+      { ts: start, down: null },
+      { ts: start + MINUTE, down: 2 },
+      { ts: start + 2 * MINUTE, down: null, up: null },
+      { ts: start + 3 * MINUTE, down: Number.NaN },
+      { ts: start + 4 * MINUTE, down: null, up: 0 },
+      { ts: start + 5 * MINUTE, down: 0, up: null },
+      { ts: start + 6 * MINUTE, down: null, up: null },
+    ]);
+    expect(model.empty).toBe(false);
+    expect(model.samples.map(({ values }) => values)).toEqual([
+      [2, null],
+      [null, 0],
+      [0, null],
+    ]);
+    expect(model.series.map(({ average }) => average)).toEqual([1, 0]);
+    expect(model.gaps.map((gap) => [gap.start, gap.end])).toEqual([
+      [start, start + MINUTE],
+      [start + 2 * MINUTE, start + 4 * MINUTE],
+      [start + 6 * MINUTE, NOW],
+    ]);
+    expect(model.series[0].line.match(/M/g)).toHaveLength(2);
+    expect(model.series[0].area.match(/Z/g)).toHaveLength(2);
+    expect(cursorTime(model, 5)).toBe(start + 3 * MINUTE);
+  });
+
+  test("a missing series cannot inflate the scale or invent an average", () => {
+    const model = chart([{ ts: NOW, down: 0, up: null }], 1, {
+      series: [SERIES[0], { ...SERIES[1], average: 999 }],
+    });
+    expect(model.series[1]).toMatchObject({
+      line: "",
+      area: "",
+      average: null,
+    });
+    expect(model.yTicks.at(-1)?.label).toBe("4.0");
+    expect(model.samples[0].y).toEqual([100, null]);
   });
 
   test("spans the selected range, ending at the fetch time", () => {
@@ -317,7 +380,7 @@ describe("locate", () => {
   );
   const model = chart(points);
 
-  test("snaps to the nearest sample", () => {
+  test("reads the containing interval all the way to its right edge", () => {
     expect(locate(model, 100)).toEqual({
       kind: "sample",
       index: model.samples.length - 1,
@@ -325,6 +388,11 @@ describe("locate", () => {
     expect(locate(model, 0)).toEqual({ kind: "sample", index: 0 });
     const target = model.samples[5];
     expect(locate(model, target.x + 0.4)).toEqual({ kind: "sample", index: 5 });
+    expect(locate(model, target.x + 1.6)).toEqual({ kind: "sample", index: 5 });
+    expect(locate(model, model.samples[6].x)).toEqual({
+      kind: "sample",
+      index: 6,
+    });
   });
 
   test("reports the gap under the pointer", () => {
@@ -337,7 +405,63 @@ describe("locate", () => {
   });
 });
 
+describe("chart intervals", () => {
+  test("spells out both local dates when a bucket spans midnight", () => {
+    const at = new Date(2026, 11, 31, 23, 55).getTime();
+    expect(chartInterval(at, at + 5 * MINUTE)).toBe(
+      "12/31 23:55 – 01/01 00:00",
+    );
+  });
+
+  for (const { hours, intervalMinutes, label } of DASHBOARD_TIME_RANGES) {
+    test(`${label} uses the API interval and labels partially queried buckets`, () => {
+      const now = Date.UTC(2026, 9, 7, 12, 0, 30);
+      const bucket = intervalMinutes * MINUTE;
+      const last = now - 30_000;
+      const first = last - hours * HOUR;
+      const model = chart([{ ts: first, down: 1 }], hours, { now });
+      const partial = (text: string) => `partial ${text}`;
+      expect(bucketInterval(model, first, partial)).toBe(
+        partial(chartInterval(first, first + bucket)),
+      );
+      expect(bucketInterval(model, first + bucket, partial)).toBe(
+        chartInterval(first + bucket, first + 2 * bucket),
+      );
+      expect(bucketInterval(model, last, partial)).toBe(
+        partial(chartInterval(last, last + bucket)),
+      );
+    });
+  }
+
+  test("marker targets meet at the nearest-neighbour boundary and cover both end diamonds", () => {
+    const markers = [0, 47, 49, 100].map((x) => ({
+      x,
+      time: x,
+      warning: false,
+    }));
+    expect(markerTarget(markers, 0).left).toContain("clamp(-8px");
+    expect(markerTarget(markers, 3).right).toContain("clamp(-8px");
+    expect(markerTarget(markers, 1).right).toStartWith("max(52%,");
+    expect(markerTarget(markers, 2).left).toStartWith("max(48%,");
+  });
+});
+
 describe("shared chart cursor", () => {
+  test("sample and marker navigation share first, last and boundary behavior", () => {
+    expect(chartKeyIndex("ArrowLeft", -1, 3)).toBe(2);
+    expect(chartKeyIndex("ArrowRight", -1, 3)).toBe(2);
+    expect(chartKeyIndex("ArrowLeft", 2, 3)).toBe(1);
+    expect(chartKeyIndex("ArrowRight", 0, 3)).toBe(1);
+    expect(chartKeyIndex("ArrowLeft", 0, 3)).toBe(0);
+    expect(chartKeyIndex("ArrowRight", 2, 3)).toBe(2);
+    expect(chartKeyIndex("Home", 1, 3)).toBe(0);
+    expect(chartKeyIndex("End", 1, 3)).toBe(2);
+    expect(chartKeyIndex("End", -1, 0)).toBeNull();
+    for (const key of ["Escape", "Enter", " ", "Tab"]) {
+      expect(chartKeyIndex(key, 1, 3)).toBeNull();
+    }
+  });
+
   test("projects real times across fetch offsets without borrowing another value", () => {
     const points = series(1, 1, (index) => index);
     const first = chart(points);

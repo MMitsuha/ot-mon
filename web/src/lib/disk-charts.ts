@@ -45,6 +45,7 @@ export interface DiskChart {
 }
 
 export interface DiskView {
+  utilContributors?: number;
   sn: string;
   /** "SSD", "HDD", or empty when the device does not say. */
   type: string;
@@ -190,7 +191,10 @@ export function buildDiskCharts(
       averageLabelPrefix: messages.common.avg,
       series: visible.map((item) => ({
         ...item,
-        label: messages.disks.series[item.key],
+        label:
+          allDevices && item.key === "util"
+            ? messages.disks.utilSum
+            : messages.disks.series[item.key],
         average: seriesStats(item.key, stats)?.average,
       })),
     });
@@ -214,7 +218,10 @@ export function buildDiskView(
       .filter((item) => item.key !== "space")
       .map((item) => {
         const stats = seriesStats(item.key, disk.stats);
-        const seriesLabel = messages.disks.series[item.key];
+        const seriesLabel =
+          range.allDevices && item.key === "util"
+            ? messages.disks.utilSum
+            : messages.disks.series[item.key];
         return {
           label:
             key === "throughput"
@@ -230,7 +237,8 @@ export function buildDiskView(
       }),
   );
   return {
-    sn: disk.sn,
+    sn: range.allDevices ? messages.disks.allDisks : disk.sn,
+    utilContributors: disk.utilContributors,
     type: (disk.diskType ?? "").toUpperCase(),
     capacity: messages.disks.capacity(formatBytes(used), formatBytes(total)),
     percent: usagePercent(used, total),

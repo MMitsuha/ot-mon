@@ -157,6 +157,9 @@ function fleetBucketStages(
           fields.map((field) => [field, { $sum: "$" + field }]),
         ),
         ...presenceFlags(nullable),
+        ...(nullable.includes("util") && {
+          utilContributors: { $sum: { $cond: [{ $isNumber: "$util" }, 1, 0] } },
+        }),
       },
     },
     {
@@ -280,6 +283,7 @@ export function devicesPipeline(devicesCollection: string): Document[] {
         device_name: { $first: "$device_name" },
         dry: { $first: "$dry" },
         disable: { $first: "$disable" },
+        configured: { $first: "$configured" },
       },
     },
     {
@@ -303,6 +307,7 @@ export function devicesPipeline(devicesCollection: string): Document[] {
         dry: { $eq: ["$dry", true] },
         // Only the device list marks a device disabled; samples never do.
         disable: { $eq: ["$disable", true] },
+        configured: { $eq: ["$configured", true] },
       },
     },
     { $sort: { device_name: 1, device_ip: 1 } },
@@ -583,7 +588,10 @@ function hardwarePoints(query: HistoryQuery, nullable = false): Document[] {
   ];
 }
 
-export function hardwareDetailsPipeline(query: HistoryQuery): Document[] {
+export function hardwareDetailsPipeline(
+  query: HistoryQuery,
+  monitored?: string[],
+): Document[] {
   const hasMemory = {
     $and: [
       { $gt: ["$memTotal", 0] },
@@ -623,6 +631,7 @@ export function hardwareDetailsPipeline(query: HistoryQuery): Document[] {
         current: [
           {
             $match: {
+              ...(monitored && { device_ip: { $in: monitored } }),
               timestamp: {
                 $gt: new Date(rangeEnd(query).getTime() - FLEET_LOOKBACK_MS),
               },
@@ -640,13 +649,24 @@ export function hardwareDetailsPipeline(query: HistoryQuery): Document[] {
             $group: {
               _id: null,
               cpuUsage: { $sum: "$cpuUsage" },
+              cpuDevices: {
+                $sum: { $cond: [{ $isNumber: "$cpuUsage" }, 1, 0] },
+              },
               memUsed: { $sum: "$memUsed" },
               memTotal: { $sum: "$memTotal" },
               ...presenceFlags(nullable),
             },
           },
           ...restoreNulls(nullable),
-          { $project: { _id: 0, memTotal: 1, cpuUsage: 1, memUsed: 1 } },
+          {
+            $project: {
+              _id: 0,
+              memTotal: 1,
+              cpuUsage: 1,
+              memUsed: 1,
+              cpuDevices: 1,
+            },
+          },
         ],
       },
     },
@@ -768,11 +788,30 @@ function diskPoints(query: HistoryQuery, nullable = false): Document[] {
         nullable ? Object.keys(DISK_IO_FIELDS) : [],
       ),
       {
-        $project: { _id: 0, timestamp: isoTimestamp("$_id"), sn, ...metrics },
+        $project: {
+          _id: 0,
+          timestamp: isoTimestamp("$_id"),
+          sn,
+          ...metrics,
+          ...(nullable && { utilContributors: 1 }),
+        },
       },
-      { $group: { _id: null, ...series } },
       {
-        $project: { _id: 0, sn, diskType: { $literal: "" }, total: 1, data: 1 },
+        $group: {
+          _id: null,
+          ...series,
+          ...(nullable && { utilContributors: { $last: "$utilContributors" } }),
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          sn,
+          diskType: { $literal: "" },
+          total: 1,
+          data: 1,
+          ...(nullable && { utilContributors: 1 }),
+        },
       },
     ];
   }
@@ -816,6 +855,7 @@ export function reloginEventsPipeline(
   query: HistoryQuery,
   limit = RELOGIN_EVENTS_LIMIT,
   deviceIps?: readonly string[],
+  offset = 0,
 ): Document[] {
   return [
     {
@@ -828,16 +868,25 @@ export function reloginEventsPipeline(
         timestamp: { $gte: query.startDate, $lt: rangeEnd(query) },
       },
     },
-    { $sort: { timestamp: -1 } },
+    { $sort: { timestamp: -1, _id: -1 } },
+    ...(offset ? [{ $skip: offset }] : []),
     { $limit: limit + 1 },
     {
       $project: {
         _id: 0,
         id: { $toString: "$_id" },
-        timestamp: isoTimestamp("$timestamp"),
+        // Preserve the event instant for navigation, unlike rounded chart ticks.
+        timestamp: {
+          $dateToString: {
+            date: "$timestamp",
+            format: "%Y-%m-%dT%H:%M:%S.%LZ",
+          },
+        },
+        device_ip: 1,
         device_name: { $ifNull: ["$device_name", ""] },
         tag: { $ifNull: ["$tag", ""] },
         trigger: { $ifNull: ["$trigger", ""] },
+        reason: { $ifNull: ["$reason", null] },
         success: { $eq: ["$success", true] },
         macaddr: { $ifNull: ["$macaddr", ""] },
         error: { $ifNull: ["$error_msg", null] },

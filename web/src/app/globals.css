@@ -22,6 +22,9 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
+  --color-destructive-text: var(--destructive-text);
+  --color-success-text: var(--success-text);
+  --color-warning-text: var(--warning-text);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
   --color-border: var(--border);
@@ -60,9 +63,12 @@
   --secondary: #f1f5f9;
   --secondary-foreground: #0f172a;
   --muted: #f1f5f9;
-  --muted-foreground: #64748b;
+  --muted-foreground: #52637a;
   --accent: #f1f5f9;
   --accent-foreground: #0f172a;
+  --destructive-text: #a61717;
+  --warning-text: #853b0b;
+  --success-text: #046346;
   --destructive: #dc2626;
   --destructive-foreground: #ffffff;
   --success: #059669;
@@ -105,6 +111,9 @@
   --muted-foreground: #94a3b8;
   --accent: #1a202c;
   --accent-foreground: #f1f5f9;
+  --destructive-text: #fca5a5;
+  --warning-text: #fcd34d;
+  --success-text: #6ee7b7;
   --destructive: #ef4444;
   --destructive-foreground: #ffffff;
   --success: #34d399;
@@ -196,5 +205,21 @@
   ::view-transition-old(root),
   ::view-transition-new(root) {
     animation: none !important;
+  }
+}
+
+/* Keep the visual grouping of segmented controls on touch devices. */
+@media (pointer: coarse), (width < 48rem) {
+  [data-slot="button"],
+  [data-slot="select-trigger"],
+  [data-slot="toggle-group-item"],
+  [data-slot="select-item"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  [data-slot="toggle-group"] {
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 }

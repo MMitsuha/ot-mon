@@ -66,8 +66,10 @@ pub struct DialStatusDoc {
     pub macaddr: String,
     pub nic: String,
     pub lineid: i32,
-    pub downspeed: i64,
-    pub upspeed: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downspeed: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upspeed: Option<i64>,
     pub errcode: i32,
     pub errmsg: String,
     pub proto: String,
@@ -84,8 +86,7 @@ impl From<&DialStatus> for DialStatusDoc {
             nic: line.nic.clone(),
             lineid: line.lineid,
             downspeed: line.downspeed,
-            // 设备没有上报速率时按 0 入库，保持仪表盘读取的字段类型不变。
-            upspeed: line.upspeed.unwrap_or(0),
+            upspeed: line.upspeed,
             errcode: line.errcode,
             errmsg: line.errmsg.clone(),
             proto: line.proto.clone(),
@@ -102,6 +103,9 @@ pub struct ReloginEventDoc {
     pub tag: String,
     /// "auto_disconnect" | "daily_schedule" | "manual"
     pub trigger: String,
+    /// Per-line cause for automatic fault recovery. Older events have no cause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub success: bool,
     pub error_msg: Option<String>,
     pub login_data: Option<SrunLoginData>,
@@ -185,9 +189,23 @@ mod tests {
         assert!(doc.dry);
         assert_eq!((doc.connectedline, doc.totalline), (1, 2));
         assert_eq!(doc.multidial[0].tag, "wan1");
-        assert_eq!(doc.multidial[0].downspeed, 10);
+        assert_eq!(doc.multidial[0].downspeed, Some(10));
         // Firmware without line tags falls back to the line id.
         assert_eq!(doc.multidial[1].tag, "line2");
         assert_eq!(doc.multidial[1].macaddr, "00:00:00:00:00:02");
+    }
+
+    #[test]
+    fn per_direction_rate_samples_distinguish_absence_from_zero() {
+        let status: PppoeStatusResponse =
+            serde_json::from_str(r#"{"multidial":[{"upspeed":0},{"downspeed":0,"upspeed":null}]}"#)
+                .unwrap();
+        let doc = PppoeStatusDoc::new(&test_device("test", "192.0.2.1"), &status);
+        let first = mongodb::bson::to_document(&doc.multidial[0]).unwrap();
+        let second = mongodb::bson::to_document(&doc.multidial[1]).unwrap();
+        assert_eq!(first.get_i64("upspeed").unwrap(), 0);
+        assert!(!first.contains_key("downspeed"));
+        assert_eq!(second.get_i64("downspeed").unwrap(), 0);
+        assert!(!second.contains_key("upspeed"));
     }
 }

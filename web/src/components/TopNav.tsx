@@ -33,7 +33,7 @@ interface TopNavProps {
 }
 
 const DISABLED_BADGE_CLASS =
-  "px-1.5 py-0 text-[10px] uppercase tracking-wider text-muted-foreground";
+  "px-1.5 py-0 text-[11px] uppercase tracking-wider text-muted-foreground";
 
 export default function TopNav({
   devices,
@@ -59,38 +59,53 @@ export default function TopNav({
             name: messages.common.allDevices,
             ipLabel: "",
             disable: false,
+            historical: false,
           },
           ...devices.map((device) => ({
             ip: device.device_ip,
             name: device.device_name,
             ipLabel: device.device_ip,
             disable: device.disable,
+            historical: device.configured === false,
           })),
         ];
 
+  const tabs =
+    items.length > 0 &&
+    items.length <= MAX_DEVICE_TABS &&
+    items.every((item) => item.name.length <= 12);
+  const selected = items.find((item) => item.ip === deviceIp);
   return (
-    <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur-md">
+    <header
+      data-nav
+      className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur-md"
+    >
       <nav
-        className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2.5 px-4 py-3 sm:px-6"
+        className="mx-auto flex max-w-7xl items-center gap-2 px-3 py-2 sm:gap-4 sm:px-6 sm:py-3 xl:gap-6"
         aria-label={messages.nav.dashboardAriaLabel}
       >
         <div className="flex shrink-0 items-center gap-2">
           <span className="flex size-7 items-center justify-center rounded-md bg-success/15 text-success dark:bg-success/20">
             <Activity className="size-4" aria-hidden="true" />
           </span>
-          <span className="text-base font-semibold tracking-tight text-foreground">
+          <span className="sr-only text-base font-semibold tracking-tight text-foreground sm:not-sr-only">
             ot-mon
           </span>
         </div>
 
         <div
           className={cn(
-            "order-last min-w-0 basis-full sm:order-none sm:flex-1 sm:basis-0",
+            "min-w-0 flex-1",
             devices.length === 0 && "hidden sm:block",
           )}
         >
-          {items.length > MAX_DEVICE_TABS ? (
-            <div className="flex min-w-0 items-center gap-2.5">
+          {items.length > 0 && (
+            <div
+              className={cn(
+                "flex min-w-0 items-center gap-2.5",
+                tabs && "xl:hidden",
+              )}
+            >
               <Select
                 value={deviceIp}
                 onValueChange={(value) => {
@@ -100,31 +115,42 @@ export default function TopNav({
                 <SelectTrigger
                   aria-label={messages.nav.deviceAriaLabel}
                   size="sm"
-                  className="min-w-0 flex-1 bg-card sm:min-w-64 sm:flex-initial"
+                  className="min-w-0 flex-1 bg-card max-sm:gap-1 max-sm:px-2 max-sm:text-xs sm:max-w-sm"
                 >
-                  <SelectValue placeholder={messages.nav.selectDevice} />
+                  <SelectValue placeholder={messages.nav.selectDevice}>
+                    <span className="truncate">{selected?.name}</span>
+                  </SelectValue>
                 </SelectTrigger>
-                <SelectContent align="start">
+                <SelectContent
+                  align="start"
+                  className="max-w-[calc(100vw-2rem)]"
+                >
                   {items.map((item) => (
                     <SelectItem
                       key={item.ip}
                       value={item.ip}
                       textValue={
-                        item.ipLabel ? `${item.name} ${item.ipLabel}` : item.name
+                        item.ipLabel
+                          ? `${item.name} ${item.ipLabel}`
+                          : item.name
                       }
                     >
                       {item.ipLabel ? (
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <span className="truncate">{item.name}</span>
+                        <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="whitespace-normal wrap-anywhere">
+                            {item.name}
+                          </span>
                           <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                             {item.ipLabel}
                           </span>
-                          {item.disable ? (
+                          {item.disable || item.historical ? (
                             <Badge
                               variant="outline"
                               className={cn("shrink-0", DISABLED_BADGE_CLASS)}
                             >
-                              {messages.nav.disabled}
+                              {item.historical
+                                ? messages.header.historical
+                                : messages.nav.disabled}
                             </Badge>
                           ) : null}
                         </span>
@@ -137,14 +163,15 @@ export default function TopNav({
               </Select>
               <Badge
                 variant="secondary"
-                className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+                className="hidden shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground md:inline-flex"
               >
                 {messages.nav.deviceCount(devices.length)}
               </Badge>
             </div>
-          ) : (
+          )}
+          {tabs && (
             <ul
-              className="flex flex-wrap items-center gap-1"
+              className="hidden flex-wrap items-center gap-1 xl:flex"
               aria-label={messages.nav.devicesAriaLabel}
             >
               {items.map((item) => {
@@ -160,7 +187,6 @@ export default function TopNav({
                         active
                           ? "border-border bg-card font-medium text-foreground shadow-xs"
                           : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
-                        item.disable && !active && "opacity-75",
                       )}
                     >
                       <span>{item.name}</span>
@@ -169,9 +195,14 @@ export default function TopNav({
                           {item.ipLabel}
                         </span>
                       ) : null}
-                      {item.disable ? (
-                        <Badge variant="outline" className={DISABLED_BADGE_CLASS}>
-                          {messages.nav.disabled}
+                      {item.disable || item.historical ? (
+                        <Badge
+                          variant="outline"
+                          className={DISABLED_BADGE_CLASS}
+                        >
+                          {item.historical
+                            ? messages.header.historical
+                            : messages.nav.disabled}
                         </Badge>
                       ) : null}
                     </a>
@@ -183,7 +214,7 @@ export default function TopNav({
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:ml-0">
-          <LanguageSwitcher />
+          <LanguageSwitcher className="max-sm:gap-1 max-sm:px-1 max-sm:[&>svg]:hidden" />
           <Button
             type="button"
             variant="ghost"
@@ -197,9 +228,15 @@ export default function TopNav({
           </Button>
           {canSignOut ? (
             <form action="/api/auth/logout" method="post">
-              <Button type="submit" variant="outline" size="sm">
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                className="max-sm:px-1"
+                aria-label={messages.nav.signOut}
+              >
                 <LogOut className="size-3.5" aria-hidden="true" />
-                {messages.nav.signOut}
+                <span className="max-sm:sr-only">{messages.nav.signOut}</span>
               </Button>
             </form>
           ) : null}

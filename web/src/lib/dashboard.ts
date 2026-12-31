@@ -15,20 +15,15 @@ export function pageTitle(deviceName?: string): string {
   return deviceName ? `${deviceName} · ot-mon` : "ot-mon";
 }
 
-/**
- * The selection while it is in the list (or is the fleet view), else the
- * first device, preferring one that is monitored over a disabled one.
- */
+/** An empty result means an explicit target disappeared. Never retarget it. */
 export function resolveDeviceSelection(
   devices: readonly DeviceInfo[],
   selection: string,
 ): string {
-  if (selection === ALL_DEVICES) return ALL_DEVICES;
-  if (devices.some((device) => device.device_ip === selection)) {
-    return selection;
-  }
-  const fallback = devices.find((device) => !device.disable) ?? devices[0];
-  return fallback?.device_ip ?? "";
+  if (!selection || selection === ALL_DEVICES) return ALL_DEVICES;
+  return devices.some((device) => device.device_ip === selection)
+    ? selection
+    : "";
 }
 
 export function getYesterdayRange(now = new Date()): {

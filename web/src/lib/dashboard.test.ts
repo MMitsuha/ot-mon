@@ -59,19 +59,16 @@ describe("resolveDeviceSelection", () => {
     expect(resolveDeviceSelection([], ALL_DEVICES)).toBe(ALL_DEVICES);
   });
 
-  test("falls back to the first device when a selection disappears", () => {
-    expect(resolveDeviceSelection(devices, "10.0.0.3")).toBe("10.0.0.1");
+  test("distinguishes an omitted target from an invalid or removed device", () => {
+    expect(resolveDeviceSelection(devices, "")).toBe(ALL_DEVICES);
+    expect(resolveDeviceSelection([], "")).toBe(ALL_DEVICES);
+    expect(resolveDeviceSelection(devices, "10.0.0.3")).toBe("");
     expect(resolveDeviceSelection([], "10.0.0.3")).toBe("");
-  });
-
-  test("falls back to a monitored device ahead of disabled ones", () => {
-    const fleet = [device("10.0.0.1", true), device("10.0.0.2")];
-    expect(resolveDeviceSelection(fleet, "")).toBe("10.0.0.2");
-    // A disabled device stays selectable on purpose.
-    expect(resolveDeviceSelection(fleet, "10.0.0.1")).toBe("10.0.0.1");
-
-    const allDisabled = [device("10.0.0.1", true), device("10.0.0.2", true)];
-    expect(resolveDeviceSelection(allDisabled, "")).toBe("10.0.0.1");
+    expect(resolveDeviceSelection(devices, "not a device")).toBe("");
+    const disabled = device("10.0.0.1", true);
+    expect(resolveDeviceSelection([disabled], disabled.device_ip)).toBe(
+      disabled.device_ip,
+    );
   });
 });
 

@@ -8,11 +8,15 @@ import { cn } from "@/lib/utils";
 
 export default function ErrorBanner({
   detail,
+  technical,
+  partial,
   retrying,
   onRetry,
 }: {
   /** What failed and how old the figures on the page are. */
   detail: string;
+  technical?: string;
+  partial?: boolean;
   retrying: boolean;
   onRetry: () => void;
 }) {
@@ -25,11 +29,21 @@ export default function ErrorBanner({
       <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
       <div className="min-w-[200px] flex-1 space-y-0.5">
         <AlertTitle className="col-start-auto line-clamp-none">
-          {messages.errorBanner.title}
+          {partial ? messages.dashboard.failedPart : messages.errorBanner.title}
         </AlertTitle>
-        <AlertDescription className="col-start-auto text-pretty text-destructive/90">
+        <AlertDescription className="col-start-auto text-pretty">
           {detail}
         </AlertDescription>
+        {technical && (
+          <details className="mt-1 text-xs">
+            <summary className="cursor-pointer font-medium">
+              {messages.dashboard.technical}
+            </summary>
+            <p className="mt-1 whitespace-pre-line wrap-anywhere font-mono">
+              {technical}
+            </p>
+          </details>
+        )}
       </div>
       <Button
         type="button"

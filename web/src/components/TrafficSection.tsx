@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { type PointerEvent, useEffect, useRef, useState } from "react";
 import { useLocale } from "@/components/LocaleProvider";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useTraffic } from "@/hooks/use-traffic";
-import { niceMax } from "@/lib/chart";
+import { dayIndexAtX, niceMax } from "@/lib/chart";
 import { formatBytes, formatMonthDay, formatPercent } from "@/lib/format";
 import { describeRequestError } from "@/lib/http";
 import type {
@@ -88,7 +88,34 @@ function TrafficTotals({ days }: { days: TrafficDay[] }) {
 function DailyBars({ days }: { days: TrafficDay[] }) {
   const { messages } = useLocale();
   const last = days.length - 1;
-  const [index, setIndex] = useState(last);
+  const [selection, setIndex] = useState(last);
+  const index = Math.min(selection, last);
+  const slider = useRef<HTMLInputElement>(null);
+  const drag = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    horizontal: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    function cancel() {
+      drag.current = null;
+    }
+    window.addEventListener("blur", cancel);
+    return () => window.removeEventListener("blur", cancel);
+  }, []);
+
+  function selectDay(event: PointerEvent<HTMLDivElement>) {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    const day = dayIndexAtX(event.clientX - left, width, days.length);
+    if (day !== null) setIndex(day);
+  }
+
+  function endDrag(event: PointerEvent<HTMLDivElement>) {
+    if (drag.current?.id === event.pointerId) drag.current = null;
+  }
+
   const active = days[index];
   const peak = Math.max(...days.flatMap((day) => [day.downBytes, day.upBytes]));
   const unit = [1024 ** 4, 1024 ** 3, 1024 ** 2].find((n) => n <= peak) ?? 1024;
@@ -114,7 +141,58 @@ function DailyBars({ days }: { days: TrafficDay[] }) {
             </span>
           ))}
         </div>
-        <div className="relative flex h-28 border-y focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-card">
+        <div
+          className="relative flex h-28 cursor-crosshair touch-pan-y select-none border-y focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-card"
+          onPointerDown={(event) => {
+            if (!event.isPrimary || event.button !== 0 || drag.current) return;
+            const { pointerId: id, clientX: x, clientY: y } = event;
+            drag.current = {
+              id,
+              x,
+              y,
+              horizontal: event.pointerType === "mouse",
+            };
+            event.currentTarget.setPointerCapture(id);
+            // Wait for a tap or horizontal movement before selecting on touch.
+            if (event.pointerType === "mouse") {
+              event.preventDefault();
+              slider.current?.focus({ preventScroll: true });
+              selectDay(event);
+            }
+          }}
+          onPointerMove={(event) => {
+            if (!event.isPrimary) return;
+            if (
+              !drag.current &&
+              event.pointerType === "mouse" &&
+              !event.buttons
+            ) {
+              selectDay(event);
+              return;
+            }
+            const start = drag.current;
+            if (!start || start.id !== event.pointerId) return;
+            if (!start.horizontal) {
+              const dx = Math.abs(event.clientX - start.x);
+              const dy = Math.abs(event.clientY - start.y);
+              if (Math.max(dx, dy) < 6) return;
+              if (dy >= dx) {
+                endDrag(event);
+                return;
+              }
+              start.horizontal = true;
+            }
+            selectDay(event);
+          }}
+          onPointerUp={(event) => {
+            if (drag.current?.id !== event.pointerId) return;
+            endDrag(event);
+            slider.current?.focus({ preventScroll: true });
+            selectDay(event);
+          }}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
+        >
           <div className="absolute inset-x-0 top-1/2 border-t border-border/70" />
           {days.map((day, i) => (
             <div
@@ -139,25 +217,18 @@ function DailyBars({ days }: { days: TrafficDay[] }) {
               ))}
             </div>
           ))}
-          {/* The native slider also supports touch, arrows, Home and End. */}
+          {/* Keep native keyboard and assistive input, but not the thumb's
+              endpoint-based pointer mapping. Each day owns one full cell. */}
           <input
+            ref={slider}
             type="range"
             min={0}
             max={last}
             value={index}
             aria-label={messages.traffic.dailySliderAriaLabel}
             aria-valuetext={`${date} · ${detail}`}
-            className="absolute inset-0 m-0 size-full cursor-crosshair touch-pan-y opacity-0"
+            className="pointer-events-none absolute inset-0 m-0 size-full opacity-0"
             onChange={(event) => setIndex(event.currentTarget.valueAsNumber)}
-            onPointerMove={(event) => {
-              if (event.pointerType !== "mouse" || event.buttons) return;
-              const { left, width } =
-                event.currentTarget.getBoundingClientRect();
-              if (!width) return;
-              const position = (event.clientX - left) / width;
-              const day = Math.floor(position * days.length);
-              setIndex(Math.max(0, Math.min(last, day)));
-            }}
           />
         </div>
         <div
@@ -208,7 +279,9 @@ function UploadShare({
                   {device_name}
                 </span>
                 <span className="font-mono text-muted-foreground tabular-nums">
-                  {bytes === null ? messages.common.noSamples : formatBytes(bytes)}
+                  {bytes === null
+                    ? messages.common.noSamples
+                    : formatBytes(bytes)}
                 </span>
                 <span className="w-12 text-right font-mono tabular-nums">
                   {percent === null ? "–" : formatPercent(percent)}
@@ -329,7 +402,9 @@ export default function TrafficSection({ device }: { device: string }) {
                 disabled={isValidating}
                 onClick={() => void mutate()}
               >
-                {isValidating ? messages.common.retrying : messages.common.retry}
+                {isValidating
+                  ? messages.common.retrying
+                  : messages.common.retry}
               </Button>
             </div>
           ) : null}

@@ -117,12 +117,14 @@ export function linesResponse(
       coverage: percent(seen, total) ?? 0,
       relogins: events?.relogins ?? 0,
       lastRelogin: events?.lastRelogin.toISOString() ?? null,
-      downBytes: Math.round(line?.downBytes ?? 0),
-      upBytes: Math.round(line?.upBytes ?? 0),
-      avgDown: line?.countDown ? Math.round(line.sumDown / line.countDown) : 0,
-      avgUp: line?.countUp ? Math.round(line.sumUp / line.countUp) : 0,
-      peakDown: line?.peakDown ?? 0,
-      peakUp: line?.peakUp ?? 0,
+      downBytes: line?.countDown ? Math.round(line.downBytes) : null,
+      upBytes: line?.countUp ? Math.round(line.upBytes) : null,
+      avgDown: line?.countDown
+        ? Math.round(line.sumDown / line.countDown)
+        : null,
+      avgUp: line?.countUp ? Math.round(line.sumUp / line.countUp) : null,
+      peakDown: line?.countDown ? line.peakDown : null,
+      peakUp: line?.countUp ? line.peakUp : null,
     });
   }
   return result;

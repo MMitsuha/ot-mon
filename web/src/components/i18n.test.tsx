@@ -69,8 +69,8 @@ describe("Chinese UI rendering", () => {
         onHoursChange={() => {}}
       />,
     );
-    expect(headerHtml).toContain("设备 · 192.168.1.101");
-    expect(headerHtml).toContain("试运行 · 仅监控");
+    expect(headerHtml).toContain("192.168.1.101");
+    expect(headerHtml).toContain("仅采样 · 不重拨");
     expect(headerHtml).toContain("加载中…");
     expect(headerHtml).toContain("管理");
     expect(headerHtml).toContain('aria-label="时间范围"');
@@ -309,6 +309,7 @@ describe("Chinese UI rendering", () => {
         {
           id: "evt-1",
           timestamp: asOf,
+          device_ip: "192.0.2.11",
           device_name: "设备1",
           tag: "line1",
           trigger: "auto_disconnect",
@@ -318,6 +319,7 @@ describe("Chinese UI rendering", () => {
         },
       ],
       truncated: false,
+      rangeTotal: 1,
       markers: [],
       summary: {
         total: 1,
@@ -329,6 +331,7 @@ describe("Chinese UI rendering", () => {
         latest: asOf,
         busiest: { device: "设备1", tag: "line1", count: 1 },
         lines: ["line1"],
+        lineOptions: [{ device_ip: "192.0.2.11", device_name: "设备1", tag: "line1" }],
       },
     };
     const eventsHtml = renderZh(
@@ -348,7 +351,7 @@ describe("Chinese UI rendering", () => {
     expect(eventsHtml).toContain("近 24 小时 共 1 次");
     expect(eventsHtml).toContain("最频繁线路");
     expect(eventsHtml).toContain("触发方式");
-    expect(eventsHtml).toContain("断线");
+    expect(eventsHtml).toContain("自动异常重拨");
     expect(eventsHtml).toContain("已上传");
 
     const emptyDryHtml = renderZh(

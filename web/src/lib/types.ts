@@ -26,6 +26,8 @@ export interface SpeedSummary {
   lastSample: string;
   latest: SpeedDataPoint | null;
   reporting: string[];
+  /** Only devices that contributed to the live line totals. */
+  interruptions?: { device: string; count: number }[];
   coverageByDevice: { device: string; percent: number }[];
 }
 
@@ -44,7 +46,9 @@ export interface HardwareHistory {
   asOf: string;
   points: HardwareDataPoint[];
   summary: HardwareSummary | null;
-  current: Pick<HardwareDataPoint, "cpuUsage" | "memUsed" | "memTotal"> | null;
+  current: (Pick<HardwareDataPoint, "cpuUsage" | "memUsed" | "memTotal"> & {
+    cpuDevices?: number;
+  }) | null;
 }
 
 /** Percentages refer to this range. A missing line has no current readings. */
@@ -59,12 +63,12 @@ export interface LineSummary {
   coverage: number;
   relogins: number;
   lastRelogin: string | null;
-  downBytes: number;
-  upBytes: number;
-  avgDown: number;
-  avgUp: number;
-  peakDown: number;
-  peakUp: number;
+  downBytes: number | null;
+  upBytes: number | null;
+  avgDown: number | null;
+  avgUp: number | null;
+  peakDown: number | null;
+  peakUp: number | null;
 }
 
 export interface LineBucket {
@@ -93,6 +97,8 @@ export interface DeviceInfo {
   device_name: string;
   /** The device is monitored only and never relogged. */
   dry: boolean;
+  /** False for samples retained after the device left the configuration. */
+  configured?: boolean;
   /** Disabled in the daemon's config: neither monitored nor relogged. */
   disable: boolean;
   /** Latest PPPoE sample, independent of the selected chart range. */
@@ -135,6 +141,8 @@ export interface PerDiskSeries {
   total: number;
   data: DiskDataPoint[];
   stats?: DiskSummary;
+  /** Disks with a valid IO utilization in the most recent fleet bucket. */
+  utilContributors?: number;
 }
 
 export type DiskSummary = Record<
@@ -151,12 +159,15 @@ export interface YesterdayTotal {
 export interface ReloginEvent {
   id: string;
   timestamp: string;
+  device_ip: string;
   /** The device the event belongs to, shown when the whole fleet is selected. */
   device_name: string;
   /** Line key, e.g. "line3". */
   tag: string;
   /** "auto_disconnect" | "daily_schedule" | "manual" */
   trigger: string;
+  /** Older automatic records have no recorded cause. */
+  reason?: "disconnect" | "no_public_ip" | null;
   success: boolean;
   /** The MAC address the line was relogged with. */
   macaddr: string;
@@ -164,10 +175,15 @@ export interface ReloginEvent {
 }
 
 export interface ReloginEventsResponse {
-  /** Newest first. */
+  /** Newest first, including a stable tie-break for simultaneous events. */
   events: ReloginEvent[];
-  /** More events matched than the response carries. */
+  /** More matching events follow this page. */
   truncated: boolean;
+  /** All events for this device scope and range, before optional filters. */
+  rangeTotal: number;
+  /** Fixed right edge for paging through this result. */
+  asOf?: string;
+  /** All matching events, before pagination. */
   summary: ReloginEventSummary;
   markers: ReloginMarker[];
 }
@@ -186,8 +202,16 @@ export interface ReloginEventSummary {
   daily: number;
   manual: number;
   latest: string | null;
-  busiest: { device: string; tag: string; count: number } | null;
+  busiest: {
+    device: string;
+    device_ip?: string;
+    tag: string;
+    count: number;
+  } | null;
+  /** Unique tags retained for older readers. */
   lines: string[];
+  lineOptions: Pick<ReloginEvent, "device_ip" | "device_name" | "tag">[];
+  linesTruncated?: boolean;
 }
 
 export type TrafficPeriod = 7 | 30;

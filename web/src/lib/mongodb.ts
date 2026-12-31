@@ -1,6 +1,7 @@
 import "server-only";
 
 import { type Document, MongoClient } from "mongodb";
+import { ALL_DEVICES } from "@/lib/all-devices";
 import { devicesPipeline } from "@/lib/pipelines";
 import type { DeviceInfo } from "@/lib/types";
 
@@ -47,4 +48,14 @@ export function listDevices() {
     PPPOE_STATUS_COLLECTION,
     devicesPipeline(DEVICES_COLLECTION),
   );
+}
+
+/** Historic samples remain browsable even after a device leaves the fleet. */
+export async function monitoredFleet(deviceIp: string) {
+  if (deviceIp !== ALL_DEVICES) return undefined;
+  const devices = await aggregate<{ device_ip: string }>(DEVICES_COLLECTION, [
+    { $match: { disable: { $ne: true } } },
+    { $project: { _id: 0, device_ip: 1 } },
+  ]);
+  return devices.map((d) => d.device_ip);
 }

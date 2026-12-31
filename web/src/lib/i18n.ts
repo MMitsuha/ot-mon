@@ -157,11 +157,24 @@ const EN_MESSAGES = {
     phrase: (hours: DashboardHours) => EN_RANGE_PHRASE[hours],
   },
   header: {
-    fleetEyebrow: "Fleet · combined",
-    deviceEyebrow: (deviceIp: string) =>
-      deviceIp ? `Device · ${deviceIp}` : "Device",
+    historical: "History only",
+    dryAccess:
+      "Monitoring skips redialing. Device management still allows changes.",
+    partial: (live: number, total: number) =>
+      `Current totals include ${live} of ${total} devices`,
+    missing: (name: string) => `${name} · No samples in 5 min`,
+    inspect: (device: string, count: number) =>
+      `${device} · ${count} not connected`,
+    inspectLines: "Check affected lines",
+    definitions: "How these figures are calculated",
+    formulaReporting:
+      "Reporting counts monitored devices with a sample in the last 5 minutes. Current speeds and line counts include only those devices.",
+    formulaCoverage:
+      "Coverage estimates how much of the selected time has samples. A line’s coverage counts the device polls in which it appeared.",
+    formulaOnline:
+      "Online rate divides connected line readings by total line readings in the selected range. Missing device samples do not count as outages.",
     disabledBadge: "Disabled · not monitored",
-    dryBadge: "Dry · monitor only",
+    dryBadge: "Sampling only · no redials",
     manage: "Manage",
     reporting: (reporting: number, monitored: number) =>
       `${reporting}/${monitored} reporting`,
@@ -172,17 +185,25 @@ const EN_MESSAGES = {
     noSamplesInRange: "No samples in range",
     coverage: (percent: string) => `${percent} coverage`,
     noSamplesLast5Min: "No samples in the last 5 min",
-    lastUpdated: (clock: string) => `Last updated ${clock}`,
     updatedRefresh: (clock: string, seconds: number) =>
       `Updated ${clock} · refreshes every ${seconds} s`,
   },
   dashboard: {
-    errorDetail: (requestError: string, freshness: string) =>
-      `${requestError} ${freshness}`,
-    freshnessStale: "Dimmed figures are still from the previous selection.",
-    freshnessLastLoad: (clock: string) =>
-      `The figures below are from the last successful load at ${clock}.`,
-    freshnessNone: "Nothing has loaded yet.",
+    unavailable: "Device unavailable",
+    missingTarget: (target: string) =>
+      `“${target}” is not in the device list. Choose another device or return to the overview.`,
+    returnToFleet: "View all devices",
+    deviceList: "Device list",
+    networkData: "Speed and line status",
+    hardwareData: "CPU and memory",
+    failedResource: (name: string) => `Could not load ${name}.`,
+    lastGood: (time: string) => `Showing the last successful load at ${time}.`,
+    technical: "Technical details",
+    currentLines: (value: string) => `${value} connected now`,
+    healthy:
+      "All monitored devices are reporting and all reported lines are connected.",
+    deviceHealthy: "All reported lines on this device are connected.",
+    failedPart: "Some data could not be refreshed.",
     noDevicesTitle: "No devices yet",
     noDevicesDescription:
       "The daemon has recorded no device in MongoDB yet. Devices appear here once it starts with them in its config.",
@@ -199,12 +220,13 @@ const EN_MESSAGES = {
       `${path} responded ${message}.`,
   },
   overview: {
+    online: "Online rate",
+    cpuSum: "CPU total",
+    devices: (count: number) => `${count} reporting CPU`,
     sectionAriaLabel: "Current figures",
     lines: "Lines",
     avg: (value: string) => `Avg ${value}`,
     peak: (value: string) => `Peak ${value}`,
-    onlineInRange: (percent: string) => `${percent} online in range`,
-    connectedTotal: "Connected / Total",
     notConnected: (count: number) => `${count} not connected`,
     totalMemory: (value: string) => `Total ${value}`,
     memoryUsed: (percent: string) => `${percent} used`,
@@ -223,6 +245,12 @@ const EN_MESSAGES = {
     rangeAverageShort: "Avg",
     relogins: "Relogins",
     reloginsTitle: "Relogin markers. Red indicates failures.",
+    bucketNote: "Average speeds · Last line count",
+    markerHint: "Tap a marker or press Enter to view relogins.",
+    markerNavigation:
+      "Use Left and Right to select a relogin interval. Press Enter to view its records.",
+    inspectBucket: (interval: string, failed: boolean) =>
+      `View relogins · ${interval}${failed ? " · Includes failures" : ""}`,
     fullscreen: "Fullscreen",
     exitFullscreen: "Exit fullscreen",
     exit: "Exit",
@@ -233,6 +261,13 @@ const EN_MESSAGES = {
   },
   chart: {
     emptyAriaLabel: (title: string) => `${title}: no samples in this range`,
+    emptyWithMarkers: (title: string) =>
+      `No samples for ${title}. Use the arrow keys to read relogin markers.`,
+    partialInterval: (interval: string) => `${interval} · Partial`,
+    loadFailed: (title: string) => `Could not load ${title} data.`,
+    refreshFailed: (title: string) =>
+      `Could not refresh ${title}. Showing the last available data.`,
+    retry: (title: string) => `Retry loading ${title}`,
     ariaLabel: (
       title: string,
       sampleCount: number,
@@ -246,7 +281,7 @@ const EN_MESSAGES = {
       }.`,
     loadingSamples: "Loading samples…",
     noSamplesTitle: "No samples in this range",
-    noSamplesDescription: "The poller has not written data for this period yet.",
+    noSamplesDescription: "Try a different time range.",
   },
   traffic: {
     title: "Traffic",
@@ -271,6 +306,12 @@ const EN_MESSAGES = {
     loading: "Loading traffic…",
   },
   lines: {
+    problemsFirst: "Issues first",
+    moreColumns: "Scroll for more columns",
+    eventAt: (time: string) => `Redial at ${time}`,
+    afterEvent: (time: string) => `Next measured interval · ${time}`,
+    waitingAfter: "No later interval with speed readings yet.",
+    missingLine: "No data for this line in the selected range.",
     title: "Line Statistics",
     subtitle: "Upload share by bytes · Coverage by device samples",
     subjectStats: "line statistics",
@@ -319,7 +360,8 @@ const EN_MESSAGES = {
       relogin: "Relogin",
       guide: "Use the arrow keys to move between lines and times.",
       plotAriaLabel: (guide: string) => `Line status over time. ${guide}`,
-      inspectHint: (guide: string) => `Point at a band to inspect it. ${guide}`,
+      inspectHint: (guide: string) =>
+        `Tap, drag or point at a band to inspect it. ${guide}`,
       reloginsCount: (count: number) =>
         `${count} relogin${count === 1 ? "" : "s"}`,
       noDeviceSamples: "No device samples",
@@ -342,17 +384,21 @@ const EN_MESSAGES = {
     combinedPrefix: "Combined · ",
     cpuSummary: (avg: string, peak: string, p95: string) =>
       `Avg ${avg} · Peak ${peak} · P95 ${p95}`,
-    memorySummary: (avg: string, peak: string) =>
-      `Avg ${avg} · Peak ${peak}`,
+    memorySummary: (avg: string, peak: string) => `Avg ${avg} · Peak ${peak}`,
     memoryProgressAriaLabel: (used: string, total: string) =>
       `Memory in use, ${used} of ${total}`,
   },
   disks: {
+    allDisks: "All disks",
+    utilSum: "IO utilization sum",
+    contributors: (count: number) =>
+      `${count} disks reporting IO utilization in the latest interval`,
     title: "Disks",
     combinedAcrossDevices: "Combined across devices",
     diskCount: (count: number) => `${count} ${count === 1 ? "disk" : "disks"}`,
     emptyAllDevices: "No disks reported by any device in the selected range.",
-    emptySingleDevice: "No disks reported by this device in the selected range.",
+    emptySingleDevice:
+      "No disks reported by this device in the selected range.",
     diskAriaLabel: (sn: string) => `Disk ${sn}`,
     capacity: (used: string, total: string) => `${used} of ${total}`,
     spaceProgressAriaLabel: (sn: string) => `Disk ${sn} space in use`,
@@ -383,26 +429,41 @@ const EN_MESSAGES = {
     title: "Relogin Events",
     totalInRange: (total: number, range: string) =>
       `${total} in the last ${range}`,
+    matchesInRange: (matches: number, total: number, range: string) =>
+      `${matches} matching · ${total} total in the last ${range}`,
     latestPrefix: " · Latest ",
-    truncatedNote: (count: number) =>
-      ` · Table limited to the latest ${count}`,
     filterByLineAriaLabel: "Filter events by line",
     allLines: "All lines",
+    combinedLine: (tag: string) => `All devices with line ${tag}`,
+    deviceLine: (device: string, tag: string) => `${device} / ${tag}`,
+    limitedLines: (n: number) =>
+      `Showing the ${n} busiest lines. Narrow the time range for more options.`,
+    inspectLine: (device: string, tag: string, time: string) =>
+      `Check ${device} / ${tag} after ${time}`,
+    details: "Event details",
+    errorDetail: "Failure reason",
+    bucket: (start: string, end: string) =>
+      `Chart interval · ${start} – ${end}`,
+    clearBucket: "Clear interval",
+    clearFilters: "Clear filters",
     filterAriaLabel: "Filter events",
     filters: {
       all: "All",
-      auto_disconnect: "Disconnect",
+      auto_disconnect: "Auto",
       daily_schedule: "Daily",
       manual: "Manual",
       failed: "Failed",
     },
+    automatic: "Fault-triggered relogin",
+    disconnect: "Disconnected",
+    noPublicIp: "No public IP",
     uploaded: "Uploaded",
     failed: "Failed",
     busiestLine: "Busiest line",
-    lineRefreshError: "Could not refresh events for this line.",
+    queryError: "Could not load these events. Retry or clear the filters.",
+    previousResults: "Showing the last successful results.",
     loading: "Loading events…",
-    emptyTruncated: (count: number) =>
-      `No matches among the latest ${count} events.`,
+    emptyPage: "No more events on this page. Return to the first page.",
     emptyFiltered: (range: string) =>
       `No events match this filter in the last ${range}.`,
     emptyDisabled: "Monitoring and relogins are disabled for this device.",
@@ -420,8 +481,12 @@ const EN_MESSAGES = {
       newMac: "New MAC",
       result: "Result",
     },
-    showFewer: "Show fewer",
-    showAll: (count: number) => `Show all ${count}`,
+    previous: "Previous",
+    next: "Next",
+    firstPage: "First page",
+    latestPage: "Latest events",
+    page: (page: number, pages: number) => `Page ${page} of ${pages}`,
+    snapshot: (time: string) => `As of ${time}`,
   },
   auth: {
     unavailableTitle: "External sign-in is unavailable",
@@ -503,11 +568,22 @@ const ZH_MESSAGES: Messages = {
     phrase: (hours: DashboardHours) => ZH_RANGE_PHRASE[hours],
   },
   header: {
-    fleetEyebrow: "设备群 · 汇总",
-    deviceEyebrow: (deviceIp: string) =>
-      deviceIp ? `设备 · ${deviceIp}` : "设备",
+    historical: "仅历史记录",
+    dryAccess: "此设备不执行重拨，管理页仍可修改配置。",
+    partial: (live: number, total: number) =>
+      `当前合计仅含 ${live}/${total} 台设备`,
+    missing: (name: string) => `${name} · 近 5 分钟无采样`,
+    inspect: (device: string, count: number) => `${device} · ${count} 条未连接`,
+    inspectLines: "查看异常线路",
+    definitions: "指标说明",
+    formulaReporting:
+      "上报数统计近 5 分钟有采样的在监控设备。当前速率和线路数只合计这些设备。",
+    formulaCoverage:
+      "采样覆盖率估算所选时段内有采样的时间占比。单条线路的覆盖率指该线路出现在设备采样中的比例。",
+    formulaOnline:
+      "时段在线率是所选时段内已连接线路读数占线路总读数的比例。设备缺样不计为断线。",
     disabledBadge: "已禁用 · 未监控",
-    dryBadge: "试运行 · 仅监控",
+    dryBadge: "仅采样 · 不重拨",
     manage: "管理",
     reporting: (reporting: number, monitored: number) =>
       `${reporting}/${monitored} 台上报`,
@@ -518,17 +594,24 @@ const ZH_MESSAGES: Messages = {
     noSamplesInRange: "该时段无采样",
     coverage: (percent: string) => `采样覆盖率 ${percent}`,
     noSamplesLast5Min: "近 5 分钟无采样",
-    lastUpdated: (clock: string) => `上次更新 ${clock}`,
     updatedRefresh: (clock: string, seconds: number) =>
       `更新于 ${clock} · 每 ${seconds} 秒刷新`,
   },
   dashboard: {
-    errorDetail: (requestError: string, freshness: string) =>
-      `${requestError}${freshness}`,
-    freshnessStale: "变暗的数值仍来自上一次所选视图。",
-    freshnessLastLoad: (clock: string) =>
-      `下方数值来自 ${clock} 的上次成功加载。`,
-    freshnessNone: "尚未加载任何数据。",
+    unavailable: "设备不可用",
+    missingTarget: (target: string) =>
+      `设备列表中没有「${target}」。请选择其他设备或返回汇总。`,
+    returnToFleet: "查看全部设备",
+    deviceList: "设备列表",
+    networkData: "速率和线路状态",
+    hardwareData: "CPU 和内存",
+    failedResource: (name: string) => `${name}暂时无法读取。`,
+    lastGood: (time: string) => `当前显示 ${time} 上次成功加载的数据。`,
+    technical: "技术详情",
+    currentLines: (value: string) => `当前在线 ${value}`,
+    healthy: "监控中的设备均已上报，已上报线路均已连接。",
+    deviceHealthy: "此设备上报的线路均已连接。",
+    failedPart: "部分数据未能刷新",
     noDevicesTitle: "暂无设备",
     noDevicesDescription:
       "守护进程尚未在 MongoDB 中记录任何设备。在配置中添加设备并启动守护进程后，设备将显示在此处。",
@@ -545,12 +628,13 @@ const ZH_MESSAGES: Messages = {
       `${path} 返回错误：${message}。`,
   },
   overview: {
+    online: "时段在线率",
+    cpuSum: "CPU 使用率之和",
+    devices: (count: number) => `${count} 台上报 CPU`,
     sectionAriaLabel: "当前指标",
     lines: "线路",
     avg: (value: string) => `均值 ${value}`,
     peak: (value: string) => `峰值 ${value}`,
-    onlineInRange: (percent: string) => `时段在线率 ${percent}`,
-    connectedTotal: "在线 / 总数",
     notConnected: (count: number) => `${count} 条未连接`,
     totalMemory: (value: string) => `总计 ${value}`,
     memoryUsed: (percent: string) => `已用 ${percent}`,
@@ -569,6 +653,11 @@ const ZH_MESSAGES: Messages = {
     rangeAverageShort: "均值",
     relogins: "重拨",
     reloginsTitle: "重拨标记，红色表示失败。",
+    bucketNote: "速率取区间均值，在线线路取末次采样",
+    markerHint: "点按标记或按回车查看重拨记录。",
+    markerNavigation: "用左右方向键选择重拨时段，按回车查看对应记录。",
+    inspectBucket: (interval: string, failed: boolean) =>
+      `查看重拨记录 · ${interval}${failed ? " · 含失败记录" : ""}`,
     fullscreen: "全屏",
     exitFullscreen: "退出全屏",
     exit: "退出",
@@ -579,6 +668,13 @@ const ZH_MESSAGES: Messages = {
   },
   chart: {
     emptyAriaLabel: (title: string) => `${title}：该时段无采样`,
+    emptyWithMarkers: (title: string) =>
+      `${title}在该时段无采样。使用方向键查看重拨标记。`,
+    partialInterval: (interval: string) => `${interval} · 部分时段`,
+    loadFailed: (title: string) => `无法加载${title}数据。`,
+    refreshFailed: (title: string) =>
+      `${title}刷新失败，当前显示上次加载的数据。`,
+    retry: (title: string) => `重试加载${title}数据`,
     ariaLabel: (
       title: string,
       sampleCount: number,
@@ -590,7 +686,7 @@ const ZH_MESSAGES: Messages = {
       }。使用方向键逐条查看采样${hasMarkers ? "和标记" : ""}。`,
     loadingSamples: "正在加载采样…",
     noSamplesTitle: "该时段无采样",
-    noSamplesDescription: "轮询器尚未写入该时段的数据。",
+    noSamplesDescription: "请尝试其他时间范围。",
   },
   traffic: {
     title: "流量",
@@ -613,6 +709,12 @@ const ZH_MESSAGES: Messages = {
     loading: "正在加载流量…",
   },
   lines: {
+    problemsFirst: "异常优先",
+    moreColumns: "横滑查看更多列",
+    eventAt: (time: string) => `${time} 重拨`,
+    afterEvent: (time: string) => `后续首个有读数区间 · ${time}`,
+    waitingAfter: "重拨后暂时没有新的速率区间。",
+    missingLine: "所选时段没有这条线路的数据。",
     title: "线路统计",
     subtitle: "上传占比按字节计算 · 覆盖率按设备采样计算",
     subjectStats: "线路统计",
@@ -660,7 +762,8 @@ const ZH_MESSAGES: Messages = {
       relogin: "重拨",
       guide: "使用方向键在各线路和时间点间移动。",
       plotAriaLabel: (guide: string) => `线路状态随时间变化。${guide}`,
-      inspectHint: (guide: string) => `将指针移至色带查看详情。${guide}`,
+      inspectHint: (guide: string) =>
+        `点按或拖动色带查看详情，也可使用鼠标悬停。${guide}`,
       reloginsCount: (count: number) => `${count} 次重拨`,
       noDeviceSamples: "无设备采样",
       noKnownStates: "无已知线路状态",
@@ -682,12 +785,14 @@ const ZH_MESSAGES: Messages = {
     combinedPrefix: "汇总 · ",
     cpuSummary: (avg: string, peak: string, p95: string) =>
       `均值 ${avg} · 峰值 ${peak} · P95 ${p95}`,
-    memorySummary: (avg: string, peak: string) =>
-      `均值 ${avg} · 峰值 ${peak}`,
+    memorySummary: (avg: string, peak: string) => `均值 ${avg} · 峰值 ${peak}`,
     memoryProgressAriaLabel: (used: string, total: string) =>
       `内存已用 ${used} / ${total}`,
   },
   disks: {
+    allDisks: "全部磁盘",
+    utilSum: "IO 利用率之和",
+    contributors: (count: number) => `最近区间有 ${count} 块磁盘上报 IO 利用率`,
     title: "磁盘",
     combinedAcrossDevices: "跨设备汇总",
     diskCount: (count: number) => `${count} 块磁盘`,
@@ -719,26 +824,44 @@ const ZH_MESSAGES: Messages = {
   },
   events: {
     title: "重拨事件",
-    totalInRange: (total: number, range: string) => `近 ${range} 共 ${total} 次`,
+    totalInRange: (total: number, range: string) =>
+      `近 ${range} 共 ${total} 次`,
+    matchesInRange: (matches: number, total: number, range: string) =>
+      `筛选命中 ${matches} 次 · 近 ${range} 共 ${total} 次`,
     latestPrefix: " · 最近 ",
-    truncatedNote: (count: number) => ` · 表格仅展示最新 ${count} 条`,
     filterByLineAriaLabel: "按线路筛选事件",
     allLines: "全部线路",
+    combinedLine: (tag: string) => `跨设备同名汇总 · ${tag}`,
+    deviceLine: (device: string, tag: string) => `${device} / ${tag}`,
+    limitedLines: (n: number) =>
+      `仅列出重拨最频繁的 ${n} 条线路，可缩短时段查看更多线路。`,
+    inspectLine: (device: string, tag: string, time: string) =>
+      `查看 ${device} / ${tag} 在 ${time} 后的采样`,
+    details: "事件详情",
+    errorDetail: "失败原因",
+    bucket: (start: string, end: string) => `图表时段 · ${start} – ${end}`,
+    clearBucket: "清除时段筛选",
+    clearFilters: "清除筛选",
     filterAriaLabel: "筛选事件",
     filters: {
       all: "全部",
-      auto_disconnect: "断线",
+      auto_disconnect: "自动",
       daily_schedule: "定时",
       manual: "手动",
       failed: "失败",
     },
+    automatic: "自动异常重拨",
+    disconnect: "线路断开",
+    noPublicIp: "无公网 IP",
     uploaded: "已上传",
     failed: "失败",
     busiestLine: "最频繁线路",
-    lineRefreshError: "无法刷新该线路的重拨事件。",
+    queryError: "无法加载这些重拨事件，请重试或清除筛选。",
+    previousResults: "当前显示上次成功加载的结果。",
     loading: "正在加载事件…",
-    emptyTruncated: (count: number) => `最近 ${count} 条事件中没有匹配项。`,
-    emptyFiltered: (range: string) => `近 ${range} 内没有符合该筛选条件的事件。`,
+    emptyPage: "本页已无记录，请返回第一页。",
+    emptyFiltered: (range: string) =>
+      `近 ${range} 内没有符合该筛选条件的事件。`,
     emptyDisabled: "该设备已禁用监控与重拨。",
     emptyDry: "该设备处于试运行模式，仅持续监控而不执行重拨。",
     emptyAllDevices: (range: string) =>
@@ -752,13 +875,16 @@ const ZH_MESSAGES: Messages = {
       newMac: "新 MAC",
       result: "结果",
     },
-    showFewer: "收起",
-    showAll: (count: number) => `显示全部 ${count} 条`,
+    previous: "上一页",
+    next: "下一页",
+    firstPage: "第一页",
+    latestPage: "回到最新记录",
+    page: (page: number, pages: number) => `第 ${page} / ${pages} 页`,
+    snapshot: (time: string) => `截至 ${time}`,
   },
   auth: {
     unavailableTitle: "外网登录暂不可用",
-    unavailableDescription:
-      "请从可信内网访问，或检查服务端的令牌和会话配置。",
+    unavailableDescription: "请从可信内网访问，或检查服务端的令牌和会话配置。",
     title: "需要身份验证",
     description: "输入 API Token 即可查看监控并管理设备。",
     tokenLabel: "API Token",
