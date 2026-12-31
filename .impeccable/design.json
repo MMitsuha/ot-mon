@@ -1,0 +1,1211 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T20:38:31Z",
+  "title": "Design System: ot-mon",
+  "extensions": {
+    "colorMeta": {
+      "background": {
+        "role": "neutral",
+        "displayName": "页面底色",
+        "canonical": "#f8fafc",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#232425",
+          "#414244",
+          "#5f6162",
+          "#828385",
+          "#a3a5a6",
+          "#c9cacc",
+          "#eeeeef"
+        ]
+      },
+      "foreground": {
+        "role": "neutral",
+        "displayName": "正文",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#090b10",
+          "#1f242e",
+          "#3a4253",
+          "#566076",
+          "#78839c",
+          "#9aa5bb",
+          "#c3cbda",
+          "#eceef5"
+        ]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "卡片底色",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#606060",
+          "#838383",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      },
+      "card-foreground": {
+        "role": "neutral",
+        "displayName": "卡片底色前景",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#090b10",
+          "#1f242e",
+          "#3a4253",
+          "#566076",
+          "#78839c",
+          "#9aa5bb",
+          "#c3cbda",
+          "#eceef5"
+        ]
+      },
+      "popover": {
+        "role": "neutral",
+        "displayName": "浮层底色",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#606060",
+          "#838383",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      },
+      "popover-foreground": {
+        "role": "neutral",
+        "displayName": "浮层底色前景",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#090b10",
+          "#1f242e",
+          "#3a4253",
+          "#566076",
+          "#78839c",
+          "#9aa5bb",
+          "#c3cbda",
+          "#eceef5"
+        ]
+      },
+      "primary": {
+        "role": "primary",
+        "displayName": "主操作",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#090b10",
+          "#1f242e",
+          "#3a4253",
+          "#566076",
+          "#78839c",
+          "#9aa5bb",
+          "#c3cbda",
+          "#eceef5"
+        ]
+      },
+      "primary-foreground": {
+        "role": "primary",
+        "displayName": "主操作前景",
+        "canonical": "#f8fafc",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#232425",
+          "#414244",
+          "#5f6162",
+          "#828385",
+          "#a3a5a6",
+          "#c9cacc",
+          "#eeeeef"
+        ]
+      },
+      "secondary": {
+        "role": "secondary",
+        "displayName": "次要操作",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "secondary-foreground": {
+        "role": "secondary",
+        "displayName": "次要操作前景",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#090b10",
+          "#1f242e",
+          "#3a4253",
+          "#566076",
+          "#78839c",
+          "#9aa5bb",
+          "#c3cbda",
+          "#eceef5"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "弱化底色",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "muted-foreground": {
+        "role": "neutral",
+        "displayName": "说明文字",
+        "canonical": "#52637a",
+        "tonalRamp": [
+          "#080b10",
+          "#1d252f",
+          "#374354",
+          "#526277",
+          "#73859d",
+          "#96a6bc",
+          "#c1ccdb",
+          "#eaeff5"
+        ]
+      },
+      "accent": {
+        "role": "neutral",
+        "displayName": "选中与悬停",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "accent-foreground": {
+        "role": "neutral",
+        "displayName": "选中与悬停前景",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#090b10",
+          "#1f242e",
+          "#3a4253",
+          "#566076",
+          "#78839c",
+          "#9aa5bb",
+          "#c3cbda",
+          "#eceef5"
+        ]
+      },
+      "destructive-text": {
+        "role": "semantic",
+        "displayName": "错误文字",
+        "canonical": "#a61717",
+        "tonalRamp": [
+          "#1b0302",
+          "#470807",
+          "#7b1412",
+          "#ab2924",
+          "#d94d43",
+          "#f67a6d",
+          "#ffb5ab",
+          "#ffe9e5"
+        ]
+      },
+      "warning-text": {
+        "role": "semantic",
+        "displayName": "警示文字",
+        "canonical": "#853b0b",
+        "tonalRamp": [
+          "#160702",
+          "#3b1906",
+          "#683111",
+          "#914a22",
+          "#bb6c42",
+          "#d9916c",
+          "#f0bea6",
+          "#feeae0"
+        ]
+      },
+      "success-text": {
+        "role": "semantic",
+        "displayName": "成功文字",
+        "canonical": "#046346",
+        "tonalRamp": [
+          "#020e08",
+          "#062b1e",
+          "#114e38",
+          "#237053",
+          "#469575",
+          "#72b598",
+          "#acd6c2",
+          "#e3f3eb"
+        ]
+      },
+      "destructive": {
+        "role": "semantic",
+        "displayName": "故障红",
+        "canonical": "#dc2626",
+        "tonalRamp": [
+          "#1e0101",
+          "#4b0002",
+          "#810008",
+          "#b70010",
+          "#e83531",
+          "#ff7266",
+          "#ffb5ab",
+          "#ffe9e5"
+        ]
+      },
+      "destructive-foreground": {
+        "role": "semantic",
+        "displayName": "故障红前景",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#606060",
+          "#838383",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      },
+      "success": {
+        "role": "semantic",
+        "displayName": "连接绿",
+        "canonical": "#059669",
+        "tonalRamp": [
+          "#000f07",
+          "#002c1c",
+          "#005036",
+          "#00734f",
+          "#139a6d",
+          "#59bb91",
+          "#9fdabd",
+          "#dff5e9"
+        ]
+      },
+      "success-foreground": {
+        "role": "semantic",
+        "displayName": "连接绿前景",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#606060",
+          "#838383",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      },
+      "warning": {
+        "role": "semantic",
+        "displayName": "警示琥珀",
+        "canonical": "#b45309",
+        "tonalRamp": [
+          "#180600",
+          "#3e1700",
+          "#6c2e00",
+          "#994400",
+          "#c66424",
+          "#e48b58",
+          "#f8bb9b",
+          "#ffeadf"
+        ]
+      },
+      "warning-foreground": {
+        "role": "semantic",
+        "displayName": "警示琥珀前景",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#606060",
+          "#838383",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "分隔线",
+        "canonical": "#e2e8f0",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222427",
+          "#3f4348",
+          "#5c6167",
+          "#7e848b",
+          "#a0a5ac",
+          "#c7cbcf",
+          "#edeef0"
+        ]
+      },
+      "input": {
+        "role": "neutral",
+        "displayName": "输入框边线",
+        "canonical": "#e2e8f0",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222427",
+          "#3f4348",
+          "#5c6167",
+          "#7e848b",
+          "#a0a5ac",
+          "#c7cbcf",
+          "#edeef0"
+        ]
+      },
+      "ring": {
+        "role": "neutral",
+        "displayName": "焦点环",
+        "canonical": "#64748b",
+        "tonalRamp": [
+          "#080b10",
+          "#1d242f",
+          "#384353",
+          "#536177",
+          "#74849c",
+          "#97a6bb",
+          "#c1cbda",
+          "#ebeff5"
+        ]
+      },
+      "series-accent": {
+        "role": "primary",
+        "displayName": "翡翠绿",
+        "canonical": "#059669",
+        "tonalRamp": [
+          "#000f07",
+          "#002c1c",
+          "#005036",
+          "#00734f",
+          "#139a6d",
+          "#59bb91",
+          "#9fdabd",
+          "#dff5e9"
+        ]
+      },
+      "series-accent-label": {
+        "role": "primary",
+        "displayName": "翡翠绿标签",
+        "canonical": "#047857",
+        "tonalRamp": [
+          "#010f08",
+          "#002c1e",
+          "#004f38",
+          "#097253",
+          "#379774",
+          "#68b797",
+          "#a6d8c1",
+          "#e1f4eb"
+        ]
+      },
+      "series-ink": {
+        "role": "secondary",
+        "displayName": "板岩灰",
+        "canonical": "#475569",
+        "tonalRamp": [
+          "#090b0f",
+          "#1e242e",
+          "#394352",
+          "#546175",
+          "#75849a",
+          "#98a6ba",
+          "#c2cbd9",
+          "#ebeff4"
+        ]
+      },
+      "series-ink-label": {
+        "role": "secondary",
+        "displayName": "板岩灰标签",
+        "canonical": "#334155",
+        "tonalRamp": [
+          "#080b10",
+          "#1e242e",
+          "#384353",
+          "#536176",
+          "#75849b",
+          "#97a6bb",
+          "#c2cbd9",
+          "#ebeff4"
+        ]
+      },
+      "series-blue": {
+        "role": "tertiary",
+        "displayName": "信号蓝",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "#010923",
+          "#031d5a",
+          "#0a3799",
+          "#1953d2",
+          "#3a79ff",
+          "#73a2ff",
+          "#afcbff",
+          "#e6efff"
+        ]
+      },
+      "series-blue-label": {
+        "role": "tertiary",
+        "displayName": "信号蓝标签",
+        "canonical": "#1d4ed8",
+        "tonalRamp": [
+          "#020823",
+          "#061c5a",
+          "#11359a",
+          "#2151d3",
+          "#4177ff",
+          "#76a1ff",
+          "#b1cbff",
+          "#e7efff"
+        ]
+      },
+      "dark-background": {
+        "role": "neutral",
+        "displayName": "深色 · 页面底色",
+        "canonical": "#090b10",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232427",
+          "#404247",
+          "#5e6067",
+          "#80838a",
+          "#a2a4ab",
+          "#c9cacf",
+          "#eeeef0"
+        ]
+      },
+      "dark-foreground": {
+        "role": "neutral",
+        "displayName": "深色 · 正文",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "dark-card": {
+        "role": "neutral",
+        "displayName": "深色 · 卡片底色",
+        "canonical": "#11151d",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222429",
+          "#3f424a",
+          "#5c616a",
+          "#7e838e",
+          "#a0a5af",
+          "#c7cbd1",
+          "#edeef1"
+        ]
+      },
+      "dark-card-foreground": {
+        "role": "neutral",
+        "displayName": "深色 · 卡片底色前景",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "dark-popover": {
+        "role": "neutral",
+        "displayName": "深色 · 浮层底色",
+        "canonical": "#11151d",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222429",
+          "#3f424a",
+          "#5c616a",
+          "#7e838e",
+          "#a0a5af",
+          "#c7cbd1",
+          "#edeef1"
+        ]
+      },
+      "dark-popover-foreground": {
+        "role": "neutral",
+        "displayName": "深色 · 浮层底色前景",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "dark-primary": {
+        "role": "primary",
+        "displayName": "深色 · 主操作",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "dark-primary-foreground": {
+        "role": "primary",
+        "displayName": "深色 · 主操作前景",
+        "canonical": "#0f172a",
+        "tonalRamp": [
+          "#090b10",
+          "#1f242e",
+          "#3a4253",
+          "#566076",
+          "#78839c",
+          "#9aa5bb",
+          "#c3cbda",
+          "#eceef5"
+        ]
+      },
+      "dark-secondary": {
+        "role": "secondary",
+        "displayName": "深色 · 次要操作",
+        "canonical": "#1a202c",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#21242b",
+          "#3d424d",
+          "#5a616e",
+          "#7c8393",
+          "#9ea5b3",
+          "#c6cbd4",
+          "#eceef2"
+        ]
+      },
+      "dark-secondary-foreground": {
+        "role": "secondary",
+        "displayName": "深色 · 次要操作前景",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "dark-muted": {
+        "role": "neutral",
+        "displayName": "深色 · 弱化底色",
+        "canonical": "#1a202c",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#21242b",
+          "#3d424d",
+          "#5a616e",
+          "#7c8393",
+          "#9ea5b3",
+          "#c6cbd4",
+          "#eceef2"
+        ]
+      },
+      "dark-muted-foreground": {
+        "role": "neutral",
+        "displayName": "深色 · 说明文字",
+        "canonical": "#94a3b8",
+        "tonalRamp": [
+          "#090b0f",
+          "#1e242d",
+          "#394351",
+          "#546174",
+          "#768499",
+          "#99a6b8",
+          "#c2cbd8",
+          "#ebeff4"
+        ]
+      },
+      "dark-accent": {
+        "role": "neutral",
+        "displayName": "深色 · 选中与悬停",
+        "canonical": "#1a202c",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#21242b",
+          "#3d424d",
+          "#5a616e",
+          "#7c8393",
+          "#9ea5b3",
+          "#c6cbd4",
+          "#eceef2"
+        ]
+      },
+      "dark-accent-foreground": {
+        "role": "neutral",
+        "displayName": "深色 · 选中与悬停前景",
+        "canonical": "#f1f5f9",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#404345",
+          "#5e6164",
+          "#808487",
+          "#a2a5a8",
+          "#c8cbcd",
+          "#eeeeef"
+        ]
+      },
+      "dark-destructive-text": {
+        "role": "semantic",
+        "displayName": "深色 · 错误文字",
+        "canonical": "#fca5a5",
+        "tonalRamp": [
+          "#150607",
+          "#3a1819",
+          "#672f30",
+          "#904749",
+          "#b9686a",
+          "#d88d8d",
+          "#efbcbb",
+          "#fee9e8"
+        ]
+      },
+      "dark-warning-text": {
+        "role": "semantic",
+        "displayName": "深色 · 警示文字",
+        "canonical": "#fcd34d",
+        "tonalRamp": [
+          "#100a00",
+          "#2d2300",
+          "#514000",
+          "#755e00",
+          "#9e7f00",
+          "#c3a129",
+          "#dfc988",
+          "#f7eed6"
+        ]
+      },
+      "dark-success-text": {
+        "role": "semantic",
+        "displayName": "深色 · 成功文字",
+        "canonical": "#6ee7b7",
+        "tonalRamp": [
+          "#000f08",
+          "#002c1d",
+          "#004f38",
+          "#007252",
+          "#009b70",
+          "#54bb93",
+          "#9ddabf",
+          "#def5ea"
+        ]
+      },
+      "dark-destructive": {
+        "role": "semantic",
+        "displayName": "深色 · 故障红",
+        "canonical": "#ef4444",
+        "tonalRamp": [
+          "#1d0102",
+          "#4b0005",
+          "#81000f",
+          "#b6031b",
+          "#e53a3c",
+          "#ff726a",
+          "#ffb5ad",
+          "#ffe9e6"
+        ]
+      },
+      "dark-destructive-foreground": {
+        "role": "semantic",
+        "displayName": "深色 · 故障红前景",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#606060",
+          "#838383",
+          "#a4a4a4",
+          "#cacaca",
+          "#eeeeee"
+        ]
+      },
+      "dark-success": {
+        "role": "semantic",
+        "displayName": "深色 · 连接绿",
+        "canonical": "#34d399",
+        "tonalRamp": [
+          "#000f07",
+          "#002c1c",
+          "#005036",
+          "#00734f",
+          "#009b6c",
+          "#3dbf8c",
+          "#94ddbb",
+          "#dbf6e8"
+        ]
+      },
+      "dark-success-foreground": {
+        "role": "semantic",
+        "displayName": "深色 · 连接绿前景",
+        "canonical": "#022c22",
+        "tonalRamp": [
+          "#060d0b",
+          "#162823",
+          "#2c4940",
+          "#44695e",
+          "#658d80",
+          "#8aaea2",
+          "#b9d1c9",
+          "#e8f1ee"
+        ]
+      },
+      "dark-warning": {
+        "role": "semantic",
+        "displayName": "深色 · 警示琥珀",
+        "canonical": "#fbbf24",
+        "tonalRamp": [
+          "#110a00",
+          "#302100",
+          "#563e00",
+          "#7b5b00",
+          "#a67c00",
+          "#ce9c10",
+          "#e7c682",
+          "#faedd4"
+        ]
+      },
+      "dark-warning-foreground": {
+        "role": "semantic",
+        "displayName": "深色 · 警示琥珀前景",
+        "canonical": "#1c1917",
+        "tonalRamp": [
+          "#0c0b0a",
+          "#252422",
+          "#444240",
+          "#63605d",
+          "#868280",
+          "#a7a4a1",
+          "#cccac8",
+          "#efeeed"
+        ]
+      },
+      "dark-border": {
+        "role": "neutral",
+        "displayName": "深色 · 分隔线",
+        "canonical": "#1f2735",
+        "tonalRamp": [
+          "#090b0e",
+          "#20242c",
+          "#3c434f",
+          "#586170",
+          "#7a8495",
+          "#9ca5b5",
+          "#c5cbd5",
+          "#eceff3"
+        ]
+      },
+      "dark-input": {
+        "role": "neutral",
+        "displayName": "深色 · 输入框边线",
+        "canonical": "#263042",
+        "tonalRamp": [
+          "#090b0f",
+          "#1f242d",
+          "#3a4351",
+          "#566174",
+          "#788499",
+          "#9aa5b9",
+          "#c3cbd8",
+          "#eceff4"
+        ]
+      },
+      "dark-ring": {
+        "role": "neutral",
+        "displayName": "深色 · 焦点环",
+        "canonical": "#94a3b8",
+        "tonalRamp": [
+          "#090b0f",
+          "#1e242d",
+          "#394351",
+          "#546174",
+          "#768499",
+          "#99a6b8",
+          "#c2cbd8",
+          "#ebeff4"
+        ]
+      },
+      "dark-series-accent": {
+        "role": "primary",
+        "displayName": "深色 · 翡翠绿",
+        "canonical": "#34d399",
+        "tonalRamp": [
+          "#000f07",
+          "#002c1c",
+          "#005036",
+          "#00734f",
+          "#009b6c",
+          "#3dbf8c",
+          "#94ddbb",
+          "#dbf6e8"
+        ]
+      },
+      "dark-series-accent-label": {
+        "role": "primary",
+        "displayName": "深色 · 翡翠绿标签",
+        "canonical": "#6ee7b7",
+        "tonalRamp": [
+          "#000f08",
+          "#002c1d",
+          "#004f38",
+          "#007252",
+          "#009b70",
+          "#54bb93",
+          "#9ddabf",
+          "#def5ea"
+        ]
+      },
+      "dark-series-ink": {
+        "role": "secondary",
+        "displayName": "深色 · 板岩灰",
+        "canonical": "#94a3b8",
+        "tonalRamp": [
+          "#090b0f",
+          "#1e242d",
+          "#394351",
+          "#546174",
+          "#768499",
+          "#99a6b8",
+          "#c2cbd8",
+          "#ebeff4"
+        ]
+      },
+      "dark-series-ink-label": {
+        "role": "secondary",
+        "displayName": "深色 · 板岩灰标签",
+        "canonical": "#cbd5e1",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#202429",
+          "#3d434b",
+          "#59616b",
+          "#7b848f",
+          "#9da5b0",
+          "#c5cbd2",
+          "#eceff1"
+        ]
+      },
+      "dark-series-blue": {
+        "role": "tertiary",
+        "displayName": "深色 · 信号蓝",
+        "canonical": "#60a5fa",
+        "tonalRamp": [
+          "#020b1b",
+          "#042448",
+          "#0d427c",
+          "#1e60ab",
+          "#4084d7",
+          "#6ba7f2",
+          "#a7ceff",
+          "#e4f0ff"
+        ]
+      },
+      "dark-series-blue-label": {
+        "role": "tertiary",
+        "displayName": "深色 · 信号蓝标签",
+        "canonical": "#93c5fd",
+        "tonalRamp": [
+          "#040c16",
+          "#10253c",
+          "#224469",
+          "#376392",
+          "#5787bb",
+          "#7ea8d8",
+          "#b1ceee",
+          "#e5f0fd"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "设备标题",
+        "purpose": "设备名称或全部设备，640px 以下使用较小字号。"
+      },
+      "metric": {
+        "displayName": "主读数",
+        "purpose": "当前指标数值，从 20px 和 24px 递增至 30px。"
+      },
+      "title": {
+        "displayName": "区块标题",
+        "purpose": "图表、表格和卡片标题。"
+      },
+      "body": {
+        "displayName": "正文",
+        "purpose": "采样时间、覆盖率、说明和标准表格。"
+      },
+      "control": {
+        "displayName": "操作文字",
+        "purpose": "默认尺寸的按钮。"
+      },
+      "label": {
+        "displayName": "表头与短标签",
+        "purpose": "表格列标题与时段统计短标签，拉丁字母大写。"
+      },
+      "reading": {
+        "displayName": "统计读数",
+        "purpose": "时段选项、速率统计和单位选项，使用等宽数字。"
+      },
+      "axis": {
+        "displayName": "坐标刻度",
+        "purpose": "时间轴、纵轴和日流量图刻度。"
+      }
+    },
+    "shadows": [
+      {
+        "name": "xs",
+        "value": "0 1px 2px 0 rgb(0 0 0 / 0.05)",
+        "purpose": "卡片、常规输入与实体按钮。"
+      },
+      {
+        "name": "sm",
+        "value": "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)",
+        "purpose": "登录卡片。"
+      },
+      {
+        "name": "md",
+        "value": "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
+        "purpose": "选择菜单和图表提示。"
+      },
+      {
+        "name": "lg",
+        "value": "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)",
+        "purpose": "基础对话框，全屏速率图会移除。"
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "图表展开与主题过渡的缓出曲线。"
+      },
+      {
+        "name": "motion-chart",
+        "value": "700ms",
+        "purpose": "曲线和填充从左向右展开。"
+      },
+      {
+        "name": "motion-base",
+        "value": "220ms",
+        "purpose": "主题切换时，支持视图过渡的浏览器交叉淡化。"
+      },
+      {
+        "name": "wait-delay",
+        "value": "500ms",
+        "purpose": "加载提示延迟的基础时长，设备标题使用两倍时长。"
+      },
+      {
+        "name": "restore",
+        "value": "150ms",
+        "purpose": "恢复清晰，提示框淡入。"
+      },
+      {
+        "name": "reading",
+        "value": "200ms",
+        "purpose": "切换设备名时，向上移动 4px 并淡入。"
+      },
+      {
+        "name": "reduced-motion",
+        "value": "1ms",
+        "purpose": "取消延迟和主题过渡，保留常规动画结束事件。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "@max-[26rem]/chart",
+        "value": "26rem"
+      },
+      {
+        "name": "@min-[34rem]/chart",
+        "value": "34rem"
+      },
+      {
+        "name": "sm",
+        "value": "40rem"
+      },
+      {
+        "name": "md",
+        "value": "48rem"
+      },
+      {
+        "name": "lg",
+        "value": "64rem"
+      },
+      {
+        "name": "xl",
+        "value": "80rem"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "主按钮",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "登录与设备管理使用高对比度的主操作色。",
+      "html": "<button class=\"ds-btn\" type=\"button\">登录</button>",
+      "css": ".ds-btn { box-sizing:border-box; display:inline-flex; flex-shrink:0; align-items:center; justify-content:center; gap:8px; height:36px; padding:8px 16px; border:0; border-radius:6px; font:500 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); background:transparent; white-space:nowrap; cursor:pointer; outline:none; transition:color 150ms, background-color 150ms, box-shadow 150ms; }\n.ds-btn:focus-visible { border-color:var(--ring, #64748b); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring, #64748b) 50%, transparent); }\n.ds-btn:disabled { opacity:.5; pointer-events:none; }\n@media (prefers-reduced-motion:reduce) { .ds-btn { transition-duration:1ms; } }\n\n.ds-btn { background:var(--primary, #0f172a); color:var(--primary-foreground, #f8fafc); box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05); }\n.ds-btn:hover, .ds-btn:active { background:color-mix(in oklab, var(--primary, #0f172a) 90%, transparent); }\n@media (pointer:coarse),(width < 48rem) { .ds-btn { min-width:44px; min-height:44px; } }"
+    },
+    {
+      "name": "描边按钮",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "退出使用小尺寸按钮和 14px 图标。",
+      "html": "<button class=\"ds-btn\" type=\"button\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"ds-icon\" aria-hidden=\"true\"><path d=\"m16 17 5-5-5-5\"></path><path d=\"M21 12H9\"></path><path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\"></path></svg>退出</button>",
+      "css": ".ds-btn { box-sizing:border-box; display:inline-flex; flex-shrink:0; align-items:center; justify-content:center; gap:8px; height:36px; padding:8px 16px; border:0; border-radius:6px; font:500 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); background:transparent; white-space:nowrap; cursor:pointer; outline:none; transition:color 150ms, background-color 150ms, box-shadow 150ms; }\n.ds-btn:focus-visible { border-color:var(--ring, #64748b); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring, #64748b) 50%, transparent); }\n.ds-btn:disabled { opacity:.5; pointer-events:none; }\n@media (prefers-reduced-motion:reduce) { .ds-btn { transition-duration:1ms; } }\n\n.ds-btn { height:32px; gap:6px; padding:0 10px; border:1px solid var(--border, #e2e8f0); font-size:12px; line-height:16px; background:var(--background, #f8fafc); box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05); }\n.ds-icon { width:14px; height:14px; }\n.ds-btn:hover, .ds-btn:active { background:var(--accent, #f1f5f9); color:var(--accent-foreground, #0f172a); }\n:host([data-theme=\"dark\"]) .ds-btn { border-color:var(--input, #e2e8f0); background:color-mix(in oklab, var(--input, #e2e8f0) 30%, transparent); }\n:host([data-theme=\"dark\"]) .ds-btn:is(:hover,:active) { background:color-mix(in oklab, var(--input, #e2e8f0) 50%, transparent); }\n@media (pointer:coarse),(width < 48rem) { .ds-btn { min-width:44px; min-height:44px; } }"
+    },
+    {
+      "name": "透明按钮",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "主题切换用 36px 方形按钮，图标随主题变化。",
+      "html": "<button class=\"ds-btn\" type=\"button\" aria-label=\"切换深色模式\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"ds-icon\" aria-hidden=\"true\"><path d=\"M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401\"></path></svg><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"ds-icon\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"></circle><path d=\"M12 2v2\"></path><path d=\"M12 20v2\"></path><path d=\"m4.93 4.93 1.41 1.41\"></path><path d=\"m17.66 17.66 1.41 1.41\"></path><path d=\"M2 12h2\"></path><path d=\"M20 12h2\"></path><path d=\"m6.34 17.66-1.41 1.41\"></path><path d=\"m19.07 4.93-1.41 1.41\"></path></svg></button>",
+      "css": ".ds-btn { box-sizing:border-box; display:inline-flex; flex-shrink:0; align-items:center; justify-content:center; gap:8px; height:36px; padding:8px 16px; border:0; border-radius:6px; font:500 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); background:transparent; white-space:nowrap; cursor:pointer; outline:none; transition:color 150ms, background-color 150ms, box-shadow 150ms; }\n.ds-btn:focus-visible { border-color:var(--ring, #64748b); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring, #64748b) 50%, transparent); }\n.ds-btn:disabled { opacity:.5; pointer-events:none; }\n@media (prefers-reduced-motion:reduce) { .ds-btn { transition-duration:1ms; } }\n\n.ds-btn { width:36px; padding:0; }\n.ds-icon:last-child { display:none; }\n:host([data-theme=\"dark\"]) .ds-icon:first-child { display:none; }\n:host([data-theme=\"dark\"]) .ds-icon:last-child { display:block; }\n.ds-btn:hover, .ds-btn:active { background:var(--accent, #f1f5f9); color:var(--accent-foreground, #0f172a); }\n:host([data-theme=\"dark\"]) .ds-btn:is(:hover,:active) { background:color-mix(in oklab, var(--accent, #f1f5f9) 60%, transparent); }\n@media (pointer:coarse),(width < 48rem) { .ds-btn { min-width:44px; min-height:44px; } }"
+    },
+    {
+      "name": "次要按钮",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "组件库的次要变体，采用中性底色。",
+      "html": "<button class=\"ds-btn\" type=\"button\">次要操作</button>",
+      "css": ".ds-btn { box-sizing:border-box; display:inline-flex; flex-shrink:0; align-items:center; justify-content:center; gap:8px; height:36px; padding:8px 16px; border:0; border-radius:6px; font:500 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); background:transparent; white-space:nowrap; cursor:pointer; outline:none; transition:color 150ms, background-color 150ms, box-shadow 150ms; }\n.ds-btn:focus-visible { border-color:var(--ring, #64748b); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring, #64748b) 50%, transparent); }\n.ds-btn:disabled { opacity:.5; pointer-events:none; }\n@media (prefers-reduced-motion:reduce) { .ds-btn { transition-duration:1ms; } }\n\n.ds-btn { background:var(--secondary, #f1f5f9); color:var(--secondary-foreground, #0f172a); box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05); }\n.ds-btn:hover, .ds-btn:active { background:color-mix(in oklab, var(--secondary, #f1f5f9) 80%, transparent); }\n@media (pointer:coarse),(width < 48rem) { .ds-btn { min-width:44px; min-height:44px; } }"
+    },
+    {
+      "name": "危险按钮",
+      "kind": "button",
+      "refersTo": "button-destructive",
+      "description": "组件库的危险操作变体，示例不执行任何操作。",
+      "html": "<button class=\"ds-btn\" type=\"button\">危险操作</button>",
+      "css": ".ds-btn { box-sizing:border-box; display:inline-flex; flex-shrink:0; align-items:center; justify-content:center; gap:8px; height:36px; padding:8px 16px; border:0; border-radius:6px; font:500 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); background:transparent; white-space:nowrap; cursor:pointer; outline:none; transition:color 150ms, background-color 150ms, box-shadow 150ms; }\n.ds-btn:focus-visible { border-color:var(--ring, #64748b); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring, #64748b) 50%, transparent); }\n.ds-btn:disabled { opacity:.5; pointer-events:none; }\n@media (prefers-reduced-motion:reduce) { .ds-btn { transition-duration:1ms; } }\n\n.ds-btn { background:var(--destructive, #dc2626); color:var(--destructive-foreground, #ffffff); box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05); }\n.ds-btn:hover, .ds-btn:active { background:color-mix(in oklab, var(--destructive, #dc2626) 90%, transparent); }\n.ds-btn:focus-visible { box-shadow:0 0 0 3px color-mix(in oklab, var(--destructive, #dc2626) 20%, transparent); }\n:host([data-theme=\"dark\"]) .ds-btn:focus-visible { box-shadow:0 0 0 3px color-mix(in oklab, var(--destructive, #dc2626) 40%, transparent); }\n@media (pointer:coarse),(width < 48rem) { .ds-btn { min-width:44px; min-height:44px; } }"
+    },
+    {
+      "name": "链接按钮",
+      "kind": "button",
+      "refersTo": "button-link",
+      "description": "组件库的链接变体，悬停显示下划线。",
+      "html": "<button class=\"ds-btn\" type=\"button\">查看详情</button>",
+      "css": ".ds-btn { box-sizing:border-box; display:inline-flex; flex-shrink:0; align-items:center; justify-content:center; gap:8px; height:36px; padding:8px 16px; border:0; border-radius:6px; font:500 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); background:transparent; white-space:nowrap; cursor:pointer; outline:none; transition:color 150ms, background-color 150ms, box-shadow 150ms; }\n.ds-btn:focus-visible { border-color:var(--ring, #64748b); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring, #64748b) 50%, transparent); }\n.ds-btn:disabled { opacity:.5; pointer-events:none; }\n@media (prefers-reduced-motion:reduce) { .ds-btn { transition-duration:1ms; } }\n\n.ds-btn { color:var(--primary, #0f172a); text-underline-offset:4px; }\n.ds-btn:hover, .ds-btn:active { text-decoration:underline; }\n@media (pointer:coarse),(width < 48rem) { .ds-btn { min-width:44px; min-height:44px; } }"
+    },
+    {
+      "name": "令牌输入框",
+      "kind": "input",
+      "refersTo": "token-input",
+      "description": "与登录卡片同宽，输入错误时用红色边框和对应说明。",
+      "html": "<label class=\"ds-field\">API Token<input class=\"ds-input\" type=\"password\" autocomplete=\"off\" spellcheck=\"false\" required></label>",
+      "css": ".ds-field { display:flex; flex-direction:column; gap:8px; font:500 14px/14px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); }\n.ds-input { min-width:0; box-sizing:border-box; width:100%; height:36px; padding:4px 12px; border:1px solid var(--input, #e2e8f0); border-radius:6px; box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05); font:400 16px/24px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--foreground, #0f172a); background:transparent; outline:none; transition:color 150ms, box-shadow 150ms; }\n@media (min-width:48rem) { .ds-input { font-size:14px; line-height:20px; } }\n:host([data-theme=\"dark\"]) .ds-input { background:color-mix(in oklab, var(--input, #e2e8f0) 30%, transparent); }\n.ds-input:hover, .ds-input:active { cursor:text; }\n.ds-input:focus-visible { border-color:var(--ring, #64748b); box-shadow:0 0 0 3px color-mix(in oklab, var(--ring, #64748b) 50%, transparent), 0 1px 2px 0 rgb(0 0 0 / 0.05); }\n.ds-input[aria-invalid=\"true\"] { border-color:var(--destructive, #dc2626); box-shadow:0 0 0 3px color-mix(in oklab, var(--destructive, #dc2626) 20%, transparent); }\n:host([data-theme=\"dark\"]) .ds-input[aria-invalid=\"true\"] { box-shadow:0 0 0 3px color-mix(in oklab, var(--destructive, #dc2626) 40%, transparent); }\n.ds-input:disabled { opacity:.5; cursor:not-allowed; pointer-events:none; }\n@media (prefers-reduced-motion:reduce) { .ds-input { transition-duration:1ms; } }"
+    },
+    {
+      "name": "设备导航",
+      "kind": "nav",
+      "refersTo": "device-tab",
+      "description": "当前设备用实底和细边框标出。小屏、名称过长或含汇总超过四项时切换为下拉选择。",
+      "html": "<nav class=\"ds-nav\" aria-label=\"仪表盘\"><span class=\"ds-brand\"><span class=\"ds-logo\"><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"ds-icon\" aria-hidden=\"true\"><path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"></path></svg></span>ot-mon</span><select class=\"ds-selector\" aria-label=\"设备\"><option>全部设备</option><option>设备1</option></select><span class=\"ds-tabs\"><a class=\"ds-tab\" href=\"#ds-all\" aria-current=\"page\">全部设备</a><a class=\"ds-tab\" href=\"#ds-device\">设备1 <span class=\"ds-ip\">192.0.2.1</span></a></span></nav>",
+      "css": ".ds-nav { display:flex; align-items:center; flex-wrap:wrap; gap:10px 24px; padding:12px 16px; background:color-mix(in oklab, var(--background, #f8fafc) 85%, transparent); backdrop-filter:blur(12px); border-bottom:1px solid var(--border, #e2e8f0); color:var(--foreground, #0f172a); font:400 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; }\n.ds-brand, .ds-logo, .ds-tab { display:inline-flex; align-items:center; gap:8px; }\n.ds-brand { font-size:16px; line-height:24px; font-weight:600; letter-spacing:-.025em; }\n.ds-logo { width:28px; height:28px; background:color-mix(in oklab, var(--success, #059669) 15%, transparent); color:var(--success, #059669); justify-content:center; border-radius:6px; }\n:host([data-theme=\"dark\"]) .ds-logo { background:color-mix(in oklab, var(--success, #059669) 20%, transparent); }\n.ds-tabs { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }\n.ds-tab { padding:6px 10px; border:1px solid transparent; color:var(--muted-foreground, #52637a); border-radius:6px; text-decoration:none; outline:none; transition:color 150ms, background-color 150ms; }\n.ds-tab:hover, .ds-tab:active { background:var(--accent, #f1f5f9); color:var(--foreground, #0f172a); }\n.ds-tab[aria-current=\"page\"] { background:var(--card, #ffffff); color:var(--foreground, #0f172a); border-color:var(--border, #e2e8f0); font-weight:500; box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05); }\n.ds-tab:focus-visible { box-shadow:0 0 0 2px color-mix(in oklab, var(--ring, #64748b) 50%, transparent); }\n.ds-ip { font:400 11px/1.5 var(--font-geist-mono, \"Geist Mono\"), ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--muted-foreground, #52637a); font-variant-numeric:tabular-nums; }\n@media (min-width:40rem) { .ds-nav { padding-inline:24px; } }\n.ds-selector { display:none; }\n@media (width < 80rem) { .ds-tabs { display:none; } .ds-selector { display:block; max-width:100%; min-width:0; height:32px; font:400 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; border-radius:6px; border:1px solid var(--input, #e2e8f0); background:var(--card, #ffffff); color:var(--foreground, #0f172a); padding-inline:8px; } }\n@media (width < 48rem), (pointer:coarse) { .ds-selector { height:44px; } }\n@media (prefers-reduced-motion:reduce) { .ds-tab { transition-duration:1ms; } }"
+    },
+    {
+      "name": "线路状态",
+      "kind": "chip",
+      "refersTo": "line-badge",
+      "description": "文字与色彩同时说明线路状态。缺失、过期和未知保持中性。",
+      "html": "<div class=\"ds-states\"><span class=\"ds-badge ds-online\">已连接</span><span class=\"ds-badge ds-pending\">连接中</span><span class=\"ds-badge ds-offline\">已断开</span><span class=\"ds-badge ds-neutral\">缺失</span><span class=\"ds-badge ds-neutral\">过期</span><span class=\"ds-badge ds-outline\">未知</span></div>",
+      "css": ".ds-states { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }\n.ds-badge { display:inline-flex; align-items:center; justify-content:center; font:500 12px/16px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; border:1px solid color-mix(in oklab,var(--ds-tint,currentColor) 25%,transparent); border-radius:6px; background:color-mix(in oklab,var(--ds-tint,currentColor) 15%,transparent); padding:2px 8px; white-space:nowrap; }\n.ds-online { --ds-tint:var(--success, #059669); color:var(--success-text, #046346); }\n.ds-pending { --ds-tint:var(--warning, #b45309); color:var(--warning-text, #853b0b); }\n.ds-offline { --ds-tint:var(--destructive, #dc2626); color:var(--destructive-text, #a61717); }\n:host([data-theme=\"dark\"]) .ds-badge:is(.ds-online,.ds-pending,.ds-offline) { border-color:color-mix(in oklab,var(--ds-tint,currentColor) 30%,transparent); background:color-mix(in oklab,var(--ds-tint,currentColor) 20%,transparent); }\n.ds-neutral { background:var(--secondary, #f1f5f9); color:var(--secondary-foreground, #0f172a); border-color:transparent; }\n.ds-outline { background:transparent; color:var(--foreground, #0f172a); border-color:var(--border, #e2e8f0); }\na.ds-badge:hover, a.ds-badge:active { background:color-mix(in oklab,var(--ds-tint,currentColor) 25%,transparent); }\na.ds-badge:focus-visible { outline:none; box-shadow:0 0 0 3px color-mix(in oklab,var(--ring, #64748b) 50%,transparent); }"
+    },
+    {
+      "name": "速率图卡片",
+      "kind": "card",
+      "refersTo": "speed-card",
+      "description": "示例采样展示上下行、时段均值、重拨与缺口。图例沿用曲线颜色。",
+      "html": "<article class=\"ds-speed\"><header class=\"ds-head\"><h2 class=\"ds-title\">速率</h2><span class=\"ds-key\"><i class=\"ds-down\"></i>下载</span><span class=\"ds-key\"><i class=\"ds-up\"></i>上传</span></header><figure class=\"ds-figure\"><div class=\"ds-axis\" aria-hidden=\"true\"><span class=\"ds-tick\" style=\"top:0%\">48.0 Mbps</span><span class=\"ds-tick\" style=\"top:25%\">36.0 Mbps</span><span class=\"ds-tick\" style=\"top:50%\">24.0 Mbps</span><span class=\"ds-tick\" style=\"top:75%\">12.0 Mbps</span><span class=\"ds-tick\" style=\"top:100%\">0.0 Mbps</span></div><div class=\"ds-plot\" role=\"img\" tabindex=\"0\" aria-label=\"示例数据，下载均值 30.0 Mbps，上传均值 12.0 Mbps。斜纹区没有采样，蓝色菱形标示重拨。\"><div class=\"ds-gap\"></div><svg class=\"ds-traces\" viewBox=\"0 0 1000 300\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path class=\"ds-area\" d=\"M0 300L0 225L16.7 216L33.3 212L50 213.5L66.7 216.3L83.3 215.2L100 209.3L116.7 202.4L133.3 200.1L150 204.2L166.7 211.4L183.3 216.1L200 215.7L216.7 212.7L233.3 212.5L250 218.3L266.7 227.9L283.3 235.8L300 238L316.7 235.5L316.7 300ZM466.7 300L466.7 235.1L483.3 237.9L500 236.4L516.7 229.1L533.3 219.4L550 212.9L566.7 212.4L583.3 215.4L600 216.3L616.7 212.2L633.3 205L650 200.3L666.7 201.8L683.3 208.4L700 214.7L716.7 216.4L733.3 213.9L750 212L766.7 215.2L783.3 223.8L800 233.1L816.7 237.8L833.3 236.8L850 233.9L866.7 234.4L883.3 239.8L900 246.9L916.7 250L933.3 246.6L950 239.5L966.7 234.2L983.3 234L1000 237L1000 300Z\" vector-effect=\"non-scaling-stroke\"/><path class=\"ds-ink\" d=\"M0 112.5L16.7 97.1L33.3 83.1L50 71.7L66.7 63.9L83.3 60.2L100 60.8L116.7 65.3L133.3 72.9L150 82.7L166.7 93.4L183.3 103.4L200 111.8L216.7 117.2L233.3 119.2L250 117.3L266.7 111.8L283.3 103.2L300 92.5L316.7 81M466.7 98.6L483.3 114L500 128.5L516.7 140.8L533.3 149.8L550 154.9L566.7 155.9L583.3 152.8L600 146.5L616.7 137.7L633.3 127.9L650 118.2L666.7 110.1L683.3 104.6L700 102.6L716.7 104.3L733.3 109.9L750 118.7L766.7 129.8L783.3 142.2L800 154.4L816.7 165.2L833.3 173.2L850 177.5L866.7 177.6L883.3 173.2L900 164.8L916.7 153.1L933.3 139L950 124.1L966.7 109.6L983.3 96.8L1000 87\" vector-effect=\"non-scaling-stroke\"/><path class=\"ds-accent\" d=\"M0 225L16.7 216L33.3 212L50 213.5L66.7 216.3L83.3 215.2L100 209.3L116.7 202.4L133.3 200.1L150 204.2L166.7 211.4L183.3 216.1L200 215.7L216.7 212.7L233.3 212.5L250 218.3L266.7 227.9L283.3 235.8L300 238L316.7 235.5M466.7 235.1L483.3 237.9L500 236.4L516.7 229.1L533.3 219.4L550 212.9L566.7 212.4L583.3 215.4L600 216.3L616.7 212.2L633.3 205L650 200.3L666.7 201.8L683.3 208.4L700 214.7L716.7 216.4L733.3 213.9L750 212L766.7 215.2L783.3 223.8L800 233.1L816.7 237.8L833.3 236.8L850 233.9L866.7 234.4L883.3 239.8L900 246.9L916.7 250L933.3 246.6L950 239.5L966.7 234.2L983.3 234L1000 237\" vector-effect=\"non-scaling-stroke\"/></svg><span class=\"ds-avg ds-avg-down\"><span>均值 30.0 Mbps</span></span><span class=\"ds-avg ds-avg-up\"><span>均值 12.0 Mbps</span></span><i class=\"ds-event\"></i></div><div class=\"ds-times\" aria-hidden=\"true\"><span>19:00</span><span>19:15</span><span>19:30</span><span>19:45</span><span>20:00</span></div></figure><div class=\"ds-means\"><span>均值 ↓ 30.0 Mbps</span><span>均值 ↑ 12.0 Mbps</span></div></article>",
+      "css": ".ds-speed { box-sizing:border-box; width:100%; padding:24px 0; display:flex; flex-direction:column; gap:24px; background:var(--card, #ffffff); color:var(--card-foreground, #0f172a); border:1px solid var(--border, #e2e8f0); border-radius:12px; box-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05); font:400 14px/20px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; container-type:inline-size; }\n.ds-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; padding:0 24px 16px; border-bottom:1px solid color-mix(in oklab,var(--border, #e2e8f0) 60%,transparent); }\n.ds-title { margin:0 4px 0 0; font:600 16px/24px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; letter-spacing:-.025em; }\n.ds-key { display:inline-flex; align-items:center; gap:8px; font:400 12px/16px var(--font-geist-sans, Geist), ui-sans-serif, system-ui, sans-serif; color:var(--muted-foreground, #52637a); }\n.ds-down { width:16px; border-top:1.5px solid var(--series-ink, #475569); }\n.ds-up { width:16px; border-top:2px solid var(--series-accent, #059669); }\n.ds-figure { margin:0; padding:0 24px; display:grid; grid-template-columns:72px minmax(0,1fr); gap:8px 0; color:var(--muted-foreground, #52637a); font:400 11px/1.5 var(--font-geist-mono, \"Geist Mono\"), ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric:tabular-nums; }\n.ds-axis { position:relative; }\n.ds-tick { position:absolute; right:10px; transform:translateY(-50%); white-space:nowrap; }\n.ds-plot { position:relative; height:320px; box-sizing:border-box; border-bottom:1px solid var(--border, #e2e8f0); background:repeating-linear-gradient(to bottom, color-mix(in oklab,var(--border, #e2e8f0) 70%,transparent) 0 1px,transparent 1px 25%); outline:none; }\n.ds-plot:hover, .ds-plot:active { cursor:crosshair; }\n.ds-plot:focus-visible { outline:2px solid var(--ring, #64748b); outline-offset:4px; }\n.ds-gap { position:absolute; inset:0 auto 0 33.333333%; width:13.333333%; border-inline:1px dashed var(--border, #e2e8f0); background:repeating-linear-gradient(135deg,var(--border, #e2e8f0) 0 1px,transparent 1px 6px); box-sizing:border-box; }\n.ds-traces { position:absolute; inset:0; width:100%; height:100%; overflow:visible; fill:none; stroke-linecap:round; stroke-linejoin:round; }\n.ds-area { fill:var(--series-accent, #059669); opacity:.12; }\n.ds-ink { stroke:var(--series-ink, #475569); stroke-width:1.25; }\n.ds-accent { stroke:var(--series-accent, #059669); stroke-width:1.75; }\n.ds-avg { position:absolute; left:0; right:0; opacity:.9; border-top:1px dashed; }\n.ds-avg span { position:absolute; white-space:nowrap; background:var(--card, #ffffff); font:400 11px/1 var(--font-geist-mono, \"Geist Mono\"), ui-monospace, SFMono-Regular, Menlo, monospace; padding:2px 6px; border-radius:2px; }\n.ds-avg-down { top:37.5%; border-color:var(--series-ink, #475569); color:var(--series-ink-label, #334155); }\n.ds-avg-down span { bottom:3px; right:0; }\n.ds-avg-up { top:75%; border-color:var(--series-accent, #059669); color:var(--series-accent-label, #047857); }\n.ds-avg-up span { top:3px; left:0; }\n.ds-event { position:absolute; left:20%; top:0; width:8px; height:8px; background:var(--series-blue, #2563eb); box-shadow:0 0 0 1px var(--card, #ffffff); transform:translate(-50%,-50%) rotate(45deg); }\n.ds-times { grid-column:2; display:flex; justify-content:space-between; height:16px; }\n.ds-means { display:none; }\n@container (width < 34rem) { .ds-avg span { display:none; } .ds-means { display:flex; flex-wrap:wrap; gap:6px 12px; padding-inline:24px; font:400 12px/16px var(--font-geist-mono, \"Geist Mono\"), ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--series-ink-label, #334155); } .ds-means span:last-child { color:var(--series-accent-label, #047857); } }\n@container (width < 26rem) { .ds-times span:nth-child(even) { display:none; } }\n@media (max-width:39.999rem) { .ds-event { width:6px; height:6px; } }\n@media (prefers-reduced-motion:no-preference) { .ds-traces { animation:ds-reveal 700ms cubic-bezier(.22,1,.36,1) backwards; } }\n@keyframes ds-reveal { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0); } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "网心云监控台",
+    "overview": "冷静、清晰、克制。数字醒目，控件安静，异常容易发现。看完当前读数，沿时间轴核对曲线、采样缺口和重拨标记。刷新时保持读数位置稳定。\n\n边界清楚、轻微分层，控件紧凑而安静。浅色与深色共用信息层级。避免霓虹大屏、发光曲线、装饰性渐变、营销式大标题和大片留白。",
+    "keyCharacteristics": [
+      "等宽读数与较小的单位共用基线。",
+      "实线表示采样走势，虚线表示均值，斜纹标出采样缺口。",
+      "细边框区分常驻内容，浮层用更清晰的阴影标示前后关系。"
+    ],
+    "rules": [
+      {
+        "name": "The Series Color Rule.",
+        "body": "曲线和图例共享系列色，彩色读数取对应的 `-label` 色。上传用 `series-accent`，已连接用 `success`，即使同色也各自引用。",
+        "section": "colors"
+      },
+      {
+        "name": "The Baseline Rule.",
+        "body": "数值与单位基线对齐，间隔 4px。单位用常规字重，640px 起从 12px 增至 14px。无读数显示「–」并省略单位。",
+        "section": "typography"
+      },
+      {
+        "name": "The Elevation Rule.",
+        "body": "常驻卡片用细边和浅阴影，浮层加深阴影。吸顶导航用 85% 页面底色、12px 背景模糊和一条底边。",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do 统一速率曲线、流量柱与图例的上传色和下载色。",
+      "Do 为时间图、流量图和线路时间线留出 72px 标签列，保持绘图区左缘对齐。",
+      "Do 两种主题都用文字说明状态，用斜纹标明缺口。"
+    ],
+    "donts": [
+      "Don't 把缺少采样画成零速率，或用实线连接缺口两端。",
+      "Don't 把重拨记录里的「已上传」标成「已恢复」。",
+      "Don't 让发光、装饰渐变或营销大标题抢占读数空间。"
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "0cdf69ae23edd486b42eba212ca2767a519df988aa5fa1301b13bbfcba034c68"
+  }
+}
